@@ -49,10 +49,23 @@ export const typeDefs = /* GraphQL */ `
     createdAt: String!
   }
 
+  type MetaAdsInsight {
+    date: String!
+    spend: Float!
+    impressions: Int!
+    clicks: Int!
+    conversions: Float!
+    conversionValue: Float!
+    roas: Float!
+    cpa: Float!
+    isMock: Boolean!
+  }
+
   type Query {
     me: User
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
+    metaAdsInsights: [MetaAdsInsight!]!
   }
 
   type Mutation {

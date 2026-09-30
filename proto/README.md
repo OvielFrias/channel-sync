@@ -16,3 +16,27 @@ you will also need make https://man7.org/linux/man-pages/man1/make.1.html
 
 # options
 you can set 
+
+## Meta Ads connector stub
+
+The backend exposes `metaAdsInsights` through the existing Apollo `Query` resolver. It requires the same Bearer access token as the other authenticated data queries. Until Meta app access and credentials are ready, it returns synthetic daily account totals; `isMock` is `true` on every row. ROAS and cost per acquisition are derived from conversion value, spend, and conversions.
+
+Example query:
+
+```graphql
+query MetaAdsInsights {
+  metaAdsInsights {
+    date
+    spend
+    impressions
+    clicks
+    conversions
+    conversionValue
+    roas
+    cpa
+    isMock
+  }
+}
+```
+
+The mock provider lives in `backend/src/services/meta-ads.ts` and can be replaced with a Meta Graph API-backed provider when the app review and credentials are available.
