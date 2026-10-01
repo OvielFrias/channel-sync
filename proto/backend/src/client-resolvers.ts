@@ -1,0 +1,110 @@
+import { prisma } from './prisma.js';
+import type { Context } from './context.js';
+import { actor, admin, badInput, boundedText, clientScope, forbidden, platform, timezone } from './access.js';
+
+// Explicit projection: even admins never receive credential references.
+const safeIntegration = {
+  id: true, clientId: true, platform: true, sourceAccountId: true,
+  sourceTimezone: true, enabled: true,
+} as const;
+
+function pageSize(limit: number = 100) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) return badInput('limit must be 1..500');
+  return limit;
+}
+
+function instant(value: string): Date {
+  if (!/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value))) {
+    return badInput('Use an ISO timestamp with timezone');
+  }
+  return new Date(value);
+}
+
+export const clientQueries = {
+  clients: async (_: unknown, args: { limit?: number; after?: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    return prisma.client.findMany({
+      where: { ...clientScope(user), ...(args.after ? { id: { gt: args.after } } : {}) },
+      orderBy: { id: 'asc' }, take: pageSize(args.limit),
+    });
+  },
+  integrations: async (_: unknown, args: { clientId: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const client = await prisma.client.findFirst({ where: { id: args.clientId, ...clientScope(user) } });
+    if (!client) return forbidden();
+    return prisma.integration.findMany({
+      where: { clientId: args.clientId, client: clientScope(user) }, select: safeIntegration,
+      orderBy: { id: 'asc' }, take: 500,
+    });
+  },
+  metrics: async (_: unknown, args: {
+    integrationId: string; metricKey: string; granularity: string; attributionKey: string;
+    currency: string; from: string; to: string; isMock?: boolean; limit?: number; after?: string;
+  }, ctx: Context) => {
+    const user = await actor(ctx);
+    const integration = await prisma.integration.findFirst({
+      where: { id: args.integrationId, client: clientScope(user) }, select: { id: true },
+    });
+    if (!integration) return forbidden();
+    const from = instant(args.from), to = instant(args.to);
+    if (from >= to) return badInput('from must precede to');
+    // Select one series explicitly: do not mix currencies, attribution, grains or fixtures.
+    const rows = await prisma.metric.findMany({
+      where: {
+        integrationId: args.integrationId, integration: { client: clientScope(user) },
+        metricKey: args.metricKey, granularity: args.granularity,
+        attributionKey: args.attributionKey, currency: args.currency,
+        isMock: args.isMock ?? false, periodStart: { gte: from, lt: to },
+        ...(args.after ? { id: { gt: args.after } } : {}),
+      },
+      orderBy: { id: 'asc' }, take: pageSize(args.limit),
+    });
+    return rows.map(row => ({
+      ...row, valueScaled: row.valueScaled.toString(), periodStart: row.periodStart.toISOString(),
+      periodEnd: row.periodEnd?.toISOString() ?? null, importedAt: row.importedAt.toISOString(),
+    }));
+  },
+};
+
+export const clientMutations = {
+  createClient: async (_: unknown, args: { name: string; reportingTimezone: string }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      await admin(ctx, db);
+      return db.client.create({ data: {
+        name: boundedText(args.name, 'name'), reportingTimezone: timezone(args.reportingTimezone),
+      } });
+    }),
+  updateClient: async (_: unknown, args: { id: string; name: string; reportingTimezone: string }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      await admin(ctx, db);
+      return db.client.update({ where: { id: args.id }, data: {
+        name: boundedText(args.name, 'name'), reportingTimezone: timezone(args.reportingTimezone),
+      } });
+    }),
+  setClientMembership: async (_: unknown, args: { clientId: string; userId: string; assigned: boolean }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      await admin(ctx, db);
+      const where = { userId: args.userId, clientId: args.clientId };
+      if (args.assigned) await db.clientMembership.upsert({
+        where: { userId_clientId: where }, create: where, update: {},
+      });
+      else await db.clientMembership.deleteMany({ where });
+      return true;
+    }),
+  createIntegration: async (_: unknown, args: {
+    clientId: string; platform: string; sourceAccountId: string; sourceTimezone: string;
+  }, ctx: Context) => prisma.$transaction(async db => {
+    await admin(ctx, db);
+    return db.integration.create({ data: {
+      clientId: args.clientId, platform: platform(args.platform),
+      sourceAccountId: boundedText(args.sourceAccountId, 'sourceAccountId'),
+      sourceTimezone: timezone(args.sourceTimezone),
+    }, select: safeIntegration });
+  }),
+  setIntegrationEnabled: async (_: unknown, args: { id: string; enabled: boolean }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      await admin(ctx, db);
+      // Account, client, timezone and credential binding cannot be casually reassigned.
+      return db.integration.update({ where: { id: args.id }, data: { enabled: args.enabled }, select: safeIntegration });
+    }),
+};

@@ -14,6 +14,8 @@ function resolveDbUrl(raw: string | undefined): string {
 
 const adapter = new PrismaLibSQL({
   url: resolveDbUrl(process.env.DATABASE_URL),
+  // Scaled metric values may exceed JavaScript's safe integer range.
+  intMode: 'bigint',
 });
 
 export const prisma = new PrismaClient({ adapter });

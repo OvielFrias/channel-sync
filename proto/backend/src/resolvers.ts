@@ -1,3 +1,4 @@
+import { clientQueries, clientMutations } from './client-resolvers.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
 import {
@@ -15,8 +16,8 @@ function needAuth(ctx: Context): string {
   return ctx.userId;
 }
 
-function toUser(u: { id: string; email: string; createdAt: Date }) {
-  return { id: u.id, email: u.email, createdAt: u.createdAt.toISOString() };
+function toUser(u: { id: string; email: string; createdAt: Date; role: string }) {
+  return { id: u.id, email: u.email, role: u.role, createdAt: u.createdAt.toISOString() };
 }
 
 async function issueAuth(userId: string, email: string) {
@@ -39,6 +40,7 @@ const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const resolvers = {
   Query: {
+    ...clientQueries,
     me: async (_: unknown, __: unknown, ctx: Context) => {
       if (!ctx.userId) return null;
       const u = await prisma.user.findUnique({ where: { id: ctx.userId } });
@@ -56,13 +58,14 @@ export const resolvers = {
     },
   },
   Mutation: {
+    ...clientMutations,
     signup: async (_: unknown, args: { email: string; password: string }) => {
       if (!emailRe.test(args.email)) throw new GraphQLError('Invalid email');
       if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
       const exists = await prisma.user.findUnique({ where: { email: args.email } });
       if (exists) throw new GraphQLError('Email taken');
       const user = await prisma.user.create({
-        data: { email: args.email, passwordHash: await hashPassword(args.password) },
+        data: { role: 'USER', email: args.email, passwordHash: await hashPassword(args.password) },
       });
       return issueAuth(user.id, user.email);
     },
