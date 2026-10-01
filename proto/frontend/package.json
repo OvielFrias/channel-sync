@@ -7,14 +7,18 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "preinstall": "npx only-allow bun"
   },
   "dependencies": {
     "@apollo/client": "^4.2.12",
+    "cn": "^0.4.0",
     "graphql": "^16.14.2",
+    "lucide-react": "^1.49.0",
+    "radix-ui": "^1.6.7",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "recharts": "^3.10.1"
+    "recharts": "3.8.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",

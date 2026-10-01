@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { gql } from '@apollo/client';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { Button, Card, Input } from './components/ui';
+import { chart_type, Chart_Overlay } from './components/chart_overlay';
 
 const ME = gql`query { me { id email } }`;
 const SIGNUP = gql`mutation($email: String!, $password: String!) { signup(email: $email, password: $password) { accessToken refreshToken user { id email } } }`;
@@ -68,13 +69,13 @@ export default function App() {
           <Button onClick={async () => { const r: any = await runStats({ variables: { values: parseNums(vals) } }); setOut(JSON.stringify(r.data.runStats)); }}>Run</Button>
         </div>
       </Card>
+
       <Card>
-        <h2 className="font-semibold">Markov</h2>
-        <div className="flex gap-2">
-          <Input value={seq} onChange={(e) => setSeq(e.target.value)} />
-          <Button onClick={async () => { const r: any = await runMarkov({ variables: { sequence: seq.split(/[,\s]+/) } }); setOut(JSON.stringify(r.data.runMarkov)); }}>Run</Button>
-        </div>
+        <h2 className="flex gap-2"> Chart_overlay </h2>
+        <Chart_Overlay type={chart_type.Up} />
+        
       </Card>
+
       {out && <Card><pre className="text-xs">{out}</pre></Card>}
     </div>
   );
