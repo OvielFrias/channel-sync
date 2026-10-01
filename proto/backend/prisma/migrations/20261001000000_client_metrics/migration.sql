@@ -82,4 +82,3 @@ CREATE INDEX "Metric_integrationId_metricKey_periodStart_idx" ON "Metric"("integ
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Metric_integrationId_metricKey_granularity_sourceKey_attributionKey_currency_isMock_key" ON "Metric"("integrationId", "metricKey", "granularity", "sourceKey", "attributionKey", "currency", "isMock");
-
