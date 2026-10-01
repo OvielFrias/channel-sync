@@ -30,6 +30,3 @@ try {
   }
   rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
-
-
-

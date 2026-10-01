@@ -210,4 +210,3 @@ Review that tooling dependency separately instead of applying npm audit fix --fo
 Confirm provider account IDs, timezone/currency, conversion attribution definition,
 Shopify event/daily grain and revenue/refund definitions, and complete-window re-sync
 semantics with the connector owners before importing real data.
-
