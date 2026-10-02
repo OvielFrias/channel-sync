@@ -9,6 +9,7 @@ build/
 coverage/
 generated/
 *.tsbuildinfo
+target/
 
 # Env & secrets
 .env
