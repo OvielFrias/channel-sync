@@ -126,5 +126,7 @@ export const typeDefs = /* GraphQL */ `
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
     createMetaAdsInsight(date: String!, spend: Float!, impressions: Int!, clicks: Int!, conversions: Float!, conversionValue: Float!, roas: Float!, cpa: Float!, isMock: Boolean!): MetaAdsInsight!
+    syncMetaInsights(integrationId: ID!, isMock: Boolean): Int!
+    seedDemoData: Boolean!
   }
 `;

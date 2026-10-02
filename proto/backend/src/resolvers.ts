@@ -12,6 +12,10 @@ import {
 import type { Context } from './context.js';
 import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
 import { getMetaAdsInsights } from './services/meta-ads.js';
+import { admin, forbidden } from './access.js';
+import { metaDailyBatch } from './services/meta-metric-mapping.js';
+import { importMetrics } from './services/metric-import.js';
+import { seedDemoEnvironment } from './services/seed-data.js';
 
 function needAuth(ctx: Context): string {
   if (!ctx.userId) throw new GraphQLError('Unauthorized', { extensions: { code: 'UNAUTHENTICATED' } });
@@ -125,6 +129,47 @@ export const resolvers = {
         data: { userId: uid, type: 'MARKOV', inputJson: JSON.stringify(args), outputJson: JSON.stringify(out) },
       });
       return { states: out.states, matrix: out.matrix, nextFromLast: JSON.stringify(out.nextFromLast) };
+    },
+    syncMetaInsights: async (_: unknown, args: { integrationId: string; isMock?: boolean }, ctx: Context) => {
+      await admin(ctx);
+      const integration = await prisma.integration.findFirst({
+        where: { id: args.integrationId, platform: 'meta_ads', enabled: true },
+        select: { id: true, sourceAccountId: true, sourceTimezone: true },
+      });
+      if (!integration) return forbidden();
+      const insights = await getMetaAdsInsights();
+      const isMock = args.isMock ?? true;
+      const days = insights.map(i => {
+        const nextD = new Date(Date.parse(i.date + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+        return {
+          date: i.date,
+          periodStart: `${i.date}T00:00:00Z`,
+          periodEnd: `${nextD}T00:00:00Z`,
+          spend: i.spend.toFixed(2),
+          impressions: String(i.impressions),
+          clicks: String(i.clicks),
+          conversions: i.conversions.toFixed(6),
+          conversionValue: i.conversionValue.toFixed(2),
+        };
+      });
+      const batch = metaDailyBatch({
+        integrationId: integration.id,
+        sourceAccountId: integration.sourceAccountId,
+        currency: 'USD',
+        attributionKey: 'purchase:7d-click:1d-view:impression-time',
+        isMock,
+      }, days);
+      const result = await importMetrics(batch);
+      return result.imported;
+    },
+    seedDemoData: async (_: unknown, __: unknown, ctx: Context) => {
+      // Allow if admin or if no users exist in database yet
+      const userCount = await prisma.user.count();
+      if (userCount > 0) {
+        await admin(ctx);
+      }
+      await seedDemoEnvironment();
+      return true;
     },
   },
 };
