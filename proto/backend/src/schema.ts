@@ -76,6 +76,18 @@ export const typeDefs = /* GraphQL */ `
     isMock: Boolean!
     importedAt: String!
   }
+  type MetaAdsInsight {
+    date: String!
+    spend: Float!
+    impressions: Int!
+    clicks: Int!
+    conversions: Float!
+    conversionValue: Float!
+    roas: Float!
+    cpa: Float!
+    isMock: Boolean!
+  }
+
   type Query {
     clients(limit: Int, after: ID): [Client!]!
     integrations(clientId: ID!): [Integration!]!
@@ -85,6 +97,7 @@ export const typeDefs = /* GraphQL */ `
     me: User
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
+    metaAdsInsights: [MetaAdsInsight!]!
   }
 
   type Mutation {

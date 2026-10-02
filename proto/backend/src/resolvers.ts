@@ -10,6 +10,7 @@ import {
 } from './auth.js';
 import type { Context } from './context.js';
 import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
+import { getMetaAdsInsights } from './services/meta-ads.js';
 
 function needAuth(ctx: Context): string {
   if (!ctx.userId) throw new GraphQLError('Unauthorized', { extensions: { code: 'UNAUTHENTICATED' } });
@@ -55,6 +56,10 @@ export const resolvers = {
       const uid = needAuth(ctx);
       const rows = await prisma.analysisJob.findMany({ where: { userId: uid }, orderBy: { createdAt: 'desc' }, take: 50 });
       return rows.map((j: { createdAt: Date }) => ({ ...j, createdAt: j.createdAt.toISOString() }));
+    },
+    metaAdsInsights: async (_: unknown, __: unknown, ctx: Context) => {
+      needAuth(ctx);
+      return getMetaAdsInsights();
     },
   },
   Mutation: {

@@ -22,3 +22,26 @@ you can set
 The backend now includes client memberships, admin controls, and a shared metric
 import function. See [the connector and database guide](backend/docs/client-data.md)
 for migration steps, permissions, GraphQL examples, and the Meta mapping contract.
+## Meta Ads connector stub
+
+The backend exposes `metaAdsInsights` through the existing Apollo `Query` resolver. It requires the same Bearer access token as the other authenticated data queries. Until Meta app access and credentials are ready, it returns synthetic daily account totals; `isMock` is `true` on every row. ROAS and cost per acquisition are derived from conversion value, spend, and conversions.
+
+Example query:
+
+```graphql
+query MetaAdsInsights {
+  metaAdsInsights {
+    date
+    spend
+    impressions
+    clicks
+    conversions
+    conversionValue
+    roas
+    cpa
+    isMock
+  }
+}
+```
+
+The mock provider lives in `backend/src/services/meta-ads.ts` and can be replaced with a Meta Graph API-backed provider when the app review and credentials are available.
