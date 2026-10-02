@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
-    "shopify:register": "tsx scripts/register-shopify-app.ts"
+    "shopify:register": "tsx scripts/register-shopify-app.ts",
+    "seed:demo": "tsx scripts/seed-demo.ts"
   },
   "dependencies": {
     "@apollo/server": "^5.5.1",

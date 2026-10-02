@@ -125,5 +125,7 @@ export const typeDefs = /* GraphQL */ `
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
+    syncMetaInsights(integrationId: ID!, isMock: Boolean): Int!
+    seedDemoData: Boolean!
   }
 `;
