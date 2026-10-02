@@ -39,12 +39,14 @@ Files:
    - Redirect URL: `<SHOPIFY_OAUTH_PUBLIC_URL>/shopify/callback`
    - Access scopes: `read_orders`
    - Distribution: custom, for the store's `.myshopify.com` domain
-3. Create the client in our app (createClient), then register the store with the
-   Dev Dashboard app's client ID. The secret comes from the environment so it stays
-   out of shell history and GraphQL:
+3. Create the client in our app (createClient), then register the store. Two
+   different "client IDs" are involved: `<our-client-id>` is our Client record (the
+   agency customer), and `<shopify-app-client-id>` plus the secret come from the
+   Dev Dashboard app's Settings > Credentials. The secret comes from the
+   environment so it stays out of shell history and GraphQL:
 
-       SHOPIFY_CLIENT_SECRET=<app secret> npm run shopify:register -- \
-         <client-id> my-store.myshopify.com America/Denver <app client id>
+       SHOPIFY_CLIENT_SECRET=<shopify-app-secret> npm run shopify:register -- \
+         <our-client-id> my-store.myshopify.com America/Denver <shopify-app-client-id>
 
 4. Send the merchant the install link the script prints (or the custom
    distribution link from the Dev Dashboard). After they approve, the callback

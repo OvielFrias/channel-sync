@@ -21,6 +21,9 @@ export function installUrl(shop: string): string {
   return oauthUrl('/shopify/install?' + new URLSearchParams({ shop }));
 }
 
+/** The install link was opened for a store nobody has run `shopify:register` for yet. */
+export class StoreNotRegisteredError extends Error {}
+
 // Each store has its own app, so credentials are looked up by shop domain.
 async function findStoreApp(shop: string) {
   const integration = await prisma.integration.findUnique({
@@ -28,7 +31,7 @@ async function findStoreApp(shop: string) {
     include: { shopifyCredential: true },
   });
   if (!integration?.enabled || !integration.shopifyCredential) {
-    throw new Error('No enabled Shopify app is registered for ' + shop);
+    throw new StoreNotRegisteredError('No enabled Shopify app is registered for ' + shop);
   }
   return integration.shopifyCredential;
 }
