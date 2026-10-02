@@ -87,6 +87,16 @@ export const typeDefs = /* GraphQL */ `
     cpa: Float!
     isMock: Boolean!
   }
+  type ShopifyOrder {
+    id: ID!
+    name: String!
+    createdAt: String!
+    financialStatus: String
+    totalPrice: String!
+    totalDiscounts: String!
+    currency: String!
+  }
+  type ShopifyOrderSync { ordersSynced: Int! metricsImported: Int! }
 
   type Query {
     clients(limit: Int, after: ID): [Client!]!
@@ -98,6 +108,7 @@ export const typeDefs = /* GraphQL */ `
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights: [MetaAdsInsight!]!
+    shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
   }
 
   type Mutation {
@@ -106,6 +117,7 @@ export const typeDefs = /* GraphQL */ `
     setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
     createIntegration(clientId: ID!, platform: String!, sourceAccountId: String!, sourceTimezone: String!): Integration!
     setIntegrationEnabled(id: ID!, enabled: Boolean!): Integration!
+    syncShopifyOrders(integrationId: ID!, days: Int): ShopifyOrderSync!
     signup(email: String!, password: String!): AuthPayload!
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!
