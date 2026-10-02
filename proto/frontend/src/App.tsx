@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { gql } from '@apollo/client';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { Button, Card, Input } from './components/ui';
-import { chart_type, Chart_Overlay } from './components/chart_overlay';
+import { chart_type, Chart_Overlay, testchartConfig, test_data} from './components/chart_overlay';
 
 const ME = gql`query { me { id email } }`;
 const SIGNUP = gql`mutation($email: String!, $password: String!) { signup(email: $email, password: $password) { accessToken refreshToken user { id email } } }`;
@@ -72,7 +72,7 @@ export default function App() {
 
       <Card>
         <h2 className="flex gap-2"> Chart_overlay </h2>
-        <Chart_Overlay type={chart_type.Up} />
+        <Chart_Overlay type={chart_type.Up} config={testchartConfig} data={test_data}/>
         
       </Card>
 
