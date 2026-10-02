@@ -2,6 +2,7 @@ export const typeDefs = /* GraphQL */ `
   type User {
     id: String!
     email: String!
+    role: UserRole!
     createdAt: String!
   }
 
@@ -49,6 +50,32 @@ export const typeDefs = /* GraphQL */ `
     createdAt: String!
   }
 
+  enum UserRole { USER ADMIN }
+  type Client { id: ID! name: String! reportingTimezone: String! }
+  type Integration {
+    id: ID!
+    clientId: ID!
+    platform: String!
+    sourceAccountId: String!
+    sourceTimezone: String!
+    enabled: Boolean!
+  }
+  type Metric {
+    id: ID!
+    integrationId: ID!
+    metricKey: String!
+    granularity: String!
+    sourceKey: String!
+    attributionKey: String!
+    periodStart: String!
+    periodEnd: String
+    valueScaled: String!
+    scale: Int!
+    unit: String!
+    currency: String!
+    isMock: Boolean!
+    importedAt: String!
+  }
   type MetaAdsInsight {
     date: String!
     spend: Float!
@@ -62,6 +89,11 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type Query {
+    clients(limit: Int, after: ID): [Client!]!
+    integrations(clientId: ID!): [Integration!]!
+    metrics(integrationId: ID!, metricKey: String!, granularity: String!,
+      attributionKey: String!, currency: String!, from: String!, to: String!,
+      isMock: Boolean, limit: Int, after: ID): [Metric!]!
     me: User
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
@@ -69,6 +101,11 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type Mutation {
+    createClient(name: String!, reportingTimezone: String!): Client!
+    updateClient(id: ID!, name: String!, reportingTimezone: String!): Client!
+    setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
+    createIntegration(clientId: ID!, platform: String!, sourceAccountId: String!, sourceTimezone: String!): Integration!
+    setIntegrationEnabled(id: ID!, enabled: Boolean!): Integration!
     signup(email: String!, password: String!): AuthPayload!
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!

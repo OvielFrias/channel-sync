@@ -9,13 +9,15 @@ datasource db {
 }
 
 model User {
-  id           String        @id @default(cuid())
-  email        String        @unique
-  passwordHash String
-  createdAt    DateTime      @default(now())
-  datasets     Dataset[]
-  jobs         AnalysisJob[]
+  id            String             @id @default(cuid())
+  email         String             @unique
+  passwordHash  String
+  createdAt     DateTime           @default(now())
+  datasets      Dataset[]
+  jobs          AnalysisJob[]
   refreshTokens RefreshToken[]
+  role          UserRole           @default(USER)
+  memberships   ClientMembership[]
 }
 
 model RefreshToken {
@@ -44,4 +46,74 @@ model AnalysisJob {
   inputJson  String
   outputJson String
   createdAt  DateTime @default(now())
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+model Client {
+  id                String             @id @default(cuid())
+  name              String
+  // Display preference only: source-day totals retain their source boundaries.
+  reportingTimezone String
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  memberships       ClientMembership[]
+  integrations      Integration[]
+}
+
+model ClientMembership {
+  userId    String
+  clientId  String
+  createdAt DateTime @default(now())
+  // Membership grants reads. Administrators use their current database role.
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@id([userId, clientId])
+  @@index([clientId])
+}
+
+model Integration {
+  id              String   @id @default(cuid())
+  clientId        String
+  platform        String
+  sourceAccountId String
+  sourceTimezone  String
+  // Resolved by trusted backend code, never exposed by GraphQL.
+  credentialRef   String?
+  enabled         Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  client          Client   @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  metrics         Metric[]
+
+  // A provider account has one owner in this single-agency deployment.
+  @@unique([platform, sourceAccountId])
+  @@index([clientId])
+}
+
+model Metric {
+  id             String      @id @default(cuid())
+  // Ownership follows Integration -> Client; callers cannot assign a client.
+  integrationId  String
+  metricKey      String
+  granularity    String
+  periodStart    DateTime
+  periodEnd      DateTime?
+  // order:<id>, refund:<id>, or day:YYYY-MM-DD in the source timezone.
+  sourceKey      String
+  attributionKey String
+  valueScaled    BigInt
+  scale          Int
+  unit           String
+  currency       String      @default("")
+  isMock         Boolean
+  importedAt     DateTime    @default(now())
+  integration    Integration @relation(fields: [integrationId], references: [id], onDelete: Restrict)
+
+  @@unique([integrationId, metricKey, granularity, sourceKey, attributionKey, currency, isMock], name: "metricIdentity")
+  @@index([integrationId, metricKey, periodStart])
 }

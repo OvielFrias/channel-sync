@@ -46,3 +46,7 @@ lerna-debug.log*
 *.sln
 *.sw?
 *.local
+
+# SQLite runtime sidecars
+*.db-wal
+*.db-shm
