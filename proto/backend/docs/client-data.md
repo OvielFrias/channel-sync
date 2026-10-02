@@ -55,6 +55,7 @@ Files:
 - src/services/metric-import.ts: MetricBatch, MetricObservation and importMetrics.
 - src/services/meta-metric-mapping.ts: a concrete daily Meta mapping example.
 - tests/client-data.test.ts: executable examples including refunds and DST.
+- docs/shopify-connector.md: the Shopify OAuth connector built on this contract.
 
 Use the integration ID from trusted backend configuration, not an unverified browser
 request. The function checks that the enabled integration matches platform and
