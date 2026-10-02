@@ -13,12 +13,119 @@ js runtime
 
 you will also need make https://man7.org/linux/man-pages/man1/make.1.html
 
-# options
-you can set 
+# ChannelSync Prototype
 
-## Client data (issue #5)
+**ChannelSync: Unified Marketing Analytics and Multi-Client Intelligence Platform**
+The prototype deliverable for ChannelSync, connecting external e-commerce data sources (Shopify, Meta Ads) into a unified agency dashboard with dynamic threshold rules and anomaly detection.
 
-The backend now includes client memberships, admin controls, and a shared metric
-import function. See [the connector and database guide](backend/docs/client-data.md)
-for migration steps, permissions, GraphQL examples, and the Meta mapping contract.
+## Quick Start
 
+### 1. Run both Backend and Frontend
+
+From the `proto` directory:
+
+```bash
+make run
+```
+
+Or run each service individually:
+
+- **Backend** (port 4000):
+  ```bash
+  cd backend && npm run dev
+  ```
+- **Frontend** (port 5173):
+  ```bash
+  cd frontend && npm run dev
+  ```
+
+Open [http://localhost:5173](http://localhost:5173) in your browser.
+
+### 2. Seed Demo Data (Optional / 1-Click)
+
+To populate sample clients (*Move Fwd Brand A*, *Urban Apparel Co*, *Keto Snacks Direct*), connected Shopify/Meta integrations, and realistic historical metrics:
+
+- Click **"Seed Demo Data"** in the UI sidebar footer, OR
+- Run via terminal:
+  ```bash
+  cd backend && npm run seed:demo
+  ```
+
+### 3. Demo Credentials
+
+- **Admin Account**: `admin@example.com` / `admin1234` (Full access to all clients, integrations, and sync actions)
+- **Restricted User**: `user@example.com` / `user1234` (Scoped read access to assigned client memberships)
+- Use the **Quick Presets** in the login modal to switch between identities with one click.
+
+---
+
+## Features & UI Testing Capabilities
+
+The prototype UI provides dedicated screens to verify all backend connectors, stubs, and models:
+
+1. **Multi-Client Overview (`/`)**
+   - KPI strip: Aggregate Ad Spend, Blended Store Revenue, Blended ROAS, Clients Requiring Attention.
+   - Client Portfolio Health grid: Live status pills (`STABLE`, `ACTION NEEDED`, `STOCK WARNING`).
+   - Cross-Platform Performance Overlay: Interactive Recharts chart comparing Meta ad spend against Shopify revenue.
+   - Alerts & Anomaly Feed: Rule-driven alerts flagging ROAS drops, CPA spikes, and stock runway limits.
+   - Dynamic Threshold Sliders: Live re-evaluation of client health when modifying ROAS Drop %, CPA Ceiling, or Stock Warning days.
+
+2. **Client Accounts (`clients`)**
+   - Manage multi-client boundaries and reporting timezones.
+   - Inspect connected Shopify stores and Meta Ads accounts per client.
+   - Enable / disable integration toggles.
+   - Add new client accounts or platform connections (Admin only).
+
+3. **Cross-Platform Trends (`trends`)**
+   - Deep-dive multi-metric overlay timeline (Shopify Revenue, Meta Ad Spend, Conversion Value, ROAS, CPA, Clicks).
+   - Scope by individual brand or blended portfolio total.
+   - Granular daily observation table.
+
+4. **Meta Ads Stub Tester (`meta-ads`)**
+   - Live query tester for `query metaAdsInsights`.
+   - Inspect daily synthetic records (Spend, Impressions, Clicks, Conversions, ROAS, CPA, `isMock`).
+   - "Sync to Metrics Table" button to import observations into SQLite via `metaDailyBatch`.
+   - Collapsible raw GraphQL JSON inspector.
+
+5. **Shopify Connector Hub (`shopify`)**
+   - Live order reader querying `query shopifyOrders`.
+   - Run `mutation syncShopifyOrders` with custom day ranges (7–60 days).
+   - Live feedback on orders processed and metrics imported.
+   - Shopify custom app OAuth setup and installation guide.
+
+6. **Raw Normalized Metrics Explorer (`metrics-explorer`)**
+   - Direct query tester for `query metrics(...)`.
+   - Filter by Client, Integration, Metric Key, Granularity (`day` / `event`), Attribution Key, Currency, Date Range, and `isMock`.
+   - Verifies exact BigInt `valueScaled` storage and precision scaling.
+
+7. **Threshold Rules & Anomaly Engine (`rules`)**
+   - Interactive sensitivity controls.
+   - Real-time client evaluation matrix showing exact rule breaches.
+
+8. **Mathematical Analysis Lab (`math-lab`)**
+   - Linear Regression: Meta spend vs Shopify revenue with slope, intercept, and R² fit.
+   - Descriptive Statistics: Mean, median, standard deviation, variance, min, max.
+   - Markov Chains: Transition matrix and next state prediction.
+   - Saved datasets and past analysis job inspector.
+
+9. **Access Control & Roles (`access`)**
+   - Test multi-tenant authorization boundaries between `ADMIN` and `USER`.
+   - Assign / revoke client memberships via `mutation setClientMembership`.
+
+---
+
+## Validation & Testing
+
+- **Backend Unit Tests**:
+  ```bash
+  cd backend && npm test
+  ```
+- **Typecheck & Build**:
+  ```bash
+  cd backend && npm run typecheck && npm run build
+  cd frontend && npm run build
+  ```
+- **Linting**:
+  ```bash
+  cd frontend && npm run lint
+  ```
