@@ -114,6 +114,9 @@ test('install redirects to Shopify and the callback rejects a missing state cook
     const callback = signedCallback({ code: 'abc', shop: SHOP, state: authorize.searchParams.get('state') ?? '', timestamp: '1' });
     assert.equal((await realFetch(`${base}/shopify/callback?${callback}`)).status, 403);
     assert.equal((await realFetch(`${base}/shopify/install?shop=not-a-shop.com`)).status, 400);
+    const unregistered = await realFetch(`${base}/shopify/install?shop=unknown-store.myshopify.com`);
+    assert.equal(unregistered.status, 404);
+    assert.match(await unregistered.text(), /isn't registered yet/);
   } finally {
     oauthServer.close();
   }

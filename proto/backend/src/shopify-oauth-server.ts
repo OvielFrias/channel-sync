@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { buildAuthorizeUrl, completeInstall, isValidShopDomain } from './services/shopify-oauth.js';
+import { buildAuthorizeUrl, completeInstall, isValidShopDomain, StoreNotRegisteredError } from './services/shopify-oauth.js';
 
 // Shopify's install flow needs plain HTTP redirects, which Apollo's standalone
 // server cannot serve. A small separate server keeps GraphQL untouched and means
@@ -41,6 +41,9 @@ export function createShopifyOAuthServer() {
       send(res, 404, 'Not found');
     } catch (error) {
       console.error('Shopify OAuth request failed:', error);
+      if (error instanceof StoreNotRegisteredError) {
+        return send(res, 404, "This store isn't registered yet. Run npm run shopify:register for it, then open the install link again.");
+      }
       send(res, 400, 'Shopify connection failed. Check the server log for details.');
     }
   });

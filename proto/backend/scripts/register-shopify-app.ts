@@ -5,8 +5,9 @@ const [clientId, shop, sourceTimezone, appClientId] = process.argv.slice(2);
 const appClientSecret = process.env.SHOPIFY_CLIENT_SECRET;
 try {
   if (!clientId || !shop || !sourceTimezone || !appClientId || !appClientSecret) {
-    throw new Error('Usage: SHOPIFY_CLIENT_SECRET=<secret> npm run shopify:register -- '
-      + '<client-id> <store>.myshopify.com <store-iana-timezone> <shopify-app-client-id>');
+    // "Client" is overloaded: our Client record (an agency customer) vs. the Shopify app's OAuth client ID.
+    throw new Error('Usage: SHOPIFY_CLIENT_SECRET=<shopify-app-secret> npm run shopify:register -- '
+      + '<our-client-id> <store>.myshopify.com <store-iana-timezone> <shopify-app-client-id>');
   }
   const integrationId = await registerShopifyApp({ clientId, shop, sourceTimezone, appClientId, appClientSecret });
   console.log(`Registered ${shop} as integration ${integrationId}.`);
