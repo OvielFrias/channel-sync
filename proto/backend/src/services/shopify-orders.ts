@@ -23,7 +23,6 @@ interface OrdersResponse {
     }>;
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
   } };
-  errors?: Array<{ message: string }>;
 }
 
 const RECENT_ORDERS_QUERY = `#graphql
@@ -41,11 +40,8 @@ const RECENT_ORDERS_QUERY = `#graphql
     }
   }`;
 
-/** Fetches one page of a store's orders, newest first. `createdSince` is an ISO timestamp. */
-export async function fetchOrdersPage(
-  integrationId: string,
-  options: { first: number; after?: string | null; createdSince?: string },
-): Promise<{ orders: ShopifyOrder[]; nextCursor: string | null }> {
+/** Runs one Admin API GraphQL request against a connected store and returns its `data`. */
+export async function shopifyGraphql<T>(integrationId: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
   const integration = await prisma.integration.findUniqueOrThrow({
     where: { id: integrationId }, include: { shopifyCredential: true },
   });
@@ -55,23 +51,28 @@ export async function fetchOrdersPage(
   const response = await fetch(`https://${integration.sourceAccountId}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': decryptSecret(encryptedToken) },
-    body: JSON.stringify({
-      query: RECENT_ORDERS_QUERY,
-      variables: {
-        first: options.first,
-        after: options.after ?? null,
-        search: options.createdSince ? `created_at:>='${options.createdSince}'` : null,
-      },
-    }),
+    body: JSON.stringify({ query, variables }),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!response.ok) throw new Error('Shopify orders request failed with HTTP ' + response.status);
-  const body = await response.json() as OrdersResponse;
+  if (!response.ok) throw new Error('Shopify request failed with HTTP ' + response.status);
+  const body = await response.json() as { data?: T; errors?: Array<{ message: string }> };
   if (body.errors?.length || !body.data) {
-    throw new Error('Shopify orders query failed: ' + (body.errors?.map(error => error.message).join('; ') ?? 'no data'));
+    throw new Error('Shopify query failed: ' + (body.errors?.map(error => error.message).join('; ') ?? 'no data'));
   }
+  return body.data;
+}
 
-  const { nodes, pageInfo } = body.data.orders;
+/** Fetches one page of a store's orders, newest first. `createdSince` is an ISO timestamp. */
+export async function fetchOrdersPage(
+  integrationId: string,
+  options: { first: number; after?: string | null; createdSince?: string },
+): Promise<{ orders: ShopifyOrder[]; nextCursor: string | null }> {
+  const data = await shopifyGraphql<NonNullable<OrdersResponse['data']>>(integrationId, RECENT_ORDERS_QUERY, {
+    first: options.first,
+    after: options.after ?? null,
+    search: options.createdSince ? `created_at:>='${options.createdSince}'` : null,
+  });
+  const { nodes, pageInfo } = data.orders;
   return {
     orders: nodes.map(order => ({
       id: order.id,

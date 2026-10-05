@@ -4,6 +4,7 @@ import { actor, admin, badInput, clientScope, forbidden } from './access.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
 import { shopifyOrderBatch } from './services/shopify-metric-mapping.js';
 import { importMetrics } from './services/metric-import.js';
+import { closedDayRange, fetchClosedDays, fetchRefundsPage, localMidnightInstant, shopifyDailyBatch, shopifyRefundBatches } from './services/shopify-daily.js';
 
 // The read_orders scope only reaches the last 60 days of orders.
 const MAX_SYNC_DAYS = 60;
@@ -13,6 +14,15 @@ const SYNC_PAGE_SIZE = 100;
 function boundedInt(value: number, field: string, max: number): number {
   if (!Number.isInteger(value) || value < 1 || value > max) return badInput(`${field} must be 1..${max}`);
   return value;
+}
+
+const DAILY_KEYS = ['gross_sales', 'discounts', 'returns', 'net_sales', 'orders', 'units_sold', 'sessions'];
+const MONEY_SCALE = 6;
+
+function decimalText(scaled: bigint, scale: number): string {
+  const digits = (scaled < 0n ? -scaled : scaled).toString().padStart(scale + 1, '0');
+  const fraction = digits.slice(digits.length - scale).replace(/0+$/, '');
+  return (scaled < 0n ? '-' : '') + digits.slice(0, digits.length - scale) + (fraction ? '.' + fraction : '');
 }
 
 export const shopifyQueries = {
@@ -26,6 +36,42 @@ export const shopifyQueries = {
     if (!integration) return forbidden();
     const { orders } = await fetchOrdersPage(integration.id, { first: boundedInt(args.first ?? 20, 'first', 100) });
     return orders;
+  },
+  // Stored closed-day totals for a date range (store dates, inclusive). AOV and CVR are
+  // calculated here from the stored rows and never stored themselves.
+  shopifyDailyStats: async (_: unknown, args: { integrationId: string; from: string; to: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const integration = await prisma.integration.findFirst({
+      where: { id: args.integrationId, platform: 'shopify', client: clientScope(user) }, select: { id: true },
+    });
+    if (!integration) return forbidden();
+    const isDate = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text);
+    if (!isDate(args.from) || !isDate(args.to) || args.from > args.to
+        || Date.parse(args.to) - Date.parse(args.from) > 366 * 86_400_000) {
+      return badInput('from and to must be YYYY-MM-DD dates, from <= to, at most 366 days apart');
+    }
+    const rows = await prisma.metric.findMany({
+      where: { integrationId: integration.id, granularity: 'day', isMock: false, metricKey: { in: DAILY_KEYS },
+        sourceKey: { gte: 'day:' + args.from, lte: 'day:' + args.to } },
+      orderBy: { sourceKey: 'asc' }, take: DAILY_KEYS.length * 367,
+    });
+    const days = new Map<string, Map<string, (typeof rows)[number]>>();
+    for (const row of rows) {
+      const day = row.sourceKey.slice('day:'.length);
+      days.set(day, (days.get(day) ?? new Map()).set(row.metricKey, row));
+    }
+    return [...days].map(([day, metrics]) => {
+      const text = (key: string) => { const row = metrics.get(key); return row ? decimalText(row.valueScaled, row.scale) : null; };
+      const count = (key: string) => { const row = metrics.get(key); return row ? Number(row.valueScaled) : null; };
+      const net = metrics.get('net_sales'), orders = count('orders'), sessions = count('sessions');
+      return {
+        day, currency: net?.currency ?? metrics.get('gross_sales')?.currency ?? null,
+        grossSales: text('gross_sales'), discounts: text('discounts'), returns: text('returns'), netSales: text('net_sales'),
+        orders, unitsSold: count('units_sold'), sessions,
+        aov: net && orders ? Number(net.valueScaled) / 10 ** MONEY_SCALE / orders : null,
+        cvr: orders != null && sessions ? orders / sessions : null,
+      };
+    });
   },
 };
 
@@ -53,5 +99,32 @@ export const shopifyMutations = {
       cursor = page.nextCursor;
     } while (cursor);
     return { ordersSynced, metricsImported };
+  },
+
+  // Stores the last N closed store days (today is never imported) plus the refunds made in that window.
+  syncShopifyDailyMetrics: async (_: unknown, args: { integrationId: string; days?: number }, ctx: Context) => {
+    await admin(ctx);
+    const integration = await prisma.integration.findFirst({
+      where: { id: args.integrationId, platform: 'shopify', enabled: true },
+      select: { id: true, sourceAccountId: true, sourceTimezone: true },
+    });
+    if (!integration) return forbidden();
+    const days = boundedInt(args.days ?? 30, 'days', 60);
+    const context = { integrationId: integration.id, sourceAccountId: integration.sourceAccountId, isMock: false };
+
+    const { currency, byDay } = await fetchClosedDays(integration.id, integration.sourceTimezone, days);
+    const metricsImported = byDay.size
+      ? (await importMetrics(shopifyDailyBatch(context, integration.sourceTimezone, currency, byDay))).imported : 0;
+
+    // Refunds are events dated when they happened, so they are safe to import for today as well.
+    const since = localMidnightInstant(closedDayRange(Date.now(), integration.sourceTimezone, days).since, integration.sourceTimezone);
+    let refundsImported = 0;
+    let cursor: string | null = null;
+    do {
+      const page = await fetchRefundsPage(integration.id, since, cursor);
+      for (const batch of shopifyRefundBatches(context, page.refunds)) refundsImported += (await importMetrics(batch)).imported;
+      cursor = page.nextCursor;
+    } while (cursor);
+    return { daysSynced: byDay.size, metricsImported, refundsImported };
   },
 };

@@ -24,7 +24,9 @@ const { resolvers } = await import('../resolvers.js');
 const { signAccessToken } = await import('../auth.js');
 const { userIdFromAuthHeader } = await import('../context.js');
 const { encryptSecret, decryptSecret } = await import('./secret-box.js');
-const { completeInstall, isValidShopifyHmac, registerShopifyApp } = await import('./shopify-oauth.js');
+const { SHOPIFY_SCOPES, completeInstall, isValidShopifyHmac, registerShopifyApp } = await import('./shopify-oauth.js');
+const { closedDayRange, localMidnightInstant, storeDate } = await import('./shopify-daily.js');
+const { scaledDecimal } = await import('./metric-import.js');
 const { createShopifyOAuthServer } = await import('../shopify-oauth-server.js');
 
 const SHOP = 'test-store.myshopify.com';
@@ -67,14 +69,40 @@ const shopifyOrders = [
   { id: 'gid://shopify/Order/1002', name: '#1002', createdAt: '2026-09-30T16:00:00Z', displayFinancialStatus: 'PAID',
     totalPriceSet: { shopMoney: { amount: '45.00', currencyCode: 'USD' } }, totalDiscountsSet: { shopMoney: { amount: '0.0' } } },
 ];
+// ShopifyQL days: yesterday and the day before are closed; today is still open and must not be stored.
+const today = storeDate(Date.now(), 'UTC');
+const dayOffset = (days: number) => new Date(Date.parse(today + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10);
+let salesRows: Array<Record<string, unknown>> = [];
+let trafficRows: Array<Record<string, unknown>> = [];
+let refundOrders: unknown[] = [];
 let shopifyRequests: string[] = [];
+let scopeGranted = SHOPIFY_SCOPES;
 beforeEach(() => {
   shopifyRequests = [];
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  scopeGranted = SHOPIFY_SCOPES;
+  salesRows = [
+    { day: dayOffset(-2), gross_sales: '200.00', discounts: '-20.00', net_returns: '-10.00', net_sales: '170.00', orders: '4', net_items_sold: '9' },
+    { day: dayOffset(-1), gross_sales: '30.00', discounts: '0.00', net_returns: '-80.00', net_sales: '-50.00', orders: '1', net_items_sold: '0' },
+    { day: today, gross_sales: '999.00', discounts: '0.00', net_returns: '0.00', net_sales: '999.00', orders: '9', net_items_sold: '9' },
+  ];
+  trafficRows = [{ day: dayOffset(-2), sessions: '100' }, { day: dayOffset(-1), sessions: null }, { day: today, sessions: '50' }];
+  refundOrders = [{ refunds: [
+    { id: 'gid://shopify/Refund/77', createdAt: new Date(Date.now() - 3_600_000).toISOString(), totalRefundedSet: { shopMoney: { amount: '80.00', currencyCode: 'USD' } } },
+    { id: 'gid://shopify/Refund/1', createdAt: '2020-01-01T00:00:00Z', totalRefundedSet: { shopMoney: { amount: '5.00', currencyCode: 'USD' } } },
+  ] }];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     shopifyRequests.push(url);
-    if (url.endsWith('/admin/oauth/access_token')) return Response.json({ access_token: 'shpat_live_token', scope: 'read_orders' });
+    if (url.endsWith('/admin/oauth/access_token')) return Response.json({ access_token: 'shpat_live_token', scope: scopeGranted });
     if (url.includes('/graphql.json')) {
+      const { query } = JSON.parse(String(init?.body)) as { query: string };
+      if (query.includes('DailyStats')) {
+        return Response.json({ data: { shop: { currencyCode: 'USD' },
+          sales: { tableData: { rows: salesRows }, parseErrors: [] }, traffic: { tableData: { rows: trafficRows }, parseErrors: [] } } });
+      }
+      if (query.includes('Refunds')) {
+        return Response.json({ data: { orders: { nodes: refundOrders, pageInfo: { hasNextPage: false, endCursor: null } } } });
+      }
       return Response.json({ data: { orders: { nodes: shopifyOrders, pageInfo: { hasNextPage: false, endCursor: null } } } });
     }
     throw new Error('Unexpected fetch ' + url);
@@ -122,13 +150,19 @@ test('install redirects to Shopify and the callback rejects a missing state cook
   }
 });
 
+test('install is rejected when the store did not grant every scope', async () => {
+  scopeGranted = 'read_orders';
+  await assert.rejects(completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' })), /read_products, read_inventory, read_reports/);
+  scopeGranted = SHOPIFY_SCOPES;
+});
+
 test('completed install stores the access token encrypted', async () => {
   await assert.rejects(completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' }, 'wrong-secret')), /signature/);
   assert.equal(await completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' })), SHOP);
   const credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } });
   assert.notEqual(credential.encryptedAccessToken, 'shpat_live_token');
   assert.equal(decryptSecret(credential.encryptedAccessToken ?? ''), 'shpat_live_token');
-  assert.equal(credential.grantedScopes, 'read_orders');
+  assert.equal(credential.grantedScopes, SHOPIFY_SCOPES);
 });
 
 const ORDERS_QUERY = `query ($id: ID!) { shopifyOrders(integrationId: $id) { id name totalPrice totalDiscounts currency } }`;
@@ -158,4 +192,69 @@ test('syncShopifyOrders imports order metrics that the metrics query reads back'
   assert.equal(metrics.errors, undefined);
   assert.deepEqual(metrics.data.metrics.map((row: { sourceKey: string; valueScaled: string }) => [row.sourceKey, row.valueScaled]).sort(),
     [['order:1001', '120500000'], ['order:1002', '45000000']]);
+});
+
+const DAILY_SYNC = `mutation ($id: ID!) { syncShopifyDailyMetrics(integrationId: $id, days: 7) { daysSynced metricsImported refundsImported } }`;
+const dailyRows = (metricKey: string) => prisma.metric.findMany({ where: { integrationId, metricKey, granularity: 'day' }, orderBy: { sourceKey: 'asc' } });
+
+test('daily sync stores closed days only, signed net sales, and omits values Shopify did not report', async () => {
+  assert.equal((await request(DAILY_SYNC, 'member', { id: integrationId })).errors[0].extensions.code, 'FORBIDDEN');
+  const result = await request(DAILY_SYNC, 'admin', { id: integrationId });
+  assert.equal(result.errors, undefined);
+  // Two closed days: 6 sales metrics each, plus sessions for one of them. Today's row is dropped.
+  assert.deepEqual(result.data.syncShopifyDailyMetrics, { daysSynced: 2, metricsImported: 13, refundsImported: 1 });
+
+  const net = await dailyRows('net_sales');
+  assert.deepEqual(net.map(row => [row.sourceKey, row.valueScaled.toString()]),
+    [['day:' + dayOffset(-2), '170000000'], ['day:' + dayOffset(-1), '-50000000']]);
+  assert.equal((await dailyRows('discounts'))[0].valueScaled, 20_000_000n); // reported as -20.00, stored as the amount taken off
+  assert.equal((await dailyRows('returns'))[1].valueScaled, 80_000_000n);
+  assert.deepEqual((await dailyRows('sessions')).map(row => row.sourceKey), ['day:' + dayOffset(-2)]);
+  assert.equal((await dailyRows('net_sales'))[0].periodStart.toISOString(), dayOffset(-2) + 'T00:00:00.000Z');
+});
+
+test('re-running the daily sync changes nothing', async () => {
+  const count = () => prisma.metric.count({ where: { integrationId } });
+  const before = await count();
+  const result = await request(DAILY_SYNC, 'admin', { id: integrationId });
+  assert.equal(result.errors, undefined);
+  assert.equal(await count(), before);
+  // A restated day replaces the stored value instead of adding to it.
+  salesRows[0].net_sales = '175.00';
+  await request(DAILY_SYNC, 'admin', { id: integrationId });
+  assert.equal(await count(), before);
+  assert.equal((await dailyRows('net_sales'))[0].valueScaled, 175_000_000n);
+});
+
+test('refunds are separate dated events and only recent ones are imported', async () => {
+  const refunds = await prisma.metric.findMany({ where: { integrationId, metricKey: 'refund_amount' } });
+  assert.deepEqual(refunds.map(row => [row.sourceKey, row.granularity, row.valueScaled]), [['refund:77', 'event', 80_000_000n]]);
+});
+
+test('shopifyDailyStats calculates AOV and CVR from stored rows and respects client scope', async () => {
+  const query = `query ($id: ID!, $from: String!, $to: String!) { shopifyDailyStats(integrationId: $id, from: $from, to: $to) {
+    day currency grossSales discounts returns netSales orders unitsSold sessions aov cvr } }`;
+  const variables = { id: integrationId, from: dayOffset(-2), to: dayOffset(-1) };
+  const result = await request(query, 'member', variables);
+  assert.equal(result.errors, undefined);
+  assert.deepEqual(result.data.shopifyDailyStats, [
+    { day: dayOffset(-2), currency: 'USD', grossSales: '200', discounts: '20', returns: '10', netSales: '175', orders: 4, unitsSold: 9, sessions: 100, aov: 43.75, cvr: 0.04 },
+    { day: dayOffset(-1), currency: 'USD', grossSales: '30', discounts: '0', returns: '80', netSales: '-50', orders: 1, unitsSold: 0, sessions: null, aov: -50, cvr: null },
+  ]);
+  assert.equal((await request(query, 'outsider', variables)).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await request(query, 'member', { ...variables, from: 'yesterday' })).errors[0].extensions.code, 'BAD_USER_INPUT');
+});
+
+test('store-day helpers follow the store timezone, including DST', () => {
+  // US DST began 2026-03-08: Denver midnight is UTC-7 on the 7th and UTC-6 on the 8th... then back to UTC-6 after.
+  assert.equal(localMidnightInstant('2026-03-07', 'America/Denver'), '2026-03-07T07:00:00.000Z');
+  assert.equal(localMidnightInstant('2026-03-09', 'America/Denver'), '2026-03-09T06:00:00.000Z');
+  // 02:00 UTC on Oct 6 is still Oct 5 evening in Denver, so Oct 5 has not closed.
+  assert.deepEqual(closedDayRange(Date.parse('2026-10-06T02:00:00Z'), 'America/Denver', 3), { since: '2026-10-02', until: '2026-10-04' });
+  assert.deepEqual(closedDayRange(Date.parse('2026-10-06T02:00:00Z'), 'UTC', 3), { since: '2026-10-03', until: '2026-10-05' });
+});
+
+test('only net_sales may be negative', () => {
+  assert.equal(scaledDecimal('-1.5', 6, true), -1_500_000n);
+  assert.throws(() => scaledDecimal('-1.5', 6), /nonnegative/);
 });
