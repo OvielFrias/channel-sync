@@ -9,6 +9,12 @@ RUNTIME       := bun
 # Default target
 all: dependencies ts-compile
 
+# Writes .env and installs dependencies. Safe to re-run.
+# Use this instead of `make dependencies`, which only runs `bun install`.
+setup:
+	@echo "Setting up frontend environment..."
+	@bash scripts/setupenv.sh
+
 run-dev: dependencies
 	@echo "Running the application with Bun..."
 	$(RUNTIME) run --bun dev
@@ -26,4 +32,4 @@ clean:
 	@echo "Cleaning node_modules..."
 	rm -rf node_modules
 
-.PHONY: all run dependencies ts-compile clean
+.PHONY: all run dependencies ts-compile clean setup

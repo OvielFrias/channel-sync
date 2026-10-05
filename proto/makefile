@@ -2,13 +2,18 @@
 # ChannelSync Proto Runner
 # ==============================================================================
 
-.PHONY: run dev build test clean seed
+.PHONY: run dev build test clean seed setup
 
-run:
+setup:
+	@echo "Setting up ChannelSync environment..."
+	@bash scripts/setupenv.sh
+
+# Depend on setup so a fresh clone never starts against an empty database.
+run: setup
 	@echo "Starting ChannelSync backend and frontend..."
 	@(trap 'kill 0' SIGINT SIGTERM EXIT; \
-	  (cd backend && npm run dev) & \
-	  (cd frontend && npm run dev) & \
+	  (cd backend && bun run dev) & \
+	  (cd frontend && bun run dev) & \
 	  wait)
 
 dev: run
