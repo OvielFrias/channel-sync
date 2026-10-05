@@ -3,8 +3,8 @@ import { prisma } from '../prisma.js';
 import { timezone } from '../access.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 
-// Read-only order access is all the connector needs today.
-export const SHOPIFY_SCOPES = 'read_orders';
+// Read-only access: orders, products and inventory, and ShopifyQL reports (daily totals and sessions).
+export const SHOPIFY_SCOPES = 'read_orders,read_products,read_inventory,read_reports';
 
 export function isValidShopDomain(shop: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9-]*\.myshopify\.com$/.test(shop);
@@ -96,10 +96,10 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
   });
   if (!response.ok) throw new Error('Shopify token exchange failed with HTTP ' + response.status);
   const { access_token: accessToken, scope } = await response.json() as { access_token: string; scope: string };
-  // write_orders implies read_orders, so accept either.
-  if (!scope.split(',').some(granted => granted === 'read_orders' || granted === 'write_orders')) {
-    throw new Error('Store did not grant read_orders');
-  }
+  // A write scope implies its read scope, so accept either.
+  const granted = new Set(scope.split(','));
+  const missing = SHOPIFY_SCOPES.split(',').filter(read => !granted.has(read) && !granted.has(read.replace('read_', 'write_')));
+  if (missing.length) throw new Error('Store did not grant ' + missing.join(', '));
   await prisma.shopifyCredential.update({
     where: { id: credential.id },
     data: { encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope },

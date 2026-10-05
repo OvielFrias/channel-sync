@@ -18,6 +18,8 @@ cover client stores.
 
     shopifyOrders query      -> live read from Shopify
     syncShopifyOrders (admin) -> fetch orders -> shopifyOrderBatch -> importMetrics -> metrics query
+    syncShopifyDailyMetrics (admin) -> ShopifyQL closed days + refunds -> importMetrics
+    shopifyDailyStats query   -> stored daily rows, with AOV and CVR calculated on read
 
 Files:
 - src/services/shopify-oauth.ts: store registration, authorize URL, callback HMAC check, token exchange.
@@ -26,6 +28,7 @@ Files:
   SHOPIFY_OAUTH_PUBLIC_URL is set.
 - src/services/shopify-orders.ts: one page of orders from the GraphQL Admin API.
 - src/services/shopify-metric-mapping.ts: orders to event-grain metrics.
+- src/services/shopify-daily.ts: ShopifyQL daily totals and refunds, and the store-day arithmetic.
 - src/shopify-resolvers.ts: shopifyOrders and syncShopifyOrders.
 - src/services/secret-box.ts: AES-256-GCM encryption for the app secret and access token.
 
@@ -37,7 +40,7 @@ Files:
 2. In the Shopify Dev Dashboard, create an app for the store:
    - App URL: `<SHOPIFY_OAUTH_PUBLIC_URL>/shopify/install`
    - Redirect URL: `<SHOPIFY_OAUTH_PUBLIC_URL>/shopify/callback`
-   - Access scopes: `read_orders`
+   - Access scopes: `read_orders,read_products,read_inventory,read_reports` (stores connected before #18 must reinstall to grant the new ones)
    - Distribution: custom, for the store's `.myshopify.com` domain
 3. Create the client in our app (createClient), then register the store. Two
    different "client IDs" are involved: `<our-client-id>` is our Client record (the
@@ -69,3 +72,45 @@ Files:
 - Refunds are not imported yet. They will be `refund:<id>` events per the import contract.
 - read_orders only reaches the last 60 days. Older history needs read_all_orders.
 - Tokens are non-expiring offline tokens. Expiring tokens with refresh are a possible follow-up.
+
+## Closed-day totals and refunds (issue #18)
+
+`syncShopifyDailyMetrics(integrationId, days)` (admin, max 60 days) stores one row per store
+day for the last `days` days that have **fully ended in the store's timezone**. Today is never
+stored, because Shopify keeps changing it until midnight. Re-running replaces values and
+changes nothing else. A day that Shopify restates is overwritten on the next sync.
+
+| Stored metric | ShopifyQL column (`FROM sales`) | Shopify Analytics report line |
+|---|---|---|
+| `gross_sales` | `gross_sales` | Sales over time: Gross sales |
+| `discounts` | `discounts` | Sales over time: Discounts |
+| `returns` | `net_returns` | Sales over time: Returns |
+| `net_sales` | `net_sales` | Sales over time: Net sales |
+| `orders` | `orders` | Orders over time: Orders |
+| `units_sold` | `net_items_sold` | Sales over time: Quantity (net items sold) |
+| `sessions` | `sessions` (`FROM sessions`) | Sessions over time: Sessions |
+
+- Money is in the store currency. `discounts` and `returns` are stored as positive amounts taken
+  off sales, whichever sign ShopifyQL reports. `net_sales` is the only signed metric: a day with
+  more refunds than sales stores a negative number, the same as Shopify Analytics shows.
+- A value Shopify does not report (for example no session data for a day) is left out. It is
+  not stored as zero.
+- The daily metrics are their own series. The per-order `order_revenue`, `order_count` and
+  `discount_amount` rows from `syncShopifyOrders` stay at event grain, because one series cannot
+  mix grains.
+- Refunds are imported as their own `refund_amount` events (`refund:<id>`, dated when the refund
+  was made) for the same window. They are not folded into the day of the order they refund.
+- AOV and CVR are never stored. `shopifyDailyStats(integrationId, from, to)` returns the stored
+  rows for a date range and calculates `aov` = net sales ÷ orders and `cvr` = orders ÷ sessions
+  (null when the divisor is missing or zero).
+
+Limits and open checks:
+- ShopifyQL needs `read_reports`. Column names come from the ShopifyQL `sales` schema, so a
+  wrong name fails the whole sync with Shopify's parse error rather than storing partial data.
+- Checked on the dev store (2026-10-01): gross sales, discounts, net sales, orders and sessions equal
+  ShopifyQL's own values, and `aov` equals Shopify's `average_order_value` (net sales ÷ orders).
+- `cvr` is orders ÷ sessions, as the issue defines it. Shopify's own `conversion_rate` is sessions that
+  completed checkout ÷ sessions, so the two can differ on a day when one session places several orders.
+  The two agreed on the day checked (10 ÷ 10), which cannot tell them apart.
+- Refunds were not exercised against a live store, because the dev store had none in the window.
+- Daily boundaries use the integration's `sourceTimezone`. It must be the store's own timezone.
