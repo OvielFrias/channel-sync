@@ -107,7 +107,10 @@ changes nothing else. A day that Shopify restates is overwritten on the next syn
 Limits and open checks:
 - ShopifyQL needs `read_reports`. Column names come from the ShopifyQL `sales` schema, so a
   wrong name fails the whole sync with Shopify's parse error rather than storing partial data.
-- Verify on a dev store that one day's `net_sales`, `orders` and `sessions` match Shopify
-  Analytics for that day, and that `aov` matches the AOV Shopify shows. Shopify's own AOV may
-  be defined on total sales (with shipping and tax) rather than net sales.
+- Checked on the dev store (2026-10-01): gross sales, discounts, net sales, orders and sessions equal
+  ShopifyQL's own values, and `aov` equals Shopify's `average_order_value` (net sales ÷ orders).
+- `cvr` is orders ÷ sessions, as the issue defines it. Shopify's own `conversion_rate` is sessions that
+  completed checkout ÷ sessions, so the two can differ on a day when one session places several orders.
+  The two agreed on the day checked (10 ÷ 10), which cannot tell them apart.
+- Refunds were not exercised against a live store, because the dev store had none in the window.
 - Daily boundaries use the integration's `sourceTimezone`. It must be the store's own timezone.
