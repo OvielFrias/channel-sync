@@ -97,6 +97,20 @@ export const typeDefs = /* GraphQL */ `
     currency: String!
   }
   type ShopifyOrderSync { ordersSynced: Int! metricsImported: Int! }
+  type ShopifyDailySync { daysSynced: Int! metricsImported: Int! refundsImported: Int! }
+  type ShopifyDayStats {
+    day: String!
+    currency: String
+    grossSales: String
+    discounts: String
+    returns: String
+    netSales: String
+    orders: Int
+    unitsSold: Int
+    sessions: Int
+    aov: Float
+    cvr: Float
+  }
 
   type Query {
     clients(limit: Int, after: ID): [Client!]!
@@ -109,6 +123,7 @@ export const typeDefs = /* GraphQL */ `
     jobs: [AnalysisJob!]!
     metaAdsInsights: [MetaAdsInsight!]!
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
+    shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
   }
 
   type Mutation {
@@ -118,6 +133,7 @@ export const typeDefs = /* GraphQL */ `
     createIntegration(clientId: ID!, platform: String!, sourceAccountId: String!, sourceTimezone: String!): Integration!
     setIntegrationEnabled(id: ID!, enabled: Boolean!): Integration!
     syncShopifyOrders(integrationId: ID!, days: Int): ShopifyOrderSync!
+    syncShopifyDailyMetrics(integrationId: ID!, days: Int): ShopifyDailySync!
     signup(email: String!, password: String!): AuthPayload!
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!

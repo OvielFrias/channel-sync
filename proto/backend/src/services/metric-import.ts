@@ -6,6 +6,14 @@ const definitions = {
   order_count: { platform: 'shopify', unit: 'count', scale: 0 },
   discount_amount: { platform: 'shopify', unit: 'money', scale: 6 },
   refund_amount: { platform: 'shopify', unit: 'money', scale: 6 },
+  // Daily store totals from ShopifyQL. net_sales alone can go below zero (refunds exceed sales that day).
+  gross_sales: { platform: 'shopify', unit: 'money', scale: 6 },
+  discounts: { platform: 'shopify', unit: 'money', scale: 6 },
+  returns: { platform: 'shopify', unit: 'money', scale: 6 },
+  net_sales: { platform: 'shopify', unit: 'money', scale: 6, signed: true },
+  orders: { platform: 'shopify', unit: 'count', scale: 0 },
+  units_sold: { platform: 'shopify', unit: 'count', scale: 0 },
+  sessions: { platform: 'shopify', unit: 'count', scale: 0 },
   ad_spend: { platform: 'meta_ads', unit: 'money', scale: 6 },
   impressions: { platform: 'meta_ads', unit: 'count', scale: 0 },
   clicks: { platform: 'meta_ads', unit: 'count', scale: 0 },
@@ -35,14 +43,16 @@ export interface MetricBatch {
 }
 
 const maxInt64 = (1n << 63n) - 1n;
-export function scaledDecimal(value: string, scale: number): bigint {
-  if (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value) || value.length > 40) {
-    throw new Error('Metric values must be nonnegative decimal strings');
+export function scaledDecimal(value: string, scale: number, signed = false): bigint {
+  if (typeof value !== 'string' || !(signed ? /^-?\d+(?:\.\d+)?$/ : /^\d+(?:\.\d+)?$/).test(value) || value.length > 40) {
+    throw new Error(signed ? 'Metric values must be decimal strings' : 'Metric values must be nonnegative decimal strings');
   }
-  const [whole, fractional = ''] = value.split('.');
+  const negative = value.startsWith('-');
+  const [whole, fractional = ''] = value.replace('-', '').split('.');
   if (fractional.length > scale) throw new Error('Unsupported decimal precision');
-  const result = BigInt(whole) * 10n ** BigInt(scale) + BigInt(fractional.padEnd(scale, '0') || '0');
-  if (result > maxInt64) throw new Error('Metric exceeds SQLite signed 64-bit range');
+  const magnitude = BigInt(whole) * 10n ** BigInt(scale) + BigInt(fractional.padEnd(scale, '0') || '0');
+  const result = negative ? -magnitude : magnitude;
+  if (result > maxInt64 || result < -maxInt64) throw new Error('Metric exceeds SQLite signed 64-bit range');
   return result;
 }
 
@@ -101,7 +111,7 @@ function normalize(row: MetricObservation, sourceTimezone: string, platform: str
   }
   return {
     metricKey: row.metricKey, granularity: row.granularity, sourceKey, attributionKey,
-    periodStart, periodEnd, currency, valueScaled: scaledDecimal(row.value, definition.scale),
+    periodStart, periodEnd, currency, valueScaled: scaledDecimal(row.value, definition.scale, 'signed' in definition),
     scale: definition.scale, unit: definition.unit,
   };
 }
