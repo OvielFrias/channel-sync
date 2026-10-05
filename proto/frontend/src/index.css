@@ -15,6 +15,28 @@
   --warn: #ffb547;
   --bad: #ff5d6c;
   color-scheme: dark;
+
+  /* shadcn/ui CSS variables (mapped to existing dark palette) */
+  --background: #080b12;
+  --foreground: #e8eefb;
+  --card: #111827;
+  --card-foreground: #e8eefb;
+  --popover: #111827;
+  --popover-foreground: #e8eefb;
+  --primary: #4f8cff;
+  --primary-foreground: #ffffff;
+  --secondary: #151d2e;
+  --secondary-foreground: #e8eefb;
+  --muted: #151d2e;
+  --muted-foreground: #8b9cba;
+  --accent: #4f8cff;
+  --accent-foreground: #ffffff;
+  --destructive: #ff5d6c;
+  --destructive-foreground: #ffffff;
+  --border: #1a2438;
+  --input: #1a2438;
+  --ring: #4f8cff;
+  --radius: 0.5rem;
 }
 
 body {
@@ -45,4 +67,34 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: #3b4d75;
+}
+
+/* shadcn scroll-fade utilities */
+@utility scroll-fade-x {
+  mask-image: linear-gradient(to right, transparent 0, black 20px, black calc(100% - 20px), transparent 100%);
+}
+
+@utility scroll-fade-y {
+  mask-image: linear-gradient(to bottom, transparent 0, black 20px, black calc(100% - 20px), transparent 100%);
+}
+
+@utility scroll-fade-b {
+  mask-image: linear-gradient(to bottom, transparent 0, black 40px, black calc(100% - 40px), transparent 100%);
+}
+
+/* shimmer utility for chat components */
+@utility shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--muted) 25%,
+    var(--muted-foreground) 50%,
+    var(--muted) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+}
+
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }

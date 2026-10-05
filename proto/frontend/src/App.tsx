@@ -3,6 +3,7 @@ import { AuthProvider } from './context/AuthContext';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { AuthModal } from './components/AuthModal';
+import { ChatWidget } from './components/ChatWidget';
 import { OverviewView } from './components/views/OverviewView';
 import { ClientAccountsView } from './components/views/ClientAccountsView';
 import { TrendsView } from './components/views/TrendsView';
@@ -138,6 +139,9 @@ function ChannelSyncApp() {
           {activeTab === 'access' && <AdminView />}
         </div>
       </main>
+
+      {/* Chat Widget */}
+      <ChatWidget />
 
       {/* Authentication Modal */}
       <AuthModal isOpen={showAuthModal} onClose={() => setShowAuthModal(false)} />
