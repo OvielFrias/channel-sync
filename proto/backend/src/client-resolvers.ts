@@ -20,6 +20,38 @@ function instant(value: string): Date {
   return new Date(value);
 }
 
+const noteTypes = ['PROMO', 'SITE_TEST', 'OTHER'] as const;
+type NoteType = typeof noteTypes[number];
+
+function noteType(value: string): NoteType {
+  if (!noteTypes.includes(value as NoteType)) return badInput('Unsupported client note type');
+  return value as NoteType;
+}
+
+function optionalBoundedText(value: string | null | undefined, field: string, max = 200): string | null {
+  return value == null || value.trim() === '' ? null : boundedText(value, field, max);
+}
+
+function noteDates(startDate: string, endDate?: string | null) {
+  const start = instant(startDate);
+  const end = endDate == null ? null : instant(endDate);
+  if (end && end < start) return badInput('endDate must be on or after startDate');
+  return { start, end };
+}
+
+function serializeNote(note: {
+  startDate: Date; endDate: Date | null; createdAt: Date; updatedAt: Date;
+  [key: string]: unknown;
+}) {
+  return {
+    ...note,
+    startDate: note.startDate.toISOString(),
+    endDate: note.endDate?.toISOString() ?? null,
+    createdAt: note.createdAt.toISOString(),
+    updatedAt: note.updatedAt.toISOString(),
+  };
+}
+
 export const clientQueries = {
   clients: async (_: unknown, args: { limit?: number; after?: string }, ctx: Context) => {
     const user = await actor(ctx);
@@ -27,6 +59,22 @@ export const clientQueries = {
       where: { ...clientScope(user), ...(args.after ? { id: { gt: args.after } } : {}) },
       orderBy: { id: 'asc' }, take: pageSize(args.limit),
     });
+  },
+  clientNotes: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const client = await prisma.client.findFirst({ where: { id: args.clientId, ...clientScope(user) }, select: { id: true } });
+    if (!client) return forbidden();
+    const from = instant(args.from), to = instant(args.to);
+    if (from >= to) return badInput('from must precede to');
+    const notes = await prisma.clientNote.findMany({
+      where: {
+        clientId: args.clientId,
+        startDate: { lt: to },
+        OR: [{ endDate: null }, { endDate: { gte: from } }],
+      },
+      orderBy: [{ startDate: 'asc' }, { id: 'asc' }],
+    });
+    return notes.map(serializeNote);
   },
   integrations: async (_: unknown, args: { clientId: string }, ctx: Context) => {
     const user = await actor(ctx);
@@ -107,4 +155,49 @@ export const clientMutations = {
       // Account, client, timezone and credential binding cannot be casually reassigned.
       return db.integration.update({ where: { id: args.id }, data: { enabled: args.enabled }, select: safeIntegration });
     }),
+  createClientNote: async (_: unknown, args: {
+    clientId: string; type: string; title: string; body: string; startDate: string;
+    endDate?: string | null; url?: string | null; status?: string | null; result?: string | null;
+  }, ctx: Context) => {
+    const user = await actor(ctx);
+    const client = await prisma.client.findFirst({ where: { id: args.clientId, ...clientScope(user) }, select: { id: true } });
+    if (!client) return forbidden();
+    const { start, end } = noteDates(args.startDate, args.endDate);
+    return serializeNote(await prisma.clientNote.create({
+      data: {
+        clientId: args.clientId, type: noteType(args.type),
+        title: boundedText(args.title, 'title'), body: boundedText(args.body, 'body', 5000),
+        startDate: start, endDate: end, url: optionalBoundedText(args.url, 'url', 2048),
+        status: optionalBoundedText(args.status, 'status'), result: optionalBoundedText(args.result, 'result'),
+        createdBy: user.id,
+      },
+    }));
+  },
+  updateClientNote: async (_: unknown, args: {
+    id: string; type: string; title: string; body: string; startDate: string;
+    endDate?: string | null; url?: string | null; status?: string | null; result?: string | null;
+  }, ctx: Context) => {
+    const user = await actor(ctx);
+    const note = await prisma.clientNote.findFirst({
+      where: { id: args.id, client: clientScope(user) }, select: { id: true },
+    });
+    if (!note) return forbidden();
+    const { start, end } = noteDates(args.startDate, args.endDate);
+    return serializeNote(await prisma.clientNote.update({
+      where: { id: args.id },
+      data: {
+        type: noteType(args.type), title: boundedText(args.title, 'title'),
+        body: boundedText(args.body, 'body', 5000), startDate: start, endDate: end,
+        url: optionalBoundedText(args.url, 'url', 2048), status: optionalBoundedText(args.status, 'status'),
+        result: optionalBoundedText(args.result, 'result'),
+      },
+    }));
+  },
+  deleteClientNote: async (_: unknown, args: { id: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const note = await prisma.clientNote.findFirst({ where: { id: args.id, client: clientScope(user) }, select: { id: true } });
+    if (!note) return forbidden();
+    await prisma.clientNote.delete({ where: { id: args.id } });
+    return true;
+  },
 };
