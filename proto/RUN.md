@@ -1,5 +1,9 @@
 # How to Run ChannelSync
 
+For Docker-based dev (recommended), see [Docker Dev](../RUN.md#1-docker-dev-recommended) in the root `RUN.md`.
+
+---
+
 ## 1. Quick Start (One Command)
 
 From the `proto` folder:
