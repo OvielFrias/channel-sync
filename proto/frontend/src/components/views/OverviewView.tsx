@@ -80,20 +80,20 @@ export function OverviewView({
 
     // Deterministic simulation based on client name and threshold rules
     return clients.map((client, idx) => {
-      let baseSpend = 4200;
-      let baseRev = 14500;
-      let cpa = 24.5;
+      let baseSpend = 3100;
+      let baseRev = 10700;
+      let cpa = 21.5;
       let note = 'Strong blended performance. ROAS stable across Facebook & Instagram.';
 
-      if (client.name.includes('Keto') || idx === 2) {
-        baseSpend = 5200;
-        baseRev = 9500; // ROAS ~1.82x
+      if (client.name.includes('Move Fwd') || idx === 0) {
+        baseSpend = 4200;
+        baseRev = 7644; // ROAS 1.82x
         cpa = 42.1;
         note = 'CPA elevated. Meta ad fatigue detected in conversion campaigns.';
-      } else if (client.name.includes('Urban') || idx === 1) {
-        baseSpend = 3100;
-        baseRev = 10700; // ROAS ~3.45x
-        cpa = 21.5;
+      } else if (client.name.includes('Keto') || idx === 2) {
+        baseSpend = 5200;
+        baseRev = 15080; // ROAS 2.90x
+        cpa = 18.2;
         note = 'High catalog sales return. Top SKU low stock (6 days runway).';
       }
 
@@ -109,7 +109,7 @@ export function OverviewView({
       if (cpa > rules.cpaCeiling || roas < 2.0) {
         status = 'bad';
         statusLabel = 'ACTION NEEDED';
-      } else if (idx === 1 && rules.stockDays > 5) {
+      } else if ((client.name.includes('Keto') || idx === 2) && rules.stockDays > 5) {
         status = 'warn';
         statusLabel = 'STOCK WARNING';
       }

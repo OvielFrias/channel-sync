@@ -18,6 +18,7 @@ model User {
   refreshTokens RefreshToken[]
   role          UserRole           @default(USER)
   memberships   ClientMembership[]
+  clientNotes   ClientNote[]
 }
 
 model RefreshToken {
@@ -62,6 +63,7 @@ model Client {
   updatedAt         DateTime           @updatedAt
   memberships       ClientMembership[]
   integrations      Integration[]
+  notes             ClientNote[]
 }
 
 model ClientMembership {
@@ -133,4 +135,30 @@ model ShopifyCredential {
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
   integration           Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+}
+
+enum ClientNoteType {
+  PROMO
+  SITE_TEST
+  OTHER
+}
+
+model ClientNote {
+  id        String         @id @default(cuid())
+  clientId  String
+  type      ClientNoteType
+  title     String
+  body      String
+  startDate DateTime
+  endDate   DateTime?
+  url       String?
+  status    String?
+  result    String?
+  createdBy String
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  client    Client         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  creator   User           @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([clientId, startDate, endDate])
 }

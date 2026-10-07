@@ -105,6 +105,60 @@ export const GET_INTEGRATIONS = gql`
   }
 `;
 
+export const GET_CLIENT_NOTES = gql`
+  query GetClientNotes($clientId: ID!, $from: String!, $to: String!) {
+    clientNotes(clientId: $clientId, from: $from, to: $to) {
+      id
+      clientId
+      type
+      title
+      body
+      startDate
+      endDate
+      url
+      status
+      result
+      createdBy
+      createdAt
+      updatedAt
+    }
+  }
+`;
+
+export const CREATE_CLIENT_NOTE = gql`
+  mutation CreateClientNote(
+    $clientId: ID!, $type: ClientNoteType!, $title: String!, $body: String!,
+    $startDate: String!, $endDate: String, $url: String, $status: String, $result: String
+  ) {
+    createClientNote(
+      clientId: $clientId, type: $type, title: $title, body: $body,
+      startDate: $startDate, endDate: $endDate, url: $url, status: $status, result: $result
+    ) {
+      id clientId type title body startDate endDate url status result createdBy createdAt updatedAt
+    }
+  }
+`;
+
+export const UPDATE_CLIENT_NOTE = gql`
+  mutation UpdateClientNote(
+    $id: ID!, $type: ClientNoteType!, $title: String!, $body: String!,
+    $startDate: String!, $endDate: String, $url: String, $status: String, $result: String
+  ) {
+    updateClientNote(
+      id: $id, type: $type, title: $title, body: $body,
+      startDate: $startDate, endDate: $endDate, url: $url, status: $status, result: $result
+    ) {
+      id clientId type title body startDate endDate url status result createdBy createdAt updatedAt
+    }
+  }
+`;
+
+export const DELETE_CLIENT_NOTE = gql`
+  mutation DeleteClientNote($id: ID!) {
+    deleteClientNote(id: $id)
+  }
+`;
+
 export const CREATE_INTEGRATION = gql`
   mutation CreateIntegration(
     $clientId: ID!

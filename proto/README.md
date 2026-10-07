@@ -98,6 +98,13 @@ The prototype UI provides dedicated screens to verify all backend connectors, st
    - Test multi-tenant authorization boundaries between `ADMIN` and `USER`.
    - Assign / revoke client memberships via `mutation setClientMembership`.
 
+10. **Client Notes**
+   - Record promos, site tests, and other client context with optional date ranges, URLs, status, and results.
+   - Query notes by client and chart window; notes overlap a window when they start before its end and have not ended before its start.
+   - Create, update, and delete notes through the GraphQL API, subject to the same client membership scope as metrics.
+
+The Wizard-of-Oz validation task is intentionally external to the application: collect reactions from one or two staff or survey participants, then file any findings as separate GitHub issues rather than changing behavior silently.
+
 ---
 
 ## Validation & Testing

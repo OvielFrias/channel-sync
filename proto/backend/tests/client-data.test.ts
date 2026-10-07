@@ -20,6 +20,7 @@ await sql.execute("INSERT INTO Dataset (id,userId,name,dataJson,createdAt) VALUE
 await sql.execute("INSERT INTO AnalysisJob (id,userId,type,inputJson,outputJson,createdAt) VALUES ('legacy-job','legacy','STATS','{}','{}',0)");
 await sql.execute("INSERT INTO RefreshToken (id,tokenHash,userId,expiresAt,createdAt) VALUES ('legacy-token','old-hash','legacy',9999999999999,0)");
 await sql.executeMultiple(await readFile('prisma/migrations/20261001000000_client_metrics/migration.sql', 'utf8'));
+await sql.executeMultiple(await readFile('prisma/migrations/20261007000000_client_notes/migration.sql', 'utf8'));
 sql.close();
 
 const { prisma } = await import('../src/prisma.js');
@@ -125,6 +126,37 @@ test('only admins create/update clients and assign memberships', async () => {
   noErrors(await request('{ integrations(clientId:"client-b") { id } }', 'viewer'));
   noErrors(await request('mutation { setClientMembership(clientId:"client-b",userId:"viewer",assigned:false) }', 'admin'));
   denied(await request('{ integrations(clientId:"client-b") { id } }', 'viewer'));
+});
+
+test('client notes support CRUD, overlap filtering, and client-scoped access', async () => {
+  const create = `mutation {
+    createClientNote(clientId:"client-a",type:PROMO,title:"Holiday offer",body:"20% off",
+      startDate:"2026-09-29T00:00:00Z",endDate:"2026-10-03T00:00:00Z",url:"https://example.test/promo") {
+      id clientId type title startDate endDate createdBy
+    }
+  }`;
+  denied(await request(create, 'other'));
+  const created = await request(create, 'viewer');
+  noErrors(created);
+  const noteId = (created.data?.createClientNote as { id: string }).id;
+  const overlapping = await request(
+    '{ clientNotes(clientId:"client-a",from:"2026-10-02T00:00:00Z",to:"2026-10-04T00:00:00Z") { id title } }',
+    'viewer',
+  );
+  noErrors(overlapping);
+  assert.deepEqual(overlapping.data?.clientNotes, [{ id: noteId, title: 'Holiday offer' }]);
+  const outside = await request(
+    '{ clientNotes(clientId:"client-a",from:"2026-10-04T00:00:00Z",to:"2026-10-05T00:00:00Z") { id } }',
+    'viewer',
+  );
+  noErrors(outside);
+  assert.deepEqual(outside.data?.clientNotes, []);
+  noErrors(await request(`mutation {
+    updateClientNote(id:"${noteId}",type:SITE_TEST,title:"Checkout test",body:"Variant B",
+      startDate:"2026-09-30T00:00:00Z",status:"RUNNING") { type title status endDate }
+  }`, 'viewer'));
+  noErrors(await request(`mutation { deleteClientNote(id:"${noteId}") }`, 'viewer'));
+  denied(await request(`mutation { deleteClientNote(id:"${noteId}") }`, 'other'));
 });
 
 test('integration management is admin-only and account ownership is unique', async () => {
