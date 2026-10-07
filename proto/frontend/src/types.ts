@@ -17,6 +17,24 @@ export interface Client {
   reportingTimezone: string;
 }
 
+export type ClientNoteType = 'PROMO' | 'SITE_TEST' | 'OTHER';
+
+export interface ClientNote {
+  id: string;
+  clientId: string;
+  type: ClientNoteType;
+  title: string;
+  body: string;
+  startDate: string;
+  endDate: string | null;
+  url: string | null;
+  status: string | null;
+  result: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Integration {
   id: string;
   clientId: string;

@@ -51,7 +51,23 @@ export const typeDefs = /* GraphQL */ `
   }
 
   enum UserRole { USER ADMIN }
+  enum ClientNoteType { PROMO SITE_TEST OTHER }
   type Client { id: ID! name: String! reportingTimezone: String! }
+  type ClientNote {
+    id: ID!
+    clientId: ID!
+    type: ClientNoteType!
+    title: String!
+    body: String!
+    startDate: String!
+    endDate: String
+    url: String
+    status: String
+    result: String
+    createdBy: ID!
+    createdAt: String!
+    updatedAt: String!
+  }
   type Integration {
     id: ID!
     clientId: ID!
@@ -114,6 +130,7 @@ export const typeDefs = /* GraphQL */ `
 
   type Query {
     clients(limit: Int, after: ID): [Client!]!
+    clientNotes(clientId: ID!, from: String!, to: String!): [ClientNote!]!
     integrations(clientId: ID!): [Integration!]!
     metrics(integrationId: ID!, metricKey: String!, granularity: String!,
       attributionKey: String!, currency: String!, from: String!, to: String!,
@@ -132,6 +149,11 @@ export const typeDefs = /* GraphQL */ `
     setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
     createIntegration(clientId: ID!, platform: String!, sourceAccountId: String!, sourceTimezone: String!): Integration!
     setIntegrationEnabled(id: ID!, enabled: Boolean!): Integration!
+    createClientNote(clientId: ID!, type: ClientNoteType!, title: String!, body: String!,
+      startDate: String!, endDate: String, url: String, status: String, result: String): ClientNote!
+    updateClientNote(id: ID!, type: ClientNoteType!, title: String!, body: String!,
+      startDate: String!, endDate: String, url: String, status: String, result: String): ClientNote!
+    deleteClientNote(id: ID!): Boolean!
     syncShopifyOrders(integrationId: ID!, days: Int): ShopifyOrderSync!
     syncShopifyDailyMetrics(integrationId: ID!, days: Int): ShopifyDailySync!
     signup(email: String!, password: String!): AuthPayload!
