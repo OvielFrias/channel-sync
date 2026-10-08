@@ -15,7 +15,7 @@ docker compose -f compose.dev.yml up          # later runs
 - **Backend API (GraphQL)**: http://localhost:4000
 - **Shopify OAuth** (only if configured): http://localhost:4001
 
-Source is bind-mounted for hot reload. The database is SQLite at `/data/dev.db` on the `sqlite-data` volume. On every backend start the container runs migrations and an idempotent demo seed automatically.
+Source is bind-mounted for hot reload. The database is SQLite at `/data/dev.db` on the `sqlite-data` volume. On every backend start the container runs migrations and an idempotent demo seed automatically. Only this development setup opts into `ALLOW_DEMO_SEED=true`; the web seed mutation still requires an authenticated administrator.
 
 Demo accounts: see [Demo Logins](#6-demo-logins) below.
 
@@ -117,7 +117,7 @@ Setup already seeds the demo environment. To re-load it, click the **"Seed Demo 
 
 ```bash
 cd proto/backend
-bun run seed:demo
+ALLOW_DEMO_SEED=true bun run seed:demo
 ```
 
 ---
@@ -147,13 +147,23 @@ Keep the encryption key stable: replacing it makes stored Shopify credentials
 unreadable. Keep both keys in your secret manager alongside database backups.
 Set SHOPIFY_OAUTH_PUBLIC_URL to your public HTTPS origin if using Shopify; TLS
 must be provided by your VPS reverse proxy. Leave it empty for local checks.
+HTTP binds only to loopback. For a same-host TLS proxy, set
+`CHANNELSYNC_HTTP_PORT=8080` in your deployment's Compose environment and configure
+the proxy's upstream as `http://127.0.0.1:8080`. Persist that non-secret variable
+in the service environment or Compose's root `.env` interpolation file; backend
+`env_file` values do not control host-port interpolation. The default port 80 is
+for local checks. Do not expose this HTTP listener directly to the internet.
+
+These commands are for a first deployment. For an existing database, follow the
+upgrade procedure below before building or starting an image with new migrations.
 
 ```bash
 docker compose -f compose.prod.yml up -d --build
 docker compose -f compose.prod.yml ps
 ```
 
-The UI is served at http://localhost on port 80. Browser GraphQL requests go to
+The UI is served on the configured loopback port (http://localhost on the default
+port 80). Browser GraphQL requests go to
 `/graphql`; `/shopify/*` is routed to the OAuth server. Backend ports stay internal.
 The frontend waits for a healthy backend. Both services have healthchecks and
 restart policies; health failures are visible in `ps` (Docker does not restart a
@@ -164,10 +174,20 @@ The backend runs as the node user, initializes WAL, applies migrations, and star
 `production-data` named volume. It is not the development SQLite volume.
 The production Compose project has its own name, so it does not replace the
 development containers when both Compose files are used from the same checkout.
-There is no automatic demo seed; production rejects demo seeding through both
-GraphQL and operator code. The production UI hides demo presets and seed controls.
+There is no automatic demo seed. Seeding requires an explicit development opt-in
+and is always rejected in production through both GraphQL and operator code.
+Anonymous web seeding is rejected in every mode. The production UI hides demo
+presets and seed controls. Do not set ALLOW_DEMO_SEED in a public deployment.
 
 Register your intended account through Sign Up, then promote that exact account:
+
+Obtain the user ID by sending the authenticated GraphQL query `{ me { id email } }`
+through `/graphql` with the access token from signup/login (keep that token private).
+Alternatively, use this read-only lookup and enter your exact email at the prompt:
+
+```bash
+docker compose -f compose.prod.yml exec backend node --input-type=module -e 'import readline from "node:readline/promises"; import {prisma} from "./dist/src/prisma.js"; const input=readline.createInterface({input:process.stdin,output:process.stdout}); const email=await input.question("Exact signup email: "); input.close(); console.log(await prisma.user.findUnique({where:{email},select:{id:true,email:true}})); await prisma.$disconnect();'
+```
 
 ```bash
 docker compose -f compose.prod.yml exec backend node dist/scripts/bootstrap-admin.js <user-id> <exact-email>
@@ -177,6 +197,27 @@ Shopify operator registration uses `dist/scripts/register-shopify-app.js`; provi
 the app secret through your established secret workflow. After #17 lands,
 platform ADMIN does not grant organization access; provision organization
 membership through #21's API or trusted operator tooling.
+
+nginx re-resolves backend DNS so a backend-only replacement does not retain its old
+IP. GraphQL sync responses have a 15-minute proxy timeout. Longer-running jobs
+need an asynchronous job flow; a timeout does not cancel an import already running.
+
+### Upgrading an existing deployment
+
+Before updating the checkout/images or applying new migrations, make a fresh
+snapshot and copy it off the VPS. Confirm the copied backup is readable and retain
+the matching encryption key. Use a new filename for each upgrade:
+
+```bash
+docker compose -f compose.prod.yml exec backend node scripts/production-backup.mjs /data/backups/pre-upgrade-YYYYMMDD-HHMMSS.db
+docker compose -f compose.prod.yml cp backend:/data/backups/pre-upgrade-YYYYMMDD-HHMMSS.db ./pre-upgrade-YYYYMMDD-HHMMSS.db
+```
+
+Transfer the snapshot to your secured backup storage before continuing. Then get
+the reviewed application changes and run `docker compose -f compose.prod.yml up
+-d --build`. Startup applies migrations, so do not skip the pre-upgrade snapshot.
+Verify health, login and stored data after the upgrade. If operating a restored
+volume, include its override file in every Compose command below as well.
 
 ### Verify persistence and WAL
 
@@ -203,10 +244,34 @@ docker compose -f compose.prod.yml cp backend:/data/backups/channel-sync-YYYYMMD
 
 Protect the copied database and encryption keys. Do not copy only the live `.db`
 file while the application is writing. See [SQLite's backup guidance](https://sqlite.org/backup.html).
-To restore, stop the stack and restore the snapshot as `/data/channel-sync.db` into
-a new/replacement production volume owned by UID/GID 1000. Keep the associated
-encryption key. Leave old WAL/SHM files behind, retain the original volume until
-the restored data is verified, then start the stack to apply any newer migrations.
+Restore into a new, empty volume; retain the original volume as a recovery point.
+Do not copy old WAL/SHM files into the new volume or place a restored `.db` beside
+the original database's sidecars. Keep the matching encryption key. The following
+commands are for a Linux shell on the VPS, with the snapshot in the repository root:
+
+```bash
+RESTORE_VOLUME="channelsync-restore-$(date -u +%Y%m%dT%H%M%SZ)"
+docker volume create "$RESTORE_VOLUME"
+cat > compose.restore.yml <<EOF
+volumes:
+  production-data:
+    external: true
+    name: $RESTORE_VOLUME
+EOF
+docker compose -f compose.prod.yml down
+docker compose -f compose.prod.yml -f compose.restore.yml run --rm --no-deps --user root --entrypoint sh \
+  -v "$PWD/channel-sync-YYYYMMDD.db:/backup.db:ro" backend \
+  -c 'test -z "$(ls -A /data)" && cp /backup.db /data/channel-sync.db && chown 1000:1000 /data/channel-sync.db && chmod 600 /data/channel-sync.db && chown 1000:1000 /data && chmod 700 /data'
+docker compose -f compose.prod.yml -f compose.restore.yml up -d --wait
+```
+
+The one-off restore helper runs as root to set file ownership; the application
+still runs as UID 1000. The helper refuses a nonempty target. Verify login, data,
+health and WAL on the restored stack. Keep `compose.restore.yml` and include it in
+every later Compose command so the stack continues using the restored volume.
+Do not delete either volume during verification. To roll back, stop the restored
+stack without `-v`, then start with just `compose.prod.yml` to select the original
+volume. A restored external volume is never deleted by Compose `down -v`.
 
 Image build contexts exclude environment files, local databases and build output.
 The runtime retains Prisma CLI dependencies for startup migrations and uses the

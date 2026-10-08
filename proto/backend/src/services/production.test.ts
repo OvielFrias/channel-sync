@@ -81,9 +81,34 @@ test('production rejects anonymous and admin demo-seed requests without creating
     const result = await response.json() as { errors?: { extensions?: { code?: string } }[] };
     assert.equal(result.errors?.[0].extensions?.code, 'FORBIDDEN');
   }
-  await assert.rejects(seedDemoEnvironment(), /disabled in production/);
+  await assert.rejects(seedDemoEnvironment(), /Demo seeding is disabled/);
   assert.equal(await prisma.user.count({ where: { email: { in: ['admin@example.com', 'user@example.com'] } } }), 0);
   assert.equal(await prisma.client.count(), 0);
+});
+
+test('demo seeding fails closed for missing or mistyped deployment mode and anonymous calls', async () => {
+  const previousMode = process.env.NODE_ENV, previousFlag = process.env.ALLOW_DEMO_SEED;
+  try {
+    for (const mode of [undefined, 'prod', 'production']) {
+      if (mode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = mode;
+      delete process.env.ALLOW_DEMO_SEED;
+      await assert.rejects(seedDemoEnvironment(), /Demo seeding is disabled/);
+      const result = await server.executeOperation({ query: 'mutation { seedDemoData }' }, { contextValue: { userId: 'operator' } });
+      assert.equal(result.body.kind, 'single');
+      if (result.body.kind === 'single') assert.equal(result.body.singleResult.errors?.[0].extensions?.code, 'FORBIDDEN');
+    }
+    process.env.NODE_ENV = 'development';
+    process.env.ALLOW_DEMO_SEED = 'true';
+    const result = await server.executeOperation({ query: 'mutation { seedDemoData }' }, { contextValue: { userId: null } });
+    assert.equal(result.body.kind, 'single');
+    if (result.body.kind === 'single') assert.equal(result.body.singleResult.errors?.[0].extensions?.code, 'UNAUTHENTICATED');
+    process.env.NODE_ENV = 'production';
+    await assert.rejects(seedDemoEnvironment(), /Demo seeding is disabled/);
+  } finally {
+    if (previousMode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousMode;
+    if (previousFlag === undefined) delete process.env.ALLOW_DEMO_SEED; else process.env.ALLOW_DEMO_SEED = previousFlag;
+  }
+  assert.equal(await prisma.user.count({ where: { email: 'admin@example.com' } }), 0);
 });
 
 test('production healthcheck verifies GraphQL and the migrated database', async () => {
