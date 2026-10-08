@@ -18,7 +18,7 @@ const wallClock = (ms: number, timeZone: string) => Object.fromEntries(new Intl.
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 }).formatToParts(new Date(ms)).map(part => [part.type, Number(part.value)]));
 
-const addDays = (day: string, days: number) =>
+export const addDays = (day: string, days: number) =>
   new Date(Date.parse(day + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10);
 
 /** The store's calendar date (YYYY-MM-DD) at an instant. */

@@ -14,14 +14,26 @@ const definitions = {
   orders: { platform: 'shopify', unit: 'count', scale: 0 },
   units_sold: { platform: 'shopify', unit: 'count', scale: 0 },
   sessions: { platform: 'shopify', unit: 'count', scale: 0 },
+  // Daily Meta account totals. `attributed` metrics carry the attribution configuration.
   ad_spend: { platform: 'meta_ads', unit: 'money', scale: 6 },
   impressions: { platform: 'meta_ads', unit: 'count', scale: 0 },
   clicks: { platform: 'meta_ads', unit: 'count', scale: 0 },
-  conversions: { platform: 'meta_ads', unit: 'count', scale: 6 },
-  conversion_value: { platform: 'meta_ads', unit: 'money', scale: 6 },
+  link_clicks: { platform: 'meta_ads', unit: 'count', scale: 0 },
+  // Unique people per day: never add days together.
+  reach: { platform: 'meta_ads', unit: 'count', scale: 0 },
+  landing_page_views: { platform: 'meta_ads', unit: 'count', scale: 0 },
+  content_views: { platform: 'meta_ads', unit: 'count', scale: 6, attributed: true },
+  adds_to_cart: { platform: 'meta_ads', unit: 'count', scale: 6, attributed: true },
+  checkouts_initiated: { platform: 'meta_ads', unit: 'count', scale: 6, attributed: true },
+  conversions: { platform: 'meta_ads', unit: 'count', scale: 6, attributed: true },
+  conversion_value: { platform: 'meta_ads', unit: 'money', scale: 6, attributed: true },
 } as const;
 
 export type MetricKey = keyof typeof definitions;
+
+export function isAttributed(metricKey: MetricKey): boolean {
+  return 'attributed' in definitions[metricKey];
+}
 
 // This is an internal connector contract, not a public GraphQL input.
 export interface MetricObservation {
@@ -86,8 +98,7 @@ function normalize(row: MetricObservation, sourceTimezone: string, platform: str
   if (definition.unit === 'money' ? !/^[A-Z]{3}$/.test(currency) : currency !== '') {
     throw new Error('Money needs an uppercase currency code; counts need no currency');
   }
-  const attributed = row.metricKey === 'conversions' || row.metricKey === 'conversion_value';
-  if (attributed ? attributionKey === 'none' : attributionKey !== 'none') {
+  if (isAttributed(row.metricKey) ? attributionKey === 'none' : attributionKey !== 'none') {
     throw new Error('Only attributed conversion metrics use an attribution configuration');
   }
   const periodStart = instant(row.periodStart);

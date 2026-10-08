@@ -1,5 +1,6 @@
 import { clientQueries, clientMutations } from './client-resolvers.js';
 import { shopifyQueries, shopifyMutations } from './shopify-resolvers.js';
+import { metaQueries, metaMutations } from './meta-resolvers.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
 import {
@@ -12,9 +13,7 @@ import {
 import type { Context } from './context.js';
 import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
 import { getMetaAdsInsights } from './services/meta-ads.js';
-import { actor, admin, forbidden, managedClientScope } from './access.js';
-import { metaDailyBatch } from './services/meta-metric-mapping.js';
-import { importMetrics } from './services/metric-import.js';
+import { admin } from './access.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
 
 function needAuth(ctx: Context): string {
@@ -48,6 +47,7 @@ export const resolvers = {
   Query: {
     ...clientQueries,
     ...shopifyQueries,
+    ...metaQueries,
     me: async (_: unknown, __: unknown, ctx: Context) => {
       if (!ctx.userId) return null;
       const u = await prisma.user.findUnique({ where: { id: ctx.userId } });
@@ -71,6 +71,7 @@ export const resolvers = {
   Mutation: {
     ...clientMutations,
     ...shopifyMutations,
+    ...metaMutations,
     signup: async (_: unknown, args: { email: string; password: string }) => {
       if (!emailRe.test(args.email)) throw new GraphQLError('Invalid email');
       if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
@@ -129,38 +130,6 @@ export const resolvers = {
         data: { userId: uid, type: 'MARKOV', inputJson: JSON.stringify(args), outputJson: JSON.stringify(out) },
       });
       return { states: out.states, matrix: out.matrix, nextFromLast: JSON.stringify(out.nextFromLast) };
-    },
-    syncMetaInsights: async (_: unknown, args: { integrationId: string; isMock?: boolean }, ctx: Context) => {
-      const user = await actor(ctx);
-      const integration = await prisma.integration.findFirst({
-        where: { id: args.integrationId, platform: 'meta_ads', enabled: true, client: managedClientScope(user) },
-        select: { id: true, sourceAccountId: true, sourceTimezone: true },
-      });
-      if (!integration) return forbidden();
-      const insights = await getMetaAdsInsights();
-      const isMock = args.isMock ?? true;
-      const days = insights.map(i => {
-        const nextD = new Date(Date.parse(i.date + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
-        return {
-          date: i.date,
-          periodStart: `${i.date}T00:00:00Z`,
-          periodEnd: `${nextD}T00:00:00Z`,
-          spend: i.spend.toFixed(2),
-          impressions: String(i.impressions),
-          clicks: String(i.clicks),
-          conversions: i.conversions.toFixed(6),
-          conversionValue: i.conversionValue.toFixed(2),
-        };
-      });
-      const batch = metaDailyBatch({
-        integrationId: integration.id,
-        sourceAccountId: integration.sourceAccountId,
-        currency: 'USD',
-        attributionKey: 'purchase:7d-click:1d-view:impression-time',
-        isMock,
-      }, days);
-      const result = await importMetrics(batch);
-      return result.imported;
     },
     seedDemoData: async (_: unknown, __: unknown, ctx: Context) => {
       // Allow if admin or if no users exist in database yet

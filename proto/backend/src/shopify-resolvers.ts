@@ -19,7 +19,7 @@ function boundedInt(value: number, field: string, max: number): number {
 const DAILY_KEYS = ['gross_sales', 'discounts', 'returns', 'net_sales', 'orders', 'units_sold', 'sessions'];
 const MONEY_SCALE = 6;
 
-function decimalText(scaled: bigint, scale: number): string {
+export function decimalText(scaled: bigint, scale: number): string {
   const digits = (scaled < 0n ? -scaled : scaled).toString().padStart(scale + 1, '0');
   const fraction = digits.slice(digits.length - scale).replace(/0+$/, '');
   return (scaled < 0n ? '-' : '') + digits.slice(0, digits.length - scale) + (fraction ? '.' + fraction : '');

@@ -103,6 +103,30 @@ export const typeDefs = /* GraphQL */ `
     cpa: Float!
     isMock: Boolean!
   }
+  type MetaDayStats {
+    day: String!
+    currency: String
+    isPartial: Boolean!
+    spend: String
+    impressions: String
+    clicks: String
+    linkClicks: String
+    reach: String
+    landingPageViews: String
+    contentViews: String
+    addsToCart: String
+    checkoutsInitiated: String
+    conversions: String
+    conversionValue: String
+    roas: Float
+    cpa: Float
+    ctr: Float
+    cpc: Float
+    cpm: Float
+    frequency: Float
+    costPerAddToCart: Float
+    costPerCheckout: Float
+  }
   type ShopifyOrder {
     id: ID!
     name: String!
@@ -139,6 +163,8 @@ export const typeDefs = /* GraphQL */ `
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights: [MetaAdsInsight!]!
+    metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
+    metaTodayInsights(integrationId: ID!): MetaDayStats!
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
   }
@@ -163,7 +189,7 @@ export const typeDefs = /* GraphQL */ `
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
-    syncMetaInsights(integrationId: ID!, isMock: Boolean): Int!
+    syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
     seedDemoData: Boolean!
   }
 `;

@@ -12,6 +12,7 @@
     "test": "node scripts/test.mjs",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
     "shopify:register": "tsx scripts/register-shopify-app.ts",
+    "meta:register": "tsx scripts/register-meta-account.ts",
     "seed:demo": "tsx scripts/seed-demo.ts"
   },
   "dependencies": {

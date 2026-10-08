@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict';
+import { after, beforeEach, test } from 'node:test';
+import { randomBytes } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { createClient } from '@libsql/client';
+import { ApolloServer } from '@apollo/server';
+
+// Own database file: node --test runs each test file in its own process.
+const folder = process.env.CHANNELSYNC_TEST_DIR; if (!folder) throw new Error('Use npm test for an isolated database');
+process.env.DATABASE_URL = 'file:' + path.join(folder, 'meta.db').replaceAll('\\', '/');
+process.env.CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+const sql = createClient({ url: process.env.DATABASE_URL, intMode: 'bigint' });
+for (const migration of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort()) {
+  await sql.executeMultiple(await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
+}
+sql.close();
+
+const { prisma } = await import('../prisma.js');
+const { typeDefs } = await import('../schema.js');
+const { resolvers } = await import('../resolvers.js');
+const { signAccessToken } = await import('../auth.js');
+const { userIdFromAuthHeader } = await import('../context.js');
+const { decryptSecret } = await import('./secret-box.js');
+const { registerMetaAccount } = await import('./meta-insights.js');
+const { addDays, storeDate } = await import('./shopify-daily.js');
+
+const TOKEN = 'EAA_test_system_user_token';
+const TZ = 'America/Denver';
+const server = new ApolloServer({ typeDefs, resolvers });
+await server.start();
+const realFetch = globalThis.fetch;
+after(async () => { globalThis.fetch = realFetch; await server.stop(); await prisma.$disconnect(); });
+
+await prisma.user.createMany({ data: [
+  { id: 'admin', email: 'admin@example.test', passwordHash: 'x', role: 'ADMIN' },
+  { id: 'member', email: 'member@example.test', passwordHash: 'x' },
+  { id: 'outsider', email: 'outsider@example.test', passwordHash: 'x' },
+] });
+await prisma.client.createMany({ data: [
+  { id: 'client-a', name: 'A', reportingTimezone: 'UTC' }, { id: 'client-b', name: 'B', reportingTimezone: 'UTC' },
+] });
+await prisma.clientMembership.create({ data: { userId: 'member', clientId: 'client-a' } });
+
+async function request(query: string, userId: string | null, variables: Record<string, unknown> = {}) {
+  const response = await server.executeOperation({ query, variables }, {
+    contextValue: { userId: userId ? userIdFromAuthHeader('Bearer ' + signAccessToken(userId)) : null },
+  });
+  if (response.body.kind !== 'single') throw new Error('Expected single response');
+  return JSON.parse(JSON.stringify(response.body.singleResult));
+}
+
+// Account days: the two before today are closed; today is still open and must never be stored.
+const today = storeDate(Date.now(), TZ);
+const day = (offset: number) => addDays(today, offset);
+const insightRow = (date: string, spend = '100.50', extra: Record<string, unknown> = {}) => ({
+  date_start: date, date_stop: date, account_currency: 'USD', spend, impressions: '1000', clicks: '50',
+  inline_link_clicks: '40', reach: '800',
+  actions: [
+    { action_type: 'link_click', value: '40' }, { action_type: 'landing_page_view', value: '30' },
+    { action_type: 'omni_view_content', value: '25' }, { action_type: 'omni_add_to_cart', value: '10' },
+    { action_type: 'omni_initiated_checkout', value: '5' }, { action_type: 'omni_purchase', value: '3' },
+    { action_type: 'purchase', value: '2' },
+  ],
+  action_values: [{ action_type: 'omni_purchase', value: '240.00' }],
+  ...extra,
+});
+
+let pages: unknown[][] = [];
+let graphError: string | null = null;
+let requests: Array<{ url: string; auth: string | null }> = [];
+beforeEach(() => {
+  pages = [[insightRow(day(-2))], [insightRow(day(-1), '50', { actions: undefined, action_values: undefined }), insightRow(today, '999')]];
+  graphError = null;
+  requests = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    requests.push({ url: url.toString(), auth: new Headers(init?.headers).get('Authorization') });
+    if (url.hostname !== 'graph.facebook.com') throw new Error('Unexpected fetch ' + url);
+    if (graphError) return Response.json({ error: { message: graphError } }, { status: 400 });
+    if (url.pathname.endsWith('/act_123')) return Response.json({ name: 'Test Ads', currency: 'USD', timezone_name: TZ });
+    const page = Number(url.searchParams.get('after') ?? 0);
+    return Response.json({ data: pages[page] ?? [],
+      paging: page + 1 < pages.length ? { next: `https://graph.facebook.com/v26.0/act_123/insights?after=${page + 1}` } : {} });
+  }) as typeof fetch;
+});
+
+const { integrationId } = await (async () => {
+  globalThis.fetch = (async () => Response.json({ name: 'Test Ads', currency: 'USD', timezone_name: TZ })) as typeof fetch;
+  return registerMetaAccount({ clientId: 'client-a', adAccountId: 'act_123', accessToken: TOKEN });
+})();
+const sync = (userId = 'admin', extra = '') =>
+  request(`mutation { syncMetaInsights(integrationId: "${integrationId}", isMock: false${extra}) }`, userId);
+const storedRows = () => prisma.metric.findMany({ where: { integrationId, isMock: false }, orderBy: [{ sourceKey: 'asc' }, { metricKey: 'asc' }] });
+
+test('registration stores the token encrypted with the account timezone and currency', async () => {
+  const integration = await prisma.integration.findUniqueOrThrow({ where: { id: integrationId }, include: { metaCredential: true } });
+  assert.equal(integration.sourceTimezone, TZ);
+  assert.equal(integration.currency, 'USD');
+  assert.notEqual(integration.metaCredential!.encryptedAccessToken, TOKEN);
+  assert.equal(decryptSecret(integration.metaCredential!.encryptedAccessToken), TOKEN);
+  await assert.rejects(registerMetaAccount({ clientId: 'client-b', adAccountId: 'act_123', accessToken: TOKEN }), /another client/);
+  await assert.rejects(registerMetaAccount({ clientId: 'client-a', adAccountId: '123', accessToken: TOKEN }), /act_/);
+  const listed = await request('query { integrations(clientId: "client-a") { id sourceAccountId } }', 'admin');
+  assert.doesNotMatch(JSON.stringify(listed), /EAA_|encrypted/);
+});
+
+test('sync stores closed days only, follows paging, and leaves out values Meta did not report', async () => {
+  const result = await sync();
+  assert.equal(result.errors, undefined);
+  const rows = await storedRows();
+  assert.deepEqual([...new Set(rows.map(row => row.sourceKey))], ['day:' + day(-2), 'day:' + day(-1)]);
+  // day -2 has all 11 metrics; day -1 had no actions, so only its 5 plain fields are stored.
+  assert.equal(rows.filter(row => row.sourceKey === 'day:' + day(-2)).length, 11);
+  assert.deepEqual(rows.filter(row => row.sourceKey === 'day:' + day(-1)).map(row => row.metricKey).sort(),
+    ['ad_spend', 'clicks', 'impressions', 'link_clicks', 'reach']);
+  assert.equal(result.data.syncMetaInsights, 16);
+
+  const attributed = ['adds_to_cart', 'checkouts_initiated', 'content_views', 'conversion_value', 'conversions'];
+  for (const row of rows) {
+    assert.equal(row.attributionKey, attributed.includes(row.metricKey) ? 'purchase:7d-click:1d-view:impression-time' : 'none');
+    assert.equal(row.currency, ['ad_spend', 'conversion_value'].includes(row.metricKey) ? 'USD' : '');
+  }
+  // omni_purchase, not the narrower pixel-only purchase action, and day bounds in the account timezone.
+  assert.equal(rows.find(row => row.metricKey === 'conversions')!.valueScaled, 3_000_000n);
+  const spend = rows.find(row => row.metricKey === 'ad_spend' && row.sourceKey === 'day:' + day(-2))!;
+  assert.equal(storeDate(spend.periodStart.getTime(), TZ), day(-2));
+  assert.equal(storeDate(spend.periodEnd!.getTime(), TZ), day(-1));
+
+  assert.equal(requests.length, 2);
+  for (const { url, auth } of requests) {
+    assert.equal(auth, 'Bearer ' + TOKEN);
+    assert.doesNotMatch(url, /EAA_/);
+  }
+  const first = new URL(requests[0].url);
+  assert.equal(first.searchParams.get('level'), 'account');
+  assert.equal(first.searchParams.get('time_increment'), '1');
+  assert.equal(first.searchParams.get('use_unified_attribution_setting'), 'true');
+  assert.deepEqual(JSON.parse(first.searchParams.get('time_range')!), { since: day(-7), until: day(-1) });
+});
+
+test('re-running the sync changes nothing, and a restated day overwrites its value', async () => {
+  const before = await storedRows();
+  await sync();
+  const again = await storedRows();
+  assert.deepEqual(again.map(row => [row.id, row.valueScaled]), before.map(row => [row.id, row.valueScaled]));
+
+  pages = [[insightRow(day(-2), '120.25')]];
+  await sync();
+  const restated = (await storedRows()).find(row => row.metricKey === 'ad_spend' && row.sourceKey === 'day:' + day(-2))!;
+  assert.equal(restated.valueScaled, 120_250_000n);
+  assert.equal((await storedRows()).length, before.length);
+});
+
+test('a currency change or a Graph API error fails the whole sync with a clear message', async () => {
+  const before = await storedRows();
+  pages = [[insightRow(day(-3), '10', { account_currency: 'EUR' })]];
+  assert.match((await sync()).errors[0].message, /Meta reported EUR but the integration is USD/);
+  graphError = 'Error validating access token';
+  assert.match((await sync()).errors[0].message, /Meta request failed: Error validating access token/);
+  assert.equal((await storedRows()).length, before.length);
+});
+
+test('only admins sync; days is bounded', async () => {
+  assert.equal((await sync('member')).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await sync('admin', ', days: 61')).errors[0].extensions.code, 'BAD_USER_INPUT');
+});
+
+test('metaDailyStats returns stored days with ratios calculated on read, to client members only', async () => {
+  pages = [[insightRow(day(-2))]];
+  await sync();
+  const query = `query { metaDailyStats(integrationId: "${integrationId}", from: "${day(-2)}", to: "${day(-1)}") {
+    day currency isPartial spend conversions conversionValue linkClicks roas cpa ctr cpc cpm frequency costPerAddToCart costPerCheckout } }`;
+  const { data } = await request(query, 'member');
+  const stats = data.metaDailyStats.find((row: { day: string }) => row.day === day(-2));
+  assert.deepEqual(
+    { ...stats, roas: stats.roas.toFixed(4), cpc: stats.cpc.toFixed(4), cpm: stats.cpm.toFixed(4) },
+    { day: day(-2), currency: 'USD', isPartial: false, spend: '100.5', conversions: '3', conversionValue: '240', linkClicks: '40',
+      roas: (240 / 100.5).toFixed(4), cpa: 33.5, ctr: 0.04, cpc: (100.5 / 40).toFixed(4), cpm: '100.5000', frequency: 1.25,
+      costPerAddToCart: 10.05, costPerCheckout: 20.1 },
+  );
+  const yesterday = data.metaDailyStats.find((row: { day: string }) => row.day === day(-1));
+  assert.equal(yesterday.cpa, null); // no purchases reported, so no CPA rather than a divide-by-zero
+  assert.equal((await request(query, 'outsider')).errors[0].extensions.code, 'FORBIDDEN');
+});
+
+test('metaTodayInsights reads today live, writes nothing, and is cached for a few minutes', async () => {
+  pages = [[insightRow(today, '75')]];
+  const before = await prisma.metric.count();
+  const query = `query { metaTodayInsights(integrationId: "${integrationId}") { day isPartial spend roas } }`;
+  const first = await request(query, 'member');
+  assert.deepEqual(first.data.metaTodayInsights, { day: today, isPartial: true, spend: '75', roas: 3.2 });
+  assert.deepEqual(JSON.parse(new URL(requests[0].url).searchParams.get('time_range')!), { since: today, until: today });
+  const second = await request(query, 'admin');
+  assert.deepEqual(second.data, first.data);
+  assert.equal(requests.length, 1);
+  assert.equal(await prisma.metric.count(), before);
+  assert.equal((await request(query, 'outsider')).errors[0].extensions.code, 'FORBIDDEN');
+});
+
+test('mock mode stays the default and imports the stub fixtures without calling Meta', async () => {
+  const { data } = await request(`mutation { syncMetaInsights(integrationId: "${integrationId}") }`, 'admin');
+  assert.equal(data.syncMetaInsights, 35);
+  assert.equal(requests.length, 0);
+  assert.equal(await prisma.metric.count({ where: { integrationId, isMock: true } }), 35);
+});

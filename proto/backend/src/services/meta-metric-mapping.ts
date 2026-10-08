@@ -1,38 +1,48 @@
-import type { MetricBatch, MetricObservation } from './metric-import.js';
+import { isAttributed, type MetricBatch, type MetricKey, type MetricObservation } from './metric-import.js';
 
-// Example mapping contract for the Meta stub, without importing an unmerged PR.
-// Real connectors must retain decimal text from the provider instead of rounding
-// through Float. The caller supplies the source-day bounds, including DST.
-export interface MetaDailyInput {
+// Daily Meta account values as decimal text, exactly as the Graph API returns them. Never
+// round through Float. The caller supplies the account-day bounds, including DST.
+export interface MetaDayValues {
+  spend?: string;
+  impressions?: string;
+  clicks?: string;
+  linkClicks?: string;
+  reach?: string;
+  landingPageViews?: string;
+  contentViews?: string;
+  addsToCart?: string;
+  checkoutsInitiated?: string;
+  conversions?: string;
+  conversionValue?: string;
+}
+export interface MetaDailyInput extends MetaDayValues {
   date: string;
   periodStart: string;
   periodEnd: string;
-  spend: string;
-  impressions: string;
-  clicks: string;
-  conversions: string;
-  conversionValue: string;
 }
 
+export const META_METRICS = [
+  ['ad_spend', 'spend'], ['impressions', 'impressions'], ['clicks', 'clicks'],
+  ['link_clicks', 'linkClicks'], ['reach', 'reach'], ['landing_page_views', 'landingPageViews'],
+  ['content_views', 'contentViews'], ['adds_to_cart', 'addsToCart'],
+  ['checkouts_initiated', 'checkoutsInitiated'], ['conversions', 'conversions'],
+  ['conversion_value', 'conversionValue'],
+] as const satisfies ReadonlyArray<readonly [MetricKey, keyof MetaDayValues]>;
+const MONEY = new Set<MetricKey>(['ad_spend', 'conversion_value']);
+
+/** One day-grain row per reported value. A value Meta did not report is left out, never stored as zero. */
 export function metaDailyBatch(
   context: { integrationId: string; sourceAccountId: string; currency: string; attributionKey: string; isMock: boolean },
   days: MetaDailyInput[],
 ): MetricBatch {
-  const observations: MetricObservation[] = days.flatMap(day => {
-    const values = [
-      ['ad_spend', day.spend, true, false],
-      ['impressions', day.impressions, false, false],
-      ['clicks', day.clicks, false, false],
-      ['conversions', day.conversions, false, true],
-      ['conversion_value', day.conversionValue, true, true],
-    ] as const;
-    return values.map(([metricKey, value, money, attributed]) => ({
-      metricKey, value, granularity: 'day' as const, sourceKey: 'day:' + day.date,
+  const observations: MetricObservation[] = days.flatMap(day => META_METRICS
+    .filter(([, field]) => day[field] != null && day[field] !== '')
+    .map(([metricKey, field]) => ({
+      metricKey, value: day[field]!, granularity: 'day' as const, sourceKey: 'day:' + day.date,
       periodStart: day.periodStart, periodEnd: day.periodEnd,
-      currency: money ? context.currency : '',
-      attributionKey: attributed ? context.attributionKey : 'none',
-    }));
-  });
+      currency: MONEY.has(metricKey) ? context.currency : '',
+      attributionKey: isAttributed(metricKey) ? context.attributionKey : 'none',
+    })));
   return { integrationId: context.integrationId, sourceAccountId: context.sourceAccountId,
     platform: 'meta_ads', isMock: context.isMock, observations };
 }
