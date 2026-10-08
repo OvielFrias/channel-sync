@@ -1,6 +1,6 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, admin, badInput, clientScope, forbidden } from './access.js';
+import { actor, badInput, clientScope, forbidden, managedClientScope } from './access.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
 import { shopifyOrderBatch } from './services/shopify-metric-mapping.js';
 import { importMetrics } from './services/metric-import.js';
@@ -78,9 +78,9 @@ export const shopifyQueries = {
 export const shopifyMutations = {
   // Pulls recent orders into the Metric table so they can be read back through `metrics`.
   syncShopifyOrders: async (_: unknown, args: { integrationId: string; days?: number }, ctx: Context) => {
-    await admin(ctx);
+    const user = await actor(ctx);
     const integration = await prisma.integration.findFirst({
-      where: { id: args.integrationId, platform: 'shopify', enabled: true },
+      where: { id: args.integrationId, platform: 'shopify', enabled: true, client: managedClientScope(user) },
       select: { id: true, sourceAccountId: true },
     });
     if (!integration) return forbidden();
@@ -103,9 +103,9 @@ export const shopifyMutations = {
 
   // Stores the last N closed store days (today is never imported) plus the refunds made in that window.
   syncShopifyDailyMetrics: async (_: unknown, args: { integrationId: string; days?: number }, ctx: Context) => {
-    await admin(ctx);
+    const user = await actor(ctx);
     const integration = await prisma.integration.findFirst({
-      where: { id: args.integrationId, platform: 'shopify', enabled: true },
+      where: { id: args.integrationId, platform: 'shopify', enabled: true, client: managedClientScope(user) },
       select: { id: true, sourceAccountId: true, sourceTimezone: true },
     });
     if (!integration) return forbidden();

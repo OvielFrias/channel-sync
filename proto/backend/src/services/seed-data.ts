@@ -5,6 +5,19 @@ import { metaDailyBatch, type MetaDailyInput } from './meta-metric-mapping.js';
 import { shopifyOrderBatch } from './shopify-metric-mapping.js';
 
 export async function seedDemoEnvironment() {
+  const demoOrganizationId = 'org-channelsync-demo';
+  // Never reset a real tenant's account to a public demo password or grant its
+  // identity new demo authority. This check precedes all seeding writes.
+  const identities = await prisma.user.findMany({
+    where: { email: { in: ['admin@example.com', 'user@example.com'] } },
+    select: { organizationMemberships: { select: { organizationId: true } },
+      memberships: { select: { client: { select: { organizationId: true } } } } },
+  });
+  if (identities.some(user => !user.organizationMemberships.some(member => member.organizationId === demoOrganizationId)
+    || user.organizationMemberships.some(member => member.organizationId !== demoOrganizationId)
+    || user.memberships.some(member => member.client.organizationId !== demoOrganizationId))) {
+    throw new Error('Demo identities belong to another organization; use a separate demo database');
+  }
   // 1. Ensure admin user exists with known credentials: admin@example.com / admin1234
   const adminPasswordHash = await hashPassword('admin1234');
   let adminUser = await prisma.user.findUnique({ where: { email: 'admin@example.com' } });
@@ -28,6 +41,16 @@ export async function seedDemoEnvironment() {
     });
   }
 
+  const organization = await prisma.organization.upsert({
+    where: { id: demoOrganizationId }, create: { id: demoOrganizationId, name: 'ChannelSync Demo' }, update: {},
+  });
+  for (const [userId, role] of [[adminUser.id, 'OWNER'], [regularUser.id, 'ANALYST']] as const) {
+    await prisma.organizationMembership.upsert({
+      where: { userId_organizationId: { userId, organizationId: organization.id } },
+      create: { userId, organizationId: organization.id, role }, update: { role },
+    });
+  }
+
   // 3. Demo clients matching project proposal and reference prototype
   const clientConfigs = [
     { name: 'Move Fwd Brand A', timezone: 'UTC' },
@@ -37,10 +60,10 @@ export async function seedDemoEnvironment() {
 
   const clients: Array<{ id: string; name: string }> = [];
   for (const cfg of clientConfigs) {
-    let client = await prisma.client.findFirst({ where: { name: cfg.name } });
+    let client = await prisma.client.findFirst({ where: { name: cfg.name, organizationId: organization.id } });
     if (!client) {
       client = await prisma.client.create({
-        data: { name: cfg.name, reportingTimezone: cfg.timezone },
+        data: { name: cfg.name, reportingTimezone: cfg.timezone, organizationId: organization.id },
       });
     }
     clients.push(client);
@@ -100,6 +123,8 @@ export async function seedDemoEnvironment() {
       });
     }
 
+    if (shopifyInt.clientId !== client.id) throw new Error('Demo Shopify account belongs to another client');
+
     // Meta Ads integration
     let metaInt = await prisma.integration.findFirst({
       where: { platform: 'meta_ads', sourceAccountId: cfg.metaAccount },
@@ -115,6 +140,8 @@ export async function seedDemoEnvironment() {
         },
       });
     }
+
+    if (metaInt.clientId !== client.id) throw new Error('Demo Meta account belongs to another client');
 
     // 6. Generate 14 days of realistic historical metrics
     const metaDays: MetaDailyInput[] = [];

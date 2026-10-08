@@ -41,7 +41,11 @@ await prisma.user.createMany({ data: [
   { id: 'member', email: 'member@example.test', passwordHash: 'x' },
   { id: 'outsider', email: 'outsider@example.test', passwordHash: 'x' },
 ] });
-await prisma.client.create({ data: { id: 'client-a', name: 'A', reportingTimezone: 'UTC' } });
+await prisma.organizationMembership.createMany({ data: [
+  { userId: 'admin', organizationId: 'org-move-fwd', role: 'OWNER' },
+  { userId: 'member', organizationId: 'org-move-fwd', role: 'ANALYST' },
+] });
+await prisma.client.create({ data: { id: 'client-a', name: 'A', reportingTimezone: 'UTC', organizationId: 'org-move-fwd' } });
 await prisma.clientMembership.create({ data: { userId: 'member', clientId: 'client-a' } });
 const integrationId = await registerShopifyApp({
   clientId: 'client-a', shop: SHOP, sourceTimezone: 'UTC', appClientId: 'app-client-id', appClientSecret: APP_SECRET,

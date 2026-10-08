@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 
 import path from 'node:path';
 import { createClient } from '@libsql/client';
@@ -19,8 +19,9 @@ await sql.execute({
 await sql.execute("INSERT INTO Dataset (id,userId,name,dataJson,createdAt) VALUES ('legacy-data','legacy','old','[]',0)");
 await sql.execute("INSERT INTO AnalysisJob (id,userId,type,inputJson,outputJson,createdAt) VALUES ('legacy-job','legacy','STATS','{}','{}',0)");
 await sql.execute("INSERT INTO RefreshToken (id,tokenHash,userId,expiresAt,createdAt) VALUES ('legacy-token','old-hash','legacy',9999999999999,0)");
-await sql.executeMultiple(await readFile('prisma/migrations/20261001000000_client_metrics/migration.sql', 'utf8'));
-await sql.executeMultiple(await readFile('prisma/migrations/20261007000000_client_notes/migration.sql', 'utf8'));
+for (const migration of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name) && name !== '20260909154158_init').sort()) {
+  await sql.executeMultiple(await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
+}
 sql.close();
 
 const { prisma } = await import('../src/prisma.js');
@@ -56,12 +57,17 @@ await prisma.user.createMany({ data: [
   { id: 'other', email: 'other@example.test', passwordHash: 'not-login-fixture' },
 ] });
 await bootstrapAdmin('admin', 'admin@example.test');
+await prisma.organizationMembership.createMany({ data: [
+  { userId: 'admin', organizationId: 'org-move-fwd', role: 'OWNER' },
+  { userId: 'viewer', organizationId: 'org-move-fwd', role: 'ANALYST' },
+  { userId: 'other', organizationId: 'org-move-fwd', role: 'ANALYST' },
+] });
 
 const clients = [
   { id: 'client-a', name: 'A', reportingTimezone: 'America/Denver' },
   { id: 'client-b', name: 'B', reportingTimezone: 'UTC' },
 ];
-await prisma.client.createMany({ data: clients });
+await prisma.client.createMany({ data: clients.map(client => ({ ...client, organizationId: 'org-move-fwd' })) });
 await prisma.clientMembership.createMany({ data: [
   { userId: 'viewer', clientId: 'client-a' }, { userId: 'other', clientId: 'client-b' },
 ] });
@@ -107,7 +113,7 @@ test('anonymous, nonexistent users, and foreign clients cannot read client data'
   denied(await request(metricQuery, 'viewer', { id: 'meta-b' }));
 });
 
-test('admin reads every client without membership; pagination and limits apply', async () => {
+test('organization owner reads its clients without assignments; pagination and limits apply', async () => {
   const result = await request('{ clients(limit:1) { id } }', 'admin');
   noErrors(result); assert.deepEqual(result.data?.clients, [{ id: 'client-a' }]);
   const next = await request('{ clients(after:"client-a") { id } }', 'admin');
@@ -115,7 +121,7 @@ test('admin reads every client without membership; pagination and limits apply',
   denied(await request('{ clients(limit:0) { id } }', 'admin'));
 });
 
-test('only admins create/update clients and assign memberships', async () => {
+test('only organization managers create/update clients and assign analysts', async () => {
   const create = 'mutation { createClient(name:"C", reportingTimezone:"UTC") { id name } }';
   denied(await request(create, 'viewer'));
   const created = await request(create, 'admin'); noErrors(created);
@@ -159,7 +165,7 @@ test('client notes support CRUD, overlap filtering, and client-scoped access', a
   denied(await request(`mutation { deleteClientNote(id:"${noteId}") }`, 'other'));
 });
 
-test('integration management is admin-only and account ownership is unique', async () => {
+test('integration management requires an organization manager and account ownership is unique', async () => {
   const create = 'mutation { createIntegration(clientId:"client-a",platform:"shopify",sourceAccountId:"new-shop",sourceTimezone:"UTC") { id enabled } }';
   denied(await request(create, 'viewer')); noErrors(await request(create, 'admin'));
   denied(await request('mutation { createIntegration(clientId:"client-b",platform:"meta_ads",sourceAccountId:"account-a",sourceTimezone:"UTC") { id } }', 'admin'));
@@ -167,15 +173,19 @@ test('integration management is admin-only and account ownership is unique', asy
   denied(await request('mutation { createIntegration(clientId:"client-a",platform:"unknown",sourceAccountId:"x",sourceTimezone:"UTC") { id } }', 'admin'));
 });
 
-test('same JWT loses access after membership removal or admin demotion', async () => {
+test('same JWT loses access after client unassignment or organization role demotion', async () => {
   const jwt = signAccessToken('viewer');
   const uid = userIdFromAuthHeader('Bearer ' + jwt);
   await prisma.clientMembership.delete({ where: { userId_clientId: { userId: 'viewer', clientId: 'client-a' } } });
   denied(await request('{ integrations(clientId:"client-a") { id } }', uid));
   await prisma.clientMembership.create({ data: { userId: 'viewer', clientId: 'client-a' } });
-  await prisma.user.update({ where: { id: 'admin' }, data: { role: 'USER' } });
+  await prisma.organizationMembership.update({
+    where: { userId_organizationId: { userId: 'admin', organizationId: 'org-move-fwd' } }, data: { role: 'ANALYST' },
+  });
   denied(await request('{ integrations(clientId:"client-b") { id } }', 'admin'));
-  await prisma.user.update({ where: { id: 'admin' }, data: { role: 'ADMIN' } });
+  await prisma.organizationMembership.update({
+    where: { userId_organizationId: { userId: 'admin', organizationId: 'org-move-fwd' } }, data: { role: 'OWNER' },
+  });
 });
 
 test('bootstrap refuses incorrect identity and a second admin', async () => {

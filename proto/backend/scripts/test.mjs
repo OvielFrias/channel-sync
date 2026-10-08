@@ -17,7 +17,9 @@ try {
   // Keep tests contributed by connector branches in the same test command.
   const connectorTests = readdirSync('src/services').filter(name => name.endsWith('.test.ts'))
     .map(name => 'src/services/' + name);
-  const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', 'tests/client-data.test.ts', ...connectorTests], {
+  const integrationTests = readdirSync('tests').filter(name => name.endsWith('.test.ts'))
+    .map(name => 'tests/' + name);
+  const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...integrationTests, ...connectorTests], {
     stdio: 'inherit', env: { ...process.env, CHANNELSYNC_TEST_DIR: folder, DATABASE_URL: 'file:' + path.join(folder, 'fresh.db').replaceAll('\\', '/'), JWT_SECRET: 'test-only-secret-not-for-production' },
   });
   if (result.error) throw result.error;
