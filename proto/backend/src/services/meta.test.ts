@@ -22,7 +22,6 @@ const { resolvers } = await import('../resolvers.js');
 const { signAccessToken } = await import('../auth.js');
 const { userIdFromAuthHeader } = await import('../context.js');
 const { decryptSecret } = await import('./secret-box.js');
-const { registerMetaAccount } = await import('./meta-insights.js');
 const { addDays, storeDate } = await import('./shopify-daily.js');
 
 const TOKEN = 'EAA_test_system_user_token';
@@ -78,31 +77,74 @@ beforeEach(() => {
     requests.push({ url: url.toString(), auth: new Headers(init?.headers).get('Authorization') });
     if (url.hostname !== 'graph.facebook.com') throw new Error('Unexpected fetch ' + url);
     if (graphError) return Response.json({ error: { message: graphError } }, { status: 400 });
-    if (url.pathname.endsWith('/act_123')) return Response.json({ name: 'Test Ads', currency: 'USD', timezone_name: TZ });
+    if (url.pathname.endsWith('/me')) {
+      if (init && new Headers(init.headers).get('Authorization') !== 'Bearer ' + TOKEN) {
+        return Response.json({ error: { message: 'Invalid OAuth access token' } }, { status: 400 });
+      }
+      return Response.json({ name: 'ChannelSync Reader' });
+    }
+    if (url.pathname.endsWith('/me/adaccounts')) {
+      // Two pages, to prove paging is followed.
+      return url.searchParams.get('after')
+        ? Response.json({ data: [{ id: 'act_456', name: 'Other Store', currency: 'EUR', timezone_name: 'Europe/Berlin' }], paging: {} })
+        : Response.json({ data: [{ id: 'act_123', name: 'Test Store', currency: 'USD', timezone_name: TZ }],
+          paging: { next: 'https://graph.facebook.com/v26.0/me/adaccounts?after=2' } });
+    }
+    if (url.pathname.endsWith('/act_123')) return Response.json({ currency: 'USD', timezone_name: TZ });
     const page = Number(url.searchParams.get('after') ?? 0);
     return Response.json({ data: pages[page] ?? [],
       paging: page + 1 < pages.length ? { next: `https://graph.facebook.com/v26.0/act_123/insights?after=${page + 1}` } : {} });
   }) as typeof fetch;
 });
 
-const { integrationId } = await (async () => {
-  globalThis.fetch = (async () => Response.json({ name: 'Test Ads', currency: 'USD', timezone_name: TZ })) as typeof fetch;
-  return registerMetaAccount({ clientId: 'client-a', adAccountId: 'act_123', accessToken: TOKEN });
-})();
+let integrationId = '';
 const sync = (userId = 'admin', extra = '') =>
   request(`mutation { syncMetaInsights(integrationId: "${integrationId}", isMock: false${extra}) }`, userId);
 const storedRows = () => prisma.metric.findMany({ where: { integrationId, isMock: false }, orderBy: [{ sourceKey: 'asc' }, { metricKey: 'asc' }] });
+const connect = (token: string, userId = 'admin') =>
+  request('mutation($token: String!) { connectMeta(accessToken: $token) { connected name } }', userId, { token });
+const link = (clientId: string, adAccountId: string, userId = 'admin') => request(
+  `mutation { linkMetaAdAccount(clientId: "${clientId}", adAccountId: "${adAccountId}") { id clientId sourceAccountId sourceTimezone } }`, userId);
+const ACCOUNTS = 'query { metaAdAccounts { id name currency timezone linkedClientId } }';
 
-test('registration stores the token encrypted with the account timezone and currency', async () => {
-  const integration = await prisma.integration.findUniqueOrThrow({ where: { id: integrationId }, include: { metaCredential: true } });
-  assert.equal(integration.sourceTimezone, TZ);
-  assert.equal(integration.currency, 'USD');
-  assert.notEqual(integration.metaCredential!.encryptedAccessToken, TOKEN);
-  assert.equal(decryptSecret(integration.metaCredential!.encryptedAccessToken), TOKEN);
-  await assert.rejects(registerMetaAccount({ clientId: 'client-b', adAccountId: 'act_123', accessToken: TOKEN }), /another client/);
-  await assert.rejects(registerMetaAccount({ clientId: 'client-a', adAccountId: '123', accessToken: TOKEN }), /act_/);
-  const listed = await request('query { integrations(clientId: "client-a") { id sourceAccountId } }', 'admin');
-  assert.doesNotMatch(JSON.stringify(listed), /EAA_|encrypted/);
+test('before Meta is connected, nothing that needs the token works and the status says so', async () => {
+  const { data } = await request('query { metaConnection { connected name } }', 'admin');
+  assert.deepEqual(data.metaConnection, { connected: false, name: null });
+  assert.match((await request(ACCOUNTS, 'admin')).errors[0].message, /Meta is not connected yet/);
+  assert.equal(requests.length, 0);
+});
+
+test('connectMeta checks the token with Meta, stores it encrypted, and never returns it', async () => {
+  assert.equal((await connect(TOKEN, 'member')).errors[0].extensions.code, 'FORBIDDEN');
+  assert.match((await connect('EAA_wrong_token')).errors[0].message, /Meta request failed: Invalid OAuth access token/);
+  assert.equal(await prisma.metaConnection.count(), 0);
+
+  assert.deepEqual((await connect(TOKEN)).data.connectMeta, { connected: true, name: 'ChannelSync Reader' });
+  const stored = await prisma.metaConnection.findUniqueOrThrow({ where: { id: 'agency' } });
+  assert.notEqual(stored.encryptedAccessToken, TOKEN);
+  assert.equal(decryptSecret(stored.encryptedAccessToken), TOKEN);
+  const status = await request('query { metaConnection { connected name updatedAt } }', 'admin');
+  assert.equal(status.data.metaConnection.connected, true);
+  assert.doesNotMatch(JSON.stringify(status), /EAA_|encrypted/);
+  assert.equal((await request('query { metaConnection { connected } }', 'member')).errors[0].extensions.code, 'FORBIDDEN');
+});
+
+test('admins list every readable ad account and link one to a client with Meta\'s timezone and currency', async () => {
+  const listed = await request(ACCOUNTS, 'admin');
+  assert.deepEqual(listed.data.metaAdAccounts.map((account: { id: string }) => account.id), ['act_123', 'act_456']);
+  assert.equal(listed.data.metaAdAccounts[0].linkedClientId, null);
+  assert.equal((await request(ACCOUNTS, 'member')).errors[0].extensions.code, 'FORBIDDEN');
+
+  assert.equal((await link('client-a', 'act_123', 'member')).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await link('client-a', '123')).errors[0].extensions.code, 'BAD_USER_INPUT');
+  const linked = (await link('client-a', 'act_123')).data.linkMetaAdAccount;
+  assert.deepEqual({ ...linked, id: undefined }, { id: undefined, clientId: 'client-a', sourceAccountId: 'act_123', sourceTimezone: TZ });
+  integrationId = linked.id;
+  assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id: integrationId } })).currency, 'USD');
+  // Linking the same account again is harmless; giving it to another client is not allowed.
+  assert.equal((await link('client-a', 'act_123')).data.linkMetaAdAccount.id, integrationId);
+  assert.match((await link('client-b', 'act_123')).errors[0].message, /already linked to another client/);
+  assert.equal((await request(ACCOUNTS, 'admin')).data.metaAdAccounts[0].linkedClientId, 'client-a');
 });
 
 test('sync stores closed days only, follows paging, and leaves out values Meta did not report', async () => {

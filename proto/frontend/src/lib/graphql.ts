@@ -260,6 +260,51 @@ export const SYNC_META_INSIGHTS = gql`
   }
 `;
 
+export const GET_META_CONNECTION = gql`
+  query GetMetaConnection {
+    metaConnection {
+      connected
+      name
+      updatedAt
+    }
+  }
+`;
+
+export const CONNECT_META = gql`
+  mutation ConnectMeta($accessToken: String!) {
+    connectMeta(accessToken: $accessToken) {
+      connected
+      name
+      updatedAt
+    }
+  }
+`;
+
+export const GET_META_AD_ACCOUNTS = gql`
+  query GetMetaAdAccounts {
+    metaAdAccounts {
+      id
+      name
+      currency
+      timezone
+      linkedClientId
+    }
+  }
+`;
+
+export const LINK_META_AD_ACCOUNT = gql`
+  mutation LinkMetaAdAccount($clientId: ID!, $adAccountId: String!) {
+    linkMetaAdAccount(clientId: $clientId, adAccountId: $adAccountId) {
+      id
+      clientId
+      platform
+      sourceAccountId
+      sourceTimezone
+      enabled
+    }
+  }
+`;
+
 export const GET_SHOPIFY_ORDERS = gql`
   query GetShopifyOrders($integrationId: ID!, $first: Int) {
     shopifyOrders(integrationId: $integrationId, first: $first) {

@@ -1,5 +1,5 @@
 import { prisma } from '../prisma.js';
-import { timezone } from '../access.js';
+import { badInput, timezone } from '../access.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 import type { MetaDayValues } from './meta-metric-mapping.js';
 
@@ -29,6 +29,25 @@ async function graphGet<T>(url: URL | string, token: string): Promise<T> {
   return body;
 }
 
+/** Every row of a paged Graph API list. */
+async function graphPages<T>(first: URL, token: string): Promise<T[]> {
+  const rows: T[] = [];
+  let next: URL | string | undefined = first;
+  while (next) {
+    const page: { data: T[]; paging?: { next?: string } } = await graphGet(next, token);
+    rows.push(...page.data);
+    next = page.paging?.next;
+  }
+  return rows;
+}
+
+// One agency system-user token reads every client ad account shared with the agency's Business portfolio.
+async function agencyToken(): Promise<string> {
+  const connection = await prisma.metaConnection.findUnique({ where: { id: 'agency' } });
+  if (!connection) throw new Error('Meta is not connected yet: an admin must add the Meta token on the Meta Ads page');
+  return decryptSecret(connection.encryptedAccessToken);
+}
+
 const actionValue = (list: MetaAction[] | undefined, type: string) => list?.find(action => action.action_type === type)?.value;
 
 /**
@@ -36,60 +55,60 @@ const actionValue = (list: MetaAction[] | undefined, type: string) => list?.find
  * Results use the ad sets' own attribution settings, the same numbers Ads Manager shows by default.
  */
 export async function fetchDailyInsights(integrationId: string, since: string, until: string): Promise<MetaDay[]> {
-  const integration = await prisma.integration.findUniqueOrThrow({
-    where: { id: integrationId }, include: { metaCredential: true },
-  });
-  if (!integration.metaCredential) throw new Error('Meta ad account is not connected yet: run meta:register first');
-  const token = decryptSecret(integration.metaCredential.encryptedAccessToken);
-
-  const days: MetaDay[] = [];
-  let next: URL | string | undefined = graphUrl(`${integration.sourceAccountId}/insights`, {
+  const integration = await prisma.integration.findUniqueOrThrow({ where: { id: integrationId } });
+  const rows = await graphPages<InsightRow>(graphUrl(`${integration.sourceAccountId}/insights`, {
     level: 'account', time_increment: '1', fields: INSIGHT_FIELDS,
     time_range: JSON.stringify({ since, until }), use_unified_attribution_setting: 'true',
-  });
-  while (next) {
-    const page: { data: InsightRow[]; paging?: { next?: string } } = await graphGet(next, token);
-    for (const row of page.data) {
-      days.push({ date: row.date_start, currency: row.account_currency, values: {
-        spend: row.spend, impressions: row.impressions, clicks: row.clicks,
-        linkClicks: row.inline_link_clicks, reach: row.reach,
-        landingPageViews: actionValue(row.actions, 'landing_page_view'),
-        contentViews: actionValue(row.actions, 'omni_view_content'),
-        addsToCart: actionValue(row.actions, 'omni_add_to_cart'),
-        checkoutsInitiated: actionValue(row.actions, 'omni_initiated_checkout'),
-        conversions: actionValue(row.actions, 'omni_purchase'),
-        conversionValue: actionValue(row.action_values, 'omni_purchase'),
-      } });
-    }
-    next = page.paging?.next;
-  }
-  return days;
+  }), await agencyToken());
+  return rows.map(row => ({ date: row.date_start, currency: row.account_currency, values: {
+    spend: row.spend, impressions: row.impressions, clicks: row.clicks,
+    linkClicks: row.inline_link_clicks, reach: row.reach,
+    landingPageViews: actionValue(row.actions, 'landing_page_view'),
+    contentViews: actionValue(row.actions, 'omni_view_content'),
+    addsToCart: actionValue(row.actions, 'omni_add_to_cart'),
+    checkoutsInitiated: actionValue(row.actions, 'omni_initiated_checkout'),
+    conversions: actionValue(row.actions, 'omni_purchase'),
+    conversionValue: actionValue(row.action_values, 'omni_purchase'),
+  } }));
 }
 
-/**
- * Checks the token against the ad account, then saves the account (timezone and currency
- * from Meta) and the encrypted token. Re-running for the same account replaces the token.
- */
-export async function registerMetaAccount(input: { clientId: string; adAccountId: string; accessToken: string }) {
-  if (!/^act_\d+$/.test(input.adAccountId)) throw new Error('Ad account ID must look like act_123456789');
-  const account = await graphGet<{ name: string; currency: string; timezone_name: string }>(
-    graphUrl(input.adAccountId, { fields: 'name,currency,timezone_name' }), input.accessToken);
-  const sourceTimezone = timezone(account.timezone_name);
-  const existing = await prisma.integration.findUnique({
-    where: { platform_sourceAccountId: { platform: 'meta_ads', sourceAccountId: input.adAccountId } },
+/** Checks the agency token with Meta, then stores it encrypted, replacing any earlier one. */
+export async function saveMetaToken(accessToken: string) {
+  const { name } = await graphGet<{ name: string }>(graphUrl('me', { fields: 'name' }), accessToken);
+  const encryptedAccessToken = encryptSecret(accessToken);
+  return prisma.metaConnection.upsert({
+    where: { id: 'agency' }, create: { encryptedAccessToken, name }, update: { encryptedAccessToken, name },
+    select: { name: true, updatedAt: true },
   });
-  if (existing && existing.clientId !== input.clientId) throw new Error('This ad account belongs to another client');
+}
+
+/** Every ad account the agency token can read, each marked with the client it is already linked to. */
+export async function listMetaAdAccounts() {
+  const accounts = await graphPages<{ id: string; name: string; currency: string; timezone_name: string }>(
+    graphUrl('me/adaccounts', { fields: 'name,currency,timezone_name', limit: '100' }), await agencyToken());
+  const linked = new Map((await prisma.integration.findMany({
+    where: { platform: 'meta_ads', sourceAccountId: { in: accounts.map(account => account.id) } },
+    select: { sourceAccountId: true, clientId: true },
+  })).map(row => [row.sourceAccountId, row.clientId]));
+  return accounts.map(account => ({ id: account.id, name: account.name, currency: account.currency,
+    timezone: account.timezone_name, linkedClientId: linked.get(account.id) ?? null }));
+}
+
+/** Links an ad account the agency token can read to one client, with Meta's timezone and currency. */
+export async function linkMetaAdAccount(clientId: string, adAccountId: string) {
+  if (!/^act_\d+$/.test(adAccountId)) return badInput('Ad account ID must look like act_123456789');
+  const account = await graphGet<{ currency: string; timezone_name: string }>(
+    graphUrl(adAccountId, { fields: 'currency,timezone_name' }), await agencyToken());
+  const sourceTimezone = timezone(account.timezone_name);
+  const where = { platform_sourceAccountId: { platform: 'meta_ads', sourceAccountId: adAccountId } };
+  const existing = await prisma.integration.findUnique({ where });
+  if (existing && existing.clientId !== clientId) return badInput('This ad account is already linked to another client');
   // Stored days are keyed in the account timezone, so it must never change under them.
   if (existing && existing.sourceTimezone !== sourceTimezone) {
-    throw new Error(`Integration timezone ${existing.sourceTimezone} does not match the ad account's ${sourceTimezone}`);
+    return badInput(`Integration timezone ${existing.sourceTimezone} does not match the ad account's ${sourceTimezone}`);
   }
-  const encryptedAccessToken = encryptSecret(input.accessToken);
-  const integration = await prisma.integration.upsert({
-    where: { platform_sourceAccountId: { platform: 'meta_ads', sourceAccountId: input.adAccountId } },
-    create: { clientId: input.clientId, platform: 'meta_ads', sourceAccountId: input.adAccountId,
-      sourceTimezone, currency: account.currency, metaCredential: { create: { encryptedAccessToken } } },
-    update: { currency: account.currency,
-      metaCredential: { upsert: { create: { encryptedAccessToken }, update: { encryptedAccessToken } } } },
+  return prisma.integration.upsert({
+    where, update: { currency: account.currency },
+    create: { clientId, platform: 'meta_ads', sourceAccountId: adAccountId, sourceTimezone, currency: account.currency },
   });
-  return { integrationId: integration.id, accountName: account.name };
 }

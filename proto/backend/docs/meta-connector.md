@@ -1,48 +1,51 @@
 # Meta Ads connector (issue #19)
 
-Each client ad account is read with a Meta Business system-user token that has only the
-`ads_read` permission. The token is checked against the ad account once, then stored encrypted
-(`src/services/secret-box.ts`) on `MetaCredential`. It is never exposed through GraphQL. There is
-no OAuth install flow: the token is generated once in Meta Business Settings.
+One agency-level Meta Business system-user token, with only the `ads_read` permission, reads every
+client ad account shared with the agency's Business portfolio. An admin pastes it once in the app.
+It is checked with Meta, stored encrypted (`src/services/secret-box.ts`) on the single
+`MetaConnection` row, and never returned by GraphQL. Each client is then linked to its ad account
+from a dropdown. There is no OAuth install flow.
 
 ## How it fits together
 
-    meta:register script -> Meta checks the token -> Integration (timezone, currency) + encrypted token
+    Meta Ads page: connectMeta (admin)        -> Meta checks the token -> MetaConnection (encrypted)
+    Client Accounts: metaAdAccounts (admin)   -> ad accounts the token can read, with the client each is linked to
+                     linkMetaAdAccount (admin) -> Integration with Meta's timezone and currency
 
     syncMetaInsights (admin)   -> account-level daily insights for the last N closed days -> importMetrics
     metaDailyStats query       -> stored daily rows, with ratios calculated on read
     metaTodayInsights query    -> today's numbers live from Meta, cached 5 minutes, never stored
 
 Files:
-- src/services/meta-insights.ts: Graph API client (pinned version), daily insights with paging, account registration.
+- src/services/meta-insights.ts: Graph API client (pinned version), the agency token, daily insights, ad account listing and linking.
 - src/services/meta-metric-mapping.ts: `metaDailyBatch`, daily values to day-grain metric rows.
-- src/meta-resolvers.ts: syncMetaInsights, metaDailyStats, metaTodayInsights.
-- scripts/register-meta-account.ts: `npm run meta:register`.
+- src/meta-resolvers.ts: the GraphQL operations above.
+- frontend: `MetaConnectionCard` on the Meta Ads page, and the Meta ad account picker in Client Accounts.
 - src/services/meta-ads.ts: the stub fixtures, still used by mock mode and the `metaAdsInsights` query.
 
-## Connecting an ad account
+## Connecting Meta (once)
 
 1. In `.env`, set `CREDENTIAL_ENCRYPTION_KEY` (`openssl rand -base64 32`) if it is not set already.
-2. Pick the Business portfolio that owns the ad account, or that the client has shared the ad
-   account with as a partner.
+2. In Meta Business Settings for the agency's Business portfolio, make sure each client has shared
+   its ad account with the agency (partner access).
 3. At developers.facebook.com, create an app of type Business and connect it to that portfolio.
-4. In Business Settings > Users > System users, add a system user. Assign it the ad account with
-   view-only access (view performance), and assign it the app.
+4. In Business Settings > Users > System users, add a system user. Assign it the client ad accounts
+   with view-only access (view performance), and assign it the app.
 5. Generate a token for the system user with only the `ads_read` permission and no expiry.
    Keep it out of chat, tickets and shell history.
-6. Copy the ad account ID from Ads Manager. It is the number after `act=` in the URL; we store it as `act_<number>`.
-7. Create the client in our app (createClient), then register the account. The token comes from
-   the environment:
+6. In the app, as an admin, open Meta Ads, paste the token into "Meta Business connection" and click
+   Connect. The card then shows the system user's name and how many ad accounts it can read.
+   "Replace token" swaps it later.
 
-       META_ACCESS_TOKEN=<system-user-token> npm run meta:register -- <our-client-id> act_<number>
+## Linking a client (per client)
 
-   The script prints the integration id. It reads the account's timezone and currency from Meta.
-   Re-running it for the same account replaces the token.
-8. As an admin, store the last 7 closed days:
+1. Open Client Accounts, pick the client, click "+ Add Integration" and choose Meta Ads.
+2. Choose the ad account from the dropdown. Accounts linked to another client are disabled. If an
+   account is missing, the system user has not been assigned it (step 4 above).
+3. Click Save, then "Sync last 7 days" on the new card. The sync stores the last 7 closed days.
 
-       mutation { syncMetaInsights(integrationId: "<id>", isMock: false) }
-
-   `isMock` defaults to `true` so the prototype UI keeps working on stub data.
+The mutation behind the button is `syncMetaInsights(integrationId, isMock: false)`. `isMock`
+defaults to `true` so the prototype screens keep working on stub data.
 
 ## What is stored
 

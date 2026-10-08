@@ -44,6 +44,20 @@ export interface Integration {
   enabled: boolean;
 }
 
+export interface MetaConnection {
+  connected: boolean;
+  name: string | null;
+  updatedAt: string | null;
+}
+
+export interface MetaAdAccount {
+  id: string;
+  name: string;
+  currency: string;
+  timezone: string;
+  linkedClientId: string | null;
+}
+
 export interface Metric {
   id: string;
   integrationId: string;

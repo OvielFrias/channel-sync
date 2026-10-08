@@ -3,7 +3,8 @@ import type { Context } from './context.js';
 import { actor, admin, badInput, clientScope, forbidden } from './access.js';
 import { importMetrics } from './services/metric-import.js';
 import { getMetaAdsInsights } from './services/meta-ads.js';
-import { fetchDailyInsights } from './services/meta-insights.js';
+import { fetchDailyInsights, linkMetaAdAccount, listMetaAdAccounts, saveMetaToken } from './services/meta-insights.js';
+import { safeIntegration } from './client-resolvers.js';
 import { META_METRICS, metaDailyBatch, type MetaDailyInput, type MetaDayValues } from './services/meta-metric-mapping.js';
 import { addDays, closedDayRange, localMidnightInstant, storeDate } from './services/shopify-daily.js';
 import { decimalText } from './shopify-resolvers.js';
@@ -45,6 +46,19 @@ async function readableIntegration(ctx: Context, integrationId: string) {
 }
 
 export const metaQueries = {
+  // Whether the agency token is set, and as whom. Never returns the token.
+  metaConnection: async (_: unknown, __: unknown, ctx: Context) => {
+    await admin(ctx);
+    const connection = await prisma.metaConnection.findUnique({ where: { id: 'agency' }, select: { name: true, updatedAt: true } });
+    return { connected: !!connection, name: connection?.name ?? null, updatedAt: connection?.updatedAt.toISOString() ?? null };
+  },
+
+  // Ad accounts the agency token can read, for linking to clients.
+  metaAdAccounts: async (_: unknown, __: unknown, ctx: Context) => {
+    await admin(ctx);
+    return listMetaAdAccounts();
+  },
+
   // Stored closed days for a date range (account dates, inclusive).
   metaDailyStats: async (_: unknown, args: { integrationId: string; from: string; to: string }, ctx: Context) => {
     const integration = await readableIntegration(ctx, args.integrationId);
@@ -86,6 +100,22 @@ export const metaQueries = {
 };
 
 export const metaMutations = {
+  // Write-only: the token is checked with Meta, stored encrypted, and never read back.
+  connectMeta: async (_: unknown, args: { accessToken: string }, ctx: Context) => {
+    await admin(ctx);
+    const token = args.accessToken.trim();
+    if (!token || token.length > 1000) return badInput('Paste the system user token');
+    const connection = await saveMetaToken(token);
+    return { connected: true, name: connection.name, updatedAt: connection.updatedAt.toISOString() };
+  },
+
+  linkMetaAdAccount: async (_: unknown, args: { clientId: string; adAccountId: string }, ctx: Context) => {
+    await admin(ctx);
+    if (!await prisma.client.findUnique({ where: { id: args.clientId }, select: { id: true } })) return forbidden();
+    const integration = await linkMetaAdAccount(args.clientId, args.adAccountId);
+    return prisma.integration.findUniqueOrThrow({ where: { id: integration.id }, select: safeIntegration });
+  },
+
   // Stores the last N closed account days (today is never stored). Returns the number of metric rows written.
   syncMetaInsights: async (_: unknown, args: { integrationId: string; isMock?: boolean; days?: number }, ctx: Context) => {
     await admin(ctx);

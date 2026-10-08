@@ -103,6 +103,8 @@ export const typeDefs = /* GraphQL */ `
     cpa: Float!
     isMock: Boolean!
   }
+  type MetaConnection { connected: Boolean! name: String updatedAt: String }
+  type MetaAdAccount { id: ID! name: String! currency: String! timezone: String! linkedClientId: ID }
   type MetaDayStats {
     day: String!
     currency: String
@@ -163,6 +165,8 @@ export const typeDefs = /* GraphQL */ `
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights: [MetaAdsInsight!]!
+    metaConnection: MetaConnection!
+    metaAdAccounts: [MetaAdAccount!]!
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
     metaTodayInsights(integrationId: ID!): MetaDayStats!
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
@@ -189,6 +193,8 @@ export const typeDefs = /* GraphQL */ `
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
+    connectMeta(accessToken: String!): MetaConnection!
+    linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
     seedDemoData: Boolean!
   }

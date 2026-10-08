@@ -7,9 +7,12 @@ import {
   UPDATE_CLIENT,
   CREATE_INTEGRATION,
   SET_INTEGRATION_ENABLED,
+  GET_META_AD_ACCOUNTS,
+  LINK_META_AD_ACCOUNT,
+  SYNC_META_INSIGHTS,
 } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
-import type { Client, Integration } from '../../types';
+import type { Client, Integration, MetaAdAccount } from '../../types';
 import { IconShopify, IconMeta } from '../Icons';
 
 export function ClientAccountsView() {
@@ -25,6 +28,7 @@ export function ClientAccountsView() {
   const [intPlatform, setIntPlatform] = useState('shopify');
   const [intAccount, setIntAccount] = useState('');
   const [intTimezone, setIntTimezone] = useState('UTC');
+  const [metaAccountId, setMetaAccountId] = useState('');
   const [editTz, setEditTz] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -47,11 +51,22 @@ export function ClientAccountsView() {
 
   const integrations = intData?.integrations ?? [];
 
+  // Meta ad accounts come from the agency token, so the admin picks one instead of typing IDs.
+  const isMetaForm = showAddIntegration && intPlatform === 'meta_ads';
+  const { data: metaData, error: metaError } = useQuery<{ metaAdAccounts: MetaAdAccount[] }>(
+    GET_META_AD_ACCOUNTS,
+    { skip: !isAdmin || !isMetaForm, fetchPolicy: 'network-only' },
+  );
+  const metaAccounts = metaData?.metaAdAccounts ?? [];
+
   // Mutations
   const [createClient] = useMutation(CREATE_CLIENT);
   const [updateClient] = useMutation(UPDATE_CLIENT);
   const [createIntegration] = useMutation(CREATE_INTEGRATION);
   const [setIntegrationEnabled] = useMutation(SET_INTEGRATION_ENABLED);
+  const [linkMetaAdAccount] = useMutation(LINK_META_AD_ACCOUNT);
+  const [syncMeta] = useMutation<{ syncMetaInsights: number }>(SYNC_META_INSIGHTS);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const handleCreateClient = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,7 +101,21 @@ export function ClientAccountsView() {
 
   const handleCreateIntegration = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeClientId || !intAccount.trim()) return;
+    if (!activeClientId) return;
+    if (intPlatform === 'meta_ads') {
+      if (!metaAccountId) return;
+      try {
+        await linkMetaAdAccount({ variables: { clientId: activeClientId, adAccountId: metaAccountId } });
+        setMetaAccountId('');
+        setShowAddIntegration(false);
+        setStatusMsg('Meta ad account linked. Use "Sync last 7 days" on its card to pull data.');
+        await refetchInts();
+      } catch (err: any) {
+        setStatusMsg(`Error: ${err.message}`);
+      }
+      return;
+    }
+    if (!intAccount.trim()) return;
     try {
       await createIntegration({
         variables: {
@@ -103,6 +132,19 @@ export function ClientAccountsView() {
       setTimeout(() => setStatusMsg(null), 3000);
     } catch (err: any) {
       setStatusMsg(`Error: ${err.message}`);
+    }
+  };
+
+  const handleSyncMeta = async (id: string) => {
+    try {
+      setSyncingId(id);
+      setStatusMsg('Pulling the last 7 days from Meta...');
+      const res = await syncMeta({ variables: { integrationId: id, isMock: false } });
+      setStatusMsg(`Stored ${res.data?.syncMetaInsights ?? 0} daily Meta metrics.`);
+    } catch (err: any) {
+      setStatusMsg(`Error: ${err.message}`);
+    } finally {
+      setSyncingId(null);
     }
   };
 
@@ -271,6 +313,15 @@ export function ClientAccountsView() {
 
                           <div className="mt-3 flex items-center justify-between border-t border-[#1a2438] pt-3 text-xs">
                             <span className="text-[#5d6d8a]">TZ: {intg.sourceTimezone}</span>
+                            {isAdmin && intg.platform === 'meta_ads' && intg.enabled && (
+                              <button
+                                onClick={() => handleSyncMeta(intg.id)}
+                                disabled={syncingId === intg.id}
+                                className="font-medium text-[#4f8cff] hover:underline disabled:opacity-50"
+                              >
+                                {syncingId === intg.id ? 'Syncing...' : 'Sync last 7 days'}
+                              </button>
+                            )}
                             {isAdmin && (
                               <button
                                 onClick={() => handleToggleIntegration(intg.id, intg.enabled)}
@@ -374,13 +425,47 @@ export function ClientAccountsView() {
                 </select>
               </div>
 
+              {intPlatform === 'meta_ads' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-[#cfe0ff]">Meta Ad Account</label>
+                  {metaError ? (
+                    <p className="mt-1 text-xs text-[#ff9aa4]">
+                      {metaError.message.includes('not connected')
+                        ? 'Meta is not connected yet. Add the agency token on the Meta Ads page first.'
+                        : metaError.message}
+                    </p>
+                  ) : (
+                    <select
+                      value={metaAccountId}
+                      onChange={(e) => setMetaAccountId(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
+                      required
+                    >
+                      <option value="">{metaData ? 'Choose an ad account' : 'Loading ad accounts...'}</option>
+                      {metaAccounts.map((account) => {
+                        const takenElsewhere = !!account.linkedClientId && account.linkedClientId !== activeClientId;
+                        return (
+                          <option key={account.id} value={account.id} disabled={takenElsewhere}>
+                            {account.name} ({account.id}) · {account.currency}
+                            {takenElsewhere ? ' · linked to another client' : account.linkedClientId ? ' · already linked' : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
+                  <p className="mt-1 text-[11px] text-[#5d6d8a]">
+                    Timezone and currency come from Meta. Missing an account? The client has to share it with the agency's Business portfolio.
+                  </p>
+                </div>
+              ) : (
+                <>
               <div>
                 <label className="block text-xs font-semibold text-[#cfe0ff]">
-                  {intPlatform === 'shopify' ? 'Store Domain (.myshopify.com)' : 'Meta Ad Account ID'}
+                  Store Domain (.myshopify.com)
                 </label>
                 <input
                   type="text"
-                  placeholder={intPlatform === 'shopify' ? 'my-brand.myshopify.com' : 'act_123456789'}
+                  placeholder="my-brand.myshopify.com"
                   value={intAccount}
                   onChange={(e) => setIntAccount(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
@@ -398,6 +483,9 @@ export function ClientAccountsView() {
                   required
                 />
               </div>
+
+                </>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

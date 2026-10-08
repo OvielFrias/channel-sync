@@ -4,6 +4,7 @@ import { GET_META_INSIGHTS, SYNC_META_INSIGHTS } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import type { MetaAdsInsight } from '../../types';
 import { IconMeta, IconSparkles, IconRefresh } from '../Icons';
+import { MetaConnectionCard } from '../MetaConnectionCard';
 
 export function MetaAdsView() {
   const { isAdmin } = useAuth();
@@ -47,6 +48,8 @@ export function MetaAdsView() {
 
   return (
     <div className="space-y-6">
+      {isAdmin && <MetaConnectionCard />}
+
       {/* Overview Banner */}
       <div className="rounded-xl border border-[#4f8cff]/30 bg-gradient-to-br from-[#10192d] to-[#0e1421] p-5 shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-4">
