@@ -196,7 +196,9 @@ export function OverviewView({
         <h3 className="font-bold">Error loading client workspace</h3>
         <p className="mt-1 text-xs">{clientsError.message}</p>
         <p className="mt-2 text-xs text-[#b9c7de]">
-          Ensure your API server is running on port 4000. Try clicking &ldquo;Seed Demo Data&rdquo; in the sidebar.
+          {import.meta.env.DEV
+            ? 'Ensure your API server is running on port 4000. Try clicking “Seed Demo Data” in the sidebar.'
+            : 'Try refreshing. If client data remains unavailable, contact your administrator.'}
         </p>
       </div>
     );

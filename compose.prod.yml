@@ -1,0 +1,32 @@
+name: channelsync-production
+
+services:
+  backend:
+    build:
+      context: ./proto/backend
+      dockerfile: Dockerfile
+    env_file:
+      - ${CHANNELSYNC_PRODUCTION_ENV_FILE:-.env.production}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: file:/data/channel-sync.db
+      PORT: "4000"
+      SHOPIFY_OAUTH_PORT: "4001"
+    volumes:
+      - production-data:/data
+    restart: unless-stopped
+    init: true
+
+  frontend:
+    build:
+      context: ./proto/frontend
+      dockerfile: Dockerfile
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  production-data:

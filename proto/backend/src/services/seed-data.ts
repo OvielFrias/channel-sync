@@ -6,6 +6,7 @@ import { shopifyOrderBatch } from './shopify-metric-mapping.js';
 
 export async function seedDemoEnvironment() {
   const demoOrganizationId = 'org-channelsync-demo';
+  if (process.env.NODE_ENV === 'production') throw new Error('Demo seeding is disabled in production');
   // Never reset a real tenant's account to a public demo password or grant its
   // identity new demo authority. This check precedes all seeding writes.
   const identities = await prisma.user.findMany({

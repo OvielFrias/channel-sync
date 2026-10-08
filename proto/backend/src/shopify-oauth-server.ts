@@ -20,6 +20,7 @@ export function createShopifyOAuthServer() {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     try {
+      if (req.method === 'GET' && url.pathname === '/shopify/health') return send(res, 200, 'ok');
       if (req.method === 'GET' && url.pathname === '/shopify/install') {
         const shop = url.searchParams.get('shop') ?? '';
         if (!isValidShopDomain(shop)) return send(res, 400, 'Invalid shop domain');

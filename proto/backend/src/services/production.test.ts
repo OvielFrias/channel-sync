@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import path from 'node:path';
+import { createClient } from '@libsql/client';
+import { ApolloServer } from '@apollo/server';
+import { startStandaloneServer } from '@apollo/server/standalone';
+import type { AddressInfo } from 'node:net';
+
+const folder = process.env.CHANNELSYNC_TEST_DIR;
+if (!folder) throw new Error('Use npm test for an isolated database');
+const databaseUrl = 'file:' + path.join(folder, 'production.db').replaceAll('\\', '/');
+const env = { ...process.env, NODE_ENV: 'production', DATABASE_URL: databaseUrl,
+  JWT_SECRET: 'production-test-only-not-a-real-secret', CREDENTIAL_ENCRYPTION_KEY: randomBytes(32).toString('base64') };
+function initialize(overrides: Record<string, string> = {}) {
+  return spawnSync(process.execPath, ['scripts/production-init.mjs'], { env: { ...env, ...overrides }, encoding: 'utf8' });
+}
+const initialized = initialize();
+assert.equal(initialized.status, 0, initialized.stderr);
+const migrated = spawnSync(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env, encoding: 'utf8' });
+assert.equal(migrated.status, 0, migrated.stderr);
+process.env.NODE_ENV = 'production';
+process.env.DATABASE_URL = databaseUrl;
+process.env.JWT_SECRET = env.JWT_SECRET;
+const { prisma } = await import('../prisma.js');
+const { typeDefs } = await import('../schema.js');
+const { resolvers } = await import('../resolvers.js');
+const { seedDemoEnvironment } = await import('./seed-data.js');
+const { signAccessToken } = await import('../auth.js');
+const { userIdFromAuthHeader } = await import('../context.js');
+const { createShopifyOAuthServer } = await import('../shopify-oauth-server.js');
+const server = new ApolloServer({ typeDefs, resolvers });
+const { url } = await startStandaloneServer(server, {
+  listen: { host: '127.0.0.1', port: 0 },
+  context: async ({ req }) => ({ userId: userIdFromAuthHeader(req.headers.authorization) }),
+});
+after(async () => { await server.stop(); await prisma.$disconnect(); });
+
+test('production startup rejects invalid secrets before creating a database', () => {
+  const invalidUrl = 'file:' + path.join(folder, 'invalid-production.db').replaceAll('\\', '/');
+  const invalidSettings: Record<string, string>[] = [{ JWT_SECRET: '' }, { JWT_SECRET: 'dev-secret' }, { CREDENTIAL_ENCRYPTION_KEY: '' }];
+  for (const settings of invalidSettings) {
+    assert.notEqual(initialize({ ...settings, DATABASE_URL: invalidUrl }).status, 0);
+    assert.equal(existsSync(path.join(folder, 'invalid-production.db')), false);
+  }
+  assert.notEqual(initialize({ DATABASE_URL: 'file:relative.db' }).status, 0);
+});
+
+test('production blocks anonymous demo seeding on an empty database', async () => {
+  assert.equal(await prisma.user.count(), 0);
+  const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: 'mutation { seedDemoData }' }) });
+  const result = await response.json() as { errors?: { extensions?: { code?: string } }[] };
+  assert.equal(result.errors?.[0].extensions?.code, 'FORBIDDEN');
+  assert.equal(await prisma.user.count(), 0);
+});
+
+test('production startup preserves existing data and enables persistent WAL', async () => {
+  await prisma.dataset.create({ data: {
+    id: 'persistent-data', name: 'Persist me', dataJson: '[]',
+    user: { create: { id: 'persistent-user', email: 'persistent@example.test', passwordHash: 'x' } },
+  } });
+  const repeated = initialize();
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.equal(await prisma.dataset.count({ where: { id: 'persistent-data' } }), 1);
+  const db = createClient({ url: databaseUrl });
+  try { assert.equal((await db.execute('PRAGMA journal_mode')).rows[0]?.journal_mode, 'wal'); }
+  finally { db.close(); }
+});
+
+test('production rejects anonymous and admin demo-seed requests without creating demo identities', async () => {
+  await prisma.user.create({ data: { id: 'operator', email: 'operator@example.test', passwordHash: 'x', role: 'ADMIN' } });
+  for (const userId of [undefined, 'operator']) {
+    const response = await fetch(url, {
+      method: 'POST', headers: { 'content-type': 'application/json',
+        ...(userId ? { authorization: 'Bearer ' + signAccessToken(userId) } : {}) },
+      body: JSON.stringify({ query: 'mutation { seedDemoData }' }),
+    });
+    const result = await response.json() as { errors?: { extensions?: { code?: string } }[] };
+    assert.equal(result.errors?.[0].extensions?.code, 'FORBIDDEN');
+  }
+  await assert.rejects(seedDemoEnvironment(), /disabled in production/);
+  assert.equal(await prisma.user.count({ where: { email: { in: ['admin@example.com', 'user@example.com'] } } }), 0);
+  assert.equal(await prisma.client.count(), 0);
+});
+
+test('production healthcheck verifies GraphQL and the migrated database', async () => {
+  function check(overrides: Record<string, string> = {}) {
+    return new Promise<void>((resolve, reject) => {
+      // Keep the parent event loop serving GraphQL while the child probes it.
+      const child = spawn(process.execPath, ['scripts/production-healthcheck.mjs'], {
+        env: { ...env, PORT: new URL(url).port, SHOPIFY_OAUTH_PUBLIC_URL: '', ...overrides },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let stderr = '';
+      child.stderr.on('data', data => { stderr += data; });
+      child.once('error', reject);
+      child.once('exit', code => code === 0 ? resolve() : reject(new Error(stderr)));
+    });
+  }
+  await check();
+  await assert.rejects(check({ PORT: '1' }));
+  await assert.rejects(check({ DATABASE_URL: 'file:' + path.join(folder!, 'unmigrated.db').replaceAll('\\', '/') }));
+});
+
+test('Shopify OAuth health route is available without credentials', async () => {
+  const oauth = createShopifyOAuthServer();
+  await new Promise<void>(resolve => oauth.listen(0, '127.0.0.1', resolve));
+  try {
+    const response = await fetch(`http://127.0.0.1:${(oauth.address() as AddressInfo).port}/shopify/health`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'ok');
+  } finally { await new Promise<void>((resolve, reject) => oauth.close(error => error ? reject(error) : resolve())); }
+});
+
+test('production backup captures committed WAL data and refuses to overwrite an existing backup', async () => {
+  const destination = path.join(folder!, 'backups', 'snapshot.db');
+  const backup = () => spawnSync(process.execPath, ['scripts/production-backup.mjs', destination], { env, encoding: 'utf8' });
+  const result = backup();
+  assert.equal(result.status, 0, result.stderr);
+  const snapshot = createClient({ url: 'file:' + destination.replaceAll('\\', '/') });
+  try { assert.equal((await snapshot.execute("SELECT name FROM Dataset WHERE id='persistent-data'")).rows[0]?.name, 'Persist me'); }
+  finally { snapshot.close(); }
+  assert.notEqual(backup().status, 0);
+});

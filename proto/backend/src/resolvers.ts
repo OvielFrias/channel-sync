@@ -132,6 +132,9 @@ export const resolvers = {
       return { states: out.states, matrix: out.matrix, nextFromLast: JSON.stringify(out.nextFromLast) };
     },
     seedDemoData: async (_: unknown, __: unknown, ctx: Context) => {
+      if (process.env.NODE_ENV === 'production') {
+        throw new GraphQLError('Demo seeding is disabled in production', { extensions: { code: 'FORBIDDEN' } });
+      }
       // Allow if admin or if no users exist in database yet
       const userCount = await prisma.user.count();
       if (userCount > 0) {

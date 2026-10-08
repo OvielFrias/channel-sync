@@ -115,14 +115,14 @@ export function Sidebar({ activeTab, onSelectTab, onOpenAuth, onRefreshData }: S
       {/* Footer controls & User profile */}
       <div className="mt-auto flex flex-col gap-3 border-t border-[#1a2438] pt-3">
         {/* Seed Demo Data button */}
-        <button
+        {import.meta.env.DEV && <button
           onClick={handleSeed}
           disabled={seeding}
           className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#a56bff]/30 bg-[#a56bff]/10 px-3 py-2 text-xs font-semibold text-[#c8a5ff] transition-all hover:bg-[#a56bff]/20 disabled:opacity-50"
         >
           <IconSparkles className="h-4 w-4 text-[#a56bff]" />
           <span>{seeding ? 'Seeding Environment...' : seedStatus || 'Seed Demo Data'}</span>
-        </button>
+        </button>}
 
         {/* User Card */}
         <div className="rounded-lg border border-[#1a2438] bg-[#111827] p-2.5">
