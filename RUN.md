@@ -42,10 +42,10 @@ docker compose -f compose.dev.yml exec backend bun scripts/seed-demo.ts
 
 The dev image has no Node; scripts that use `tsx` locally should be run as `bun scripts/<file>.ts` (e.g. `bun scripts/bootstrap-admin.ts`, `bun scripts/register-shopify-app.ts`).
 
-**Env:** Compose loads `proto/backend/.env.example` (dev defaults), then `proto/backend/.env` if present (overrides). `DATABASE_URL`, `PORT`, and `SHOPIFY_OAUTH_PORT` are always set by Compose. A fresh clone needs no env setup. To customize (e.g. Shopify), copy and edit:
+**Env:** Compose loads `backend/.env.example` (dev defaults), then `backend/.env` if present (overrides). `DATABASE_URL`, `PORT`, and `SHOPIFY_OAUTH_PORT` are always set by Compose. A fresh clone needs no env setup. To customize (e.g. Shopify), copy and edit:
 
 ```bash
-cp proto/backend/.env.example proto/backend/.env
+cp backend/.env.example backend/.env
 ```
 
 The frontend gets `VITE_GRAPHQL_URL=http://localhost:4000/` from Compose.
@@ -53,7 +53,7 @@ The frontend gets `VITE_GRAPHQL_URL=http://localhost:4000/` from Compose.
 **Caveats:**
 
 - Docker and [Quick Start](#2-quick-start-one-command) both use ports 4000 and 5173 — stop one before starting the other.
-- The Docker DB (volume) and the non-Docker DB (`proto/backend/prisma/dev.db`) are separate.
+- The Docker DB (volume) and the non-Docker DB (`backend/prisma/dev.db`) are separate.
 - The Shopify OAuth server starts only when `SHOPIFY_OAUTH_PUBLIC_URL` is set in `.env`.
 - After changing `package.json` dependencies, rebuild: `docker compose -f compose.dev.yml up --build`.
 - **Windows:** keep the repo inside the WSL filesystem (not `/mnt/c`) or file watching may not trigger hot reload. macOS Docker Desktop generally works.
@@ -65,7 +65,7 @@ The frontend gets `VITE_GRAPHQL_URL=http://localhost:4000/` from Compose.
 From the project root:
 
 ```bash
-cd proto && make run
+make run
 ```
 
 This runs the setup script first, then starts both services:
@@ -81,7 +81,7 @@ The setup step is idempotent, so re-running it costs nothing.
 `make run` handles setup for you, but you can run it on its own:
 
 ```bash
-cd proto && make setup
+make setup
 ```
 
 This writes `backend/.env` and `frontend/.env`, installs dependencies, generates
@@ -89,23 +89,23 @@ the Prisma client, applies migrations to `backend/prisma/dev.db`, and seeds the
 demo environment. Existing values in those `.env` files are never overwritten,
 so re-running is safe.
 
-See `proto/RUN.md` for per-service setup and what each variable does.
+See `backend/.env.example` for what each variable does. Per-service setup: `cd backend && make setup` or `cd frontend && make setup`.
 
 ---
 
 ## 4. Or Run in Two Separate Terminals
 
-Run `cd proto && make setup` once first, then:
+Run `make setup` once first, then:
 
 ### Terminal 1 — Backend
 ```bash
-cd proto/backend
+cd backend
 bun run dev
 ```
 
 ### Terminal 2 — Frontend
 ```bash
-cd proto/frontend
+cd frontend
 bun run dev
 ```
 
@@ -116,11 +116,11 @@ bun run dev
 Setup already seeds the demo environment. To re-load it, click the **"Seed Demo Data"** button in the sidebar footer, or run:
 
 ```bash
-cd proto/backend
+cd backend
 ALLOW_DEMO_SEED=true bun run seed:demo
 ```
 
-Existing local setups must re-run `make setup` from `proto` to backfill
+Existing local setups must re-run `make setup` from the repo root to backfill
 ALLOW_DEMO_SEED. Without that explicit development flag, seeding fails closed.
 
 ---

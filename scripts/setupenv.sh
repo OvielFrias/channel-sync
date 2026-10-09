@@ -8,7 +8,7 @@
 # ==============================================================================
 set -euo pipefail
 
-# Lives in proto/scripts/, so the proto root is one level up.
+# Lives in scripts/, so the repo root is one level up.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [ -t 1 ]; then

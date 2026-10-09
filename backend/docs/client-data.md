@@ -89,7 +89,7 @@ One platform account can belong to only one client.
 
 ## Local setup
 
-Run commands from proto/backend. Use npm.cmd instead of npm if PowerShell blocks
+Run commands from backend. Use npm.cmd instead of npm if PowerShell blocks
 the npm.ps1 launcher.
 
 1. npm ci

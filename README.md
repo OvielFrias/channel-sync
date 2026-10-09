@@ -43,7 +43,7 @@ features as the stretch goal.
 
 ### 1. Run both Backend and Frontend
 
-From the `proto` directory:
+From the project root:
 
 ```bash
 make run

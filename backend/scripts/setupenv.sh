@@ -154,5 +154,5 @@ cat <<EOF
   Admin    admin@example.com / admin1234
   User     user@example.com / user1234
 
-  Start everything:  cd proto && make run
+  Start everything:  make run
 EOF

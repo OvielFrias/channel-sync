@@ -3,7 +3,7 @@ name: channelsync-production
 services:
   backend:
     build:
-      context: ./proto/backend
+      context: ./backend
       dockerfile: Dockerfile
     env_file:
       - ${CHANNELSYNC_PRODUCTION_ENV_FILE:-.env.production}
@@ -20,7 +20,7 @@ services:
 
   frontend:
     build:
-      context: ./proto/frontend
+      context: ./frontend
       dockerfile: Dockerfile
     ports:
       - "127.0.0.1:${CHANNELSYNC_HTTP_PORT:-80}:80"
