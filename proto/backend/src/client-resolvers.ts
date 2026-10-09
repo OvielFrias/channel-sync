@@ -1,6 +1,7 @@
 import { prisma } from './prisma.js';
+import { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
-import { actor, admin, badInput, boundedText, clientScope, forbidden, platform, timezone } from './access.js';
+import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, platform, timezone } from './access.js';
 
 // Explicit projection: even admins never receive credential references.
 const safeIntegration = {
@@ -115,43 +116,63 @@ export const clientQueries = {
 };
 
 export const clientMutations = {
-  createClient: async (_: unknown, args: { name: string; reportingTimezone: string }, ctx: Context) =>
+  createClient: async (_: unknown, args: { name: string; reportingTimezone: string; organizationId?: string }, ctx: Context) =>
     prisma.$transaction(async db => {
-      await admin(ctx, db);
+      const organization = await managedOrganization(ctx, args.organizationId, db);
       return db.client.create({ data: {
+        organizationId: organization.id,
         name: boundedText(args.name, 'name'), reportingTimezone: timezone(args.reportingTimezone),
       } });
     }),
   updateClient: async (_: unknown, args: { id: string; name: string; reportingTimezone: string }, ctx: Context) =>
     prisma.$transaction(async db => {
-      await admin(ctx, db);
+      await managedClient(ctx, args.id, db);
       return db.client.update({ where: { id: args.id }, data: {
         name: boundedText(args.name, 'name'), reportingTimezone: timezone(args.reportingTimezone),
       } });
     }),
   setClientMembership: async (_: unknown, args: { clientId: string; userId: string; assigned: boolean }, ctx: Context) =>
     prisma.$transaction(async db => {
-      await admin(ctx, db);
+      const client = await managedClient(ctx, args.clientId, db);
       const where = { userId: args.userId, clientId: args.clientId };
-      if (args.assigned) await db.clientMembership.upsert({
-        where: { userId_clientId: where }, create: where, update: {},
-      });
+      if (args.assigned) {
+        const membership = await db.organizationMembership.findUnique({
+          where: { userId_organizationId: { userId: args.userId, organizationId: client.organizationId } },
+        });
+        if (membership?.role !== 'ANALYST') return badInput('Client assignments require an ANALYST in this organization');
+        await db.clientMembership.upsert({
+          where: { userId_clientId: where }, create: where, update: {},
+        });
+      }
       else await db.clientMembership.deleteMany({ where });
       return true;
     }),
   createIntegration: async (_: unknown, args: {
     clientId: string; platform: string; sourceAccountId: string; sourceTimezone: string;
   }, ctx: Context) => prisma.$transaction(async db => {
+    // Until provider ownership can be verified, only a trusted platform operator
+    // may register accounts, and only in an organization they manage.
     await admin(ctx, db);
-    return db.integration.create({ data: {
-      clientId: args.clientId, platform: platform(args.platform),
-      sourceAccountId: boundedText(args.sourceAccountId, 'sourceAccountId'),
-      sourceTimezone: timezone(args.sourceTimezone),
-    }, select: safeIntegration });
+    await managedClient(ctx, args.clientId, db);
+    try {
+      return await db.integration.create({ data: {
+        clientId: args.clientId, platform: platform(args.platform),
+        sourceAccountId: boundedText(args.sourceAccountId, 'sourceAccountId'),
+        sourceTimezone: timezone(args.sourceTimezone),
+      }, select: safeIntegration });
+    } catch (error) {
+      // Account bindings in another organization must not be exposed to callers.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return forbidden();
+      throw error;
+    }
   }),
   setIntegrationEnabled: async (_: unknown, args: { id: string; enabled: boolean }, ctx: Context) =>
     prisma.$transaction(async db => {
-      await admin(ctx, db);
+      const user = await actor(ctx, db);
+      const integration = await db.integration.findFirst({
+        where: { id: args.id, client: managedClientScope(user) }, select: { id: true },
+      });
+      if (!integration) return forbidden();
       // Account, client, timezone and credential binding cannot be casually reassigned.
       return db.integration.update({ where: { id: args.id }, data: { enabled: args.enabled }, select: safeIntegration });
     }),

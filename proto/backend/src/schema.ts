@@ -52,7 +52,7 @@ export const typeDefs = /* GraphQL */ `
 
   enum UserRole { USER ADMIN }
   enum ClientNoteType { PROMO SITE_TEST OTHER }
-  type Client { id: ID! name: String! reportingTimezone: String! }
+  type Client { id: ID! organizationId: ID! name: String! reportingTimezone: String! }
   type ClientNote {
     id: ID!
     clientId: ID!
@@ -144,7 +144,7 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type Mutation {
-    createClient(name: String!, reportingTimezone: String!): Client!
+    createClient(name: String!, reportingTimezone: String!, organizationId: ID): Client!
     updateClient(id: ID!, name: String!, reportingTimezone: String!): Client!
     setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
     createIntegration(clientId: ID!, platform: String!, sourceAccountId: String!, sourceTimezone: String!): Integration!

@@ -47,7 +47,42 @@ export async function admin(ctx: Context, db: Prisma.TransactionClient = prisma)
 }
 
 export function clientScope(user: Awaited<ReturnType<typeof actor>>): Prisma.ClientWhereInput {
-  return user.role === 'ADMIN' ? {} : { memberships: { some: { userId: user.id } } };
+  return { OR: [
+    managedClientScope(user),
+    {
+      organization: { memberships: { some: { userId: user.id, role: 'ANALYST' } } },
+      memberships: { some: { userId: user.id } },
+    },
+  ] };
+}
+
+// Platform ADMIN is an operator role, never an implicit cross-organization grant.
+export function managedClientScope(user: Awaited<ReturnType<typeof actor>>): Prisma.ClientWhereInput {
+  return { organization: { memberships: { some: { userId: user.id, role: { in: ['OWNER', 'ADMIN'] } } } } };
+}
+
+export async function managedClient(ctx: Context, clientId: string, db: Prisma.TransactionClient = prisma) {
+  const user = await actor(ctx, db);
+  const client = await db.client.findFirst({
+    where: { id: clientId, ...managedClientScope(user) }, select: { id: true, organizationId: true },
+  });
+  if (!client) return forbidden();
+  return client;
+}
+
+export async function managedOrganization(ctx: Context, organizationId?: string, db: Prisma.TransactionClient = prisma) {
+  const user = await actor(ctx, db);
+  const organizations = await db.organization.findMany({
+    where: {
+      ...(organizationId ? { id: organizationId } : {}),
+      memberships: { some: { userId: user.id, role: { in: ['OWNER', 'ADMIN'] } } },
+    },
+    select: { id: true }, take: 2,
+  });
+  if (!organizations.length) return forbidden();
+  // Keep the existing one-org UI working, but never guess between organizations.
+  if (organizations.length > 1) return badInput('organizationId is required when managing multiple organizations');
+  return organizations[0];
 }
 
 export function forbidden(): never {

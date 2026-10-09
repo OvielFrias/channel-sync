@@ -1,20 +1,66 @@
-# Client data and connector imports (issue #5)
+# Client data, organizations and connector imports (issues #5 and #17)
 
-This MVP serves Move Fwd and its clients. It does not model multiple agencies.
+Each agency is an Organization that owns clients and has OrganizationMemberships.
+Move Fwd is the initial organization; other organizations have isolated client data.
 The existing personal Dataset/AnalysisJob features retain their original ownership.
 
 ## Access rules
 
-| Action | USER | ADMIN |
+| Action | Organization ANALYST | Organization OWNER / ADMIN |
 | --- | --- | --- |
-| Read client metrics and safe integration metadata | Assigned clients | All clients |
-| Create/update clients, assign users, create/disable integrations | No | Yes |
+| Read client metrics, notes, Shopify data and safe integration metadata | Assigned clients in that organization | All clients in that organization |
+| Create/update clients, assign analysts, disable integrations, trigger sync | No | Within that organization |
+| Register a new integration account | No | Requires platform ADMIN as well, or trusted operator registration |
+| Create/update/delete client notes | Accessible clients | Accessible clients |
 | Manually edit imported metrics | No | No |
 | Read credentials through GraphQL | No | No |
 
+Global User.role ADMIN is reserved for platform operations (such as operator
+bootstrap and the existing demo-seed endpoint). It does not bypass organization
+membership or grant client access. Organization OWNER/ADMIN can be global USER.
+Client assignments grant access only with a current ANALYST membership in the
+client's organization. A stale assignment after removal from an organization
+grants nothing; assigning another organization's user is rejected.
+
+Provider account IDs remain unique globally. Until the application has verified
+provider-account ownership, createIntegration is restricted to a platform ADMIN
+who also manages the target client's organization. An ordinary organization
+manager cannot reserve an account. Duplicate account bindings return a generic
+FORBIDDEN error without exposing another organization's binding. Shopify's local
+shopify:register command remains trusted operator provisioning. New self-service
+connector flows (including Meta #30) must prove account ownership with credentials
+scoped to the organization before creating a binding.
+
 Roles and memberships are read from the database on each operation. JWTs identify
 a user; they do not grant permanent permissions. Signup creates USER with no client
-memberships. There is no self-promotion or public metric-import mutation.
+or organization memberships. There is no self-promotion or public metric-import mutation.
+
+## Organization migration and handover for issue #21
+
+Migration 20261008000000_organizations creates org-move-fwd (Move Fwd), moves
+all existing clients into it, makes existing global ADMINs its OWNERs, and gives
+users with existing client assignments an ANALYST membership. Existing assignments,
+integrations, encrypted Shopify credentials, metrics, notes and personal records
+are preserved. Unassigned USERs receive no organization membership. New Client
+records must supply organizationId; deleting an organization with clients is rejected.
+
+Use OrganizationMembership's userId_organizationId key and role
+OWNER | ADMIN | ANALYST for Antonio's #21 organization management API. New users
+must join the organization before client assignment. This change provides the
+schema and scoped existing operations; organization CRUD, invitations, role
+changes, last-owner protection and organization-selection UI belong to #21.
+Its remove/role-change paths should clear obsolete client assignments so a
+later ANALYST re-addition does not silently restore previous client grants.
+User.role in the current UI remains the platform role; #21's UI should use the
+selected organization's membership for management controls.
+
+createClient accepts organizationId. It can be omitted only when the caller
+manages exactly one organization, preserving the current single-org UI. Multiple
+managed organizations require an explicit ID. Clients expose organizationId;
+ownership is immutable through updateClient. clientScope and managedClientScope
+in src/access.ts filter using current membership relations in the database.
+Use managedClientScope for sync/integration mutations, including Jake's Meta PR #30;
+calling global admin() alone is no longer sufficient tenant authorization.
 
 Integration account, client, timezone and credential binding are immutable through
 GraphQL. Disable an integration to stop imports without losing history. Hard
@@ -38,11 +84,20 @@ the npm.ps1 launcher.
    npm run admin:bootstrap -- <existing-user-id> <exact-email>
 
 Bootstrap operates on the configured database and refuses if an admin already
-exists. Do not expose it as a web endpoint. Additional role-management/recovery
-procedures are outside this feature.
+exists. It grants a platform role only, not organization access. On a fresh
+non-demo deployment, organization membership must be provisioned through trusted
+operator tooling until #21 is available. Do not expose bootstrap as a web endpoint.
+The demo seed grants the demo administrator OWNER and the demo user ANALYST in
+org-channelsync-demo (ChannelSync Demo), separate from migrated Move Fwd clients.
+It refuses to reuse existing demo email identities unless they belong exclusively
+to the demo organization; this check precedes password resets and all seeding writes.
+Legacy development databases whose demo users migrated into Move Fwd need a
+separate demo database; do not remove real memberships to bypass this check.
+The seed is development-only and must be disabled for production in #16 because
+it creates/resets a known-password administrator.
 
-The additive migration preserves users, tokens, datasets and jobs. Existing users
-become USER; no account is silently promoted.
+The original client-metrics migration preserves users, tokens, datasets and jobs
+and defaults users to USER. The organization migration preserves platform roles.
 
 ## For Jake and Antonio
 
@@ -60,7 +115,8 @@ Files:
 Use the integration ID from trusted backend configuration, not an unverified browser
 request. The function checks that the enabled integration matches platform and
 sourceAccountId. It has no public HTTP/GraphQL endpoint and does not fetch credentials.
-A future sync endpoint must require admin authority and select a stored integration.
+A sync endpoint must require OWNER/ADMIN membership in the integration's client
+organization and select a stored integration.
 
 Example TypeScript (inside a backend module):
 
@@ -90,8 +146,8 @@ is 24 hours. Provide decimal strings from real providers. Converting the Meta
 stub's numeric fixtures to strings is fine for explicitly mock examples, but
 cannot recover precision already lost by parsing real money as Number.
 
-The existing unmerged Meta PR #9 is not modified by this branch. Its Float output,
-mock dates, and computed ROAS/CPA are not a production storage contract.
+The merged Meta stub (#9) uses Float output and mock dates. Its computed ROAS/CPA
+are display values, not a production storage contract; live Meta remains in PR #30.
 
 ## Import contract
 
@@ -152,7 +208,7 @@ backend checks remain authoritative.
 Admin examples:
 
     mutation {
-      createClient(name: "Example client", reportingTimezone: "America/Denver") { id }
+      createClient(organizationId: "<org-id>", name: "Example client", reportingTimezone: "America/Denver") { id organizationId }
     }
 
     mutation {
@@ -166,8 +222,9 @@ Admin examples:
 
 updateClient changes the name/display timezone; setIntegrationEnabled controls
 imports. Credential setup must use trusted backend secret management, not these
-public inputs. credentialRef is only a reserved server-side reference: this PR
-does not implement a vault, OAuth token rotation or credential provisioning.
+public inputs. Shopify has encrypted per-integration credentials and OAuth from
+PR #12; see shopify-connector.md. credentialRef remains a reserved server-side
+reference. Organization scoping does not implement token rotation or a vault.
 
 Read example:
 

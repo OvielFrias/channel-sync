@@ -12,7 +12,7 @@ import {
 import type { Context } from './context.js';
 import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
 import { getMetaAdsInsights } from './services/meta-ads.js';
-import { admin, forbidden } from './access.js';
+import { actor, admin, forbidden, managedClientScope } from './access.js';
 import { metaDailyBatch } from './services/meta-metric-mapping.js';
 import { importMetrics } from './services/metric-import.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
@@ -131,9 +131,9 @@ export const resolvers = {
       return { states: out.states, matrix: out.matrix, nextFromLast: JSON.stringify(out.nextFromLast) };
     },
     syncMetaInsights: async (_: unknown, args: { integrationId: string; isMock?: boolean }, ctx: Context) => {
-      await admin(ctx);
+      const user = await actor(ctx);
       const integration = await prisma.integration.findFirst({
-        where: { id: args.integrationId, platform: 'meta_ads', enabled: true },
+        where: { id: args.integrationId, platform: 'meta_ads', enabled: true, client: managedClientScope(user) },
         select: { id: true, sourceAccountId: true, sourceTimezone: true },
       });
       if (!integration) return forbidden();

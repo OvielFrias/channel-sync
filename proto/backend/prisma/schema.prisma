@@ -9,16 +9,17 @@ datasource db {
 }
 
 model User {
-  id            String             @id @default(cuid())
-  email         String             @unique
-  passwordHash  String
-  createdAt     DateTime           @default(now())
-  datasets      Dataset[]
-  jobs          AnalysisJob[]
-  refreshTokens RefreshToken[]
-  role          UserRole           @default(USER)
-  memberships   ClientMembership[]
-  clientNotes   ClientNote[]
+  id                      String                   @id @default(cuid())
+  email                   String                   @unique
+  passwordHash            String
+  createdAt               DateTime                 @default(now())
+  datasets                Dataset[]
+  jobs                    AnalysisJob[]
+  refreshTokens           RefreshToken[]
+  role                    UserRole                 @default(USER)
+  memberships             ClientMembership[]
+  clientNotes             ClientNote[]
+  organizationMemberships OrganizationMembership[]
 }
 
 model RefreshToken {
@@ -54,8 +55,37 @@ enum UserRole {
   ADMIN
 }
 
+enum OrganizationRole {
+  OWNER
+  ADMIN
+  ANALYST
+}
+
+model Organization {
+  id          String                   @id @default(cuid())
+  name        String
+  createdAt   DateTime                 @default(now())
+  updatedAt   DateTime                 @updatedAt
+  memberships OrganizationMembership[]
+  clients     Client[]
+}
+
+model OrganizationMembership {
+  userId         String
+  organizationId String
+  role           OrganizationRole
+  createdAt      DateTime         @default(now())
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, organizationId])
+  @@index([organizationId])
+}
+
 model Client {
   id                String             @id @default(cuid())
+  organizationId    String
+  organization      Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   name              String
   // Display preference only: source-day totals retain their source boundaries.
   reportingTimezone String
@@ -64,13 +94,15 @@ model Client {
   memberships       ClientMembership[]
   integrations      Integration[]
   notes             ClientNote[]
+
+  @@index([organizationId])
 }
 
 model ClientMembership {
   userId    String
   clientId  String
   createdAt DateTime @default(now())
-  // Membership grants reads. Administrators use their current database role.
+  // Grants reads only while the user is an ANALYST in the client's organization.
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
@@ -93,7 +125,7 @@ model Integration {
   metrics           Metric[]
   shopifyCredential ShopifyCredential?
 
-  // A provider account has one owner in this single-agency deployment.
+  // A provider account has one client owner across all organizations.
   @@unique([platform, sourceAccountId])
   @@index([clientId])
 }
