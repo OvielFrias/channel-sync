@@ -1,0 +1,9 @@
+schema:
+  source: local
+  path: /../backend/scr/schema.ts
+
+introspection:
+  introspect:
+    enabled: true
+  execute:
+    enabled: true
