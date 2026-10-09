@@ -15,7 +15,7 @@ docker compose -f compose.dev.yml up          # later runs
 - **Backend API (GraphQL)**: http://localhost:4000
 - **Shopify OAuth** (only if configured): http://localhost:4001
 
-Source is bind-mounted for hot reload. The database is SQLite at `/data/dev.db` on the `sqlite-data` volume. On every backend start the container runs migrations and an idempotent demo seed automatically.
+Source is bind-mounted for hot reload. The database is SQLite at `/data/dev.db` on the `sqlite-data` volume. On every backend start the container runs migrations and an idempotent demo seed automatically. Only this development setup opts into `ALLOW_DEMO_SEED=true`; the web seed mutation still requires an authenticated administrator.
 
 Demo accounts: see [Demo Logins](#6-demo-logins) below.
 
@@ -117,8 +117,11 @@ Setup already seeds the demo environment. To re-load it, click the **"Seed Demo 
 
 ```bash
 cd proto/backend
-bun run seed:demo
+ALLOW_DEMO_SEED=true bun run seed:demo
 ```
+
+Existing local setups must re-run `make setup` from `proto` to backfill
+ALLOW_DEMO_SEED. Without that explicit development flag, seeding fails closed.
 
 ---
 
@@ -130,3 +133,254 @@ Open http://localhost:5173 in your browser:
 - **User**: `user@example.com` / `user1234`
 
 *(Tip: You can also use the **Quick Presets** tab in the login modal to switch between them with one click.)*
+
+## 7. Production Docker (Single VPS)
+
+Use Docker Engine/Desktop with Compose v2.24+. These operator procedures use a
+Linux shell on the VPS; run them from the repository root:
+
+```bash
+cp .env.production.example .env.production
+```
+
+Provision JWT_SECRET (at least 32 random bytes) and CREDENTIAL_ENCRYPTION_KEY
+(32 random bytes, base64 encoded) through your secret workflow. Populate the local
+file; never commit it or use development defaults. On Linux, `chmod 600 .env.production`.
+Keep the encryption key stable and retain it with your secured backups. Changing
+it makes existing Shopify credentials unreadable.
+
+HTTP binds to loopback only. For a same-host TLS proxy, persist
+`CHANNELSYNC_HTTP_PORT=8080` in Compose's root `.env` interpolation file or your
+service environment, and route the public HTTPS site to `http://127.0.0.1:8080`.
+The default port 80 is for local checks. Backend `env_file` does not configure the
+host port. Set SHOPIFY_OAUTH_PUBLIC_URL to the public HTTPS origin for Shopify;
+leave it empty when Shopify is not used. Do not publish the HTTP port externally.
+
+Configure the outer TLS proxy's `/graphql` read/send timeouts to at least 900s,
+matching the inner nginx proxy. For nginx, use these directives in its existing
+HTTPS server's GraphQL location:
+
+```nginx
+location = /graphql {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_read_timeout 900s;
+    proxy_send_timeout 900s;
+}
+```
+
+Ensure any other load balancer has compatible timeouts. Longer jobs need an
+asynchronous job flow; a proxy timeout does not cancel an import already running.
+
+### Use the production command wrapper
+
+Use `sh scripts/production.sh` for every production command. It always loads the
+active volume selection from `.production-state/active.yml` when present, including
+backup, restart and upgrade commands. Do not replace it with raw `docker compose
+-f compose.prod.yml` after a restore: that would select the original volume.
+Keep `.production-state` across updates, alongside your checkout. It contains
+non-secret volume selections and maintenance tooling and is ignored by Git.
+If the active selector is lost while the previous selection remains, the wrapper
+refuses to fall back to the original. Losing the entire state directory loses that
+protection; preserve it with your operator records.
+
+Run maintenance in a persistent terminal (for example, tmux). HUP/INT/TERM release
+the wrapper lock; SIGKILL or a host crash cannot. After an interruption, keep public
+traffic disabled. Check `ps -ef` for the wrapper/maintenance script and any still
+running Docker child commands; inspect `.production-state/operation.lock/pid` if
+present. Never clear a lock while that operation or its children are still running.
+Only after confirming they have exited, remove a stale lock:
+
+```bash
+rm -f .production-state/operation.lock/pid
+rmdir .production-state/operation.lock
+```
+
+If `.production-state/selection.pending` exists, run
+`sh scripts/production.sh recover-selection` (or the saved maintenance script).
+If the journal is marked ready, it restores both pre-operation selectors, including
+an absent original selector; otherwise the switch had not started or had completed,
+and it only clears the journal. It prints the active volume. An incomplete ready
+journal is refused and left in place for manual inspection. Ordinary commands refuse
+until recovery completes. If no journal exists, the last switch completed or never
+began; `.production-state/active.yml` names the selected volume (absent means the
+original). Retain candidate volumes for diagnosis. Then run
+`sh scripts/production.sh up -d --no-build --wait` and verify
+health and expected data before reopening traffic. Keep the compatible code/image
+for the recovered database; use the code rollback below if the release changed.
+
+For a **first deployment**:
+
+```bash
+sh scripts/production.sh up -d --build --wait
+sh scripts/production.sh ps
+```
+
+For existing data, follow the maintenance/upgrade steps below first. Startup runs
+migrations, so it must not be used to experiment on an unbacked-up production DB.
+
+The UI is at `http://127.0.0.1` on the default local port. `/graphql` reaches GraphQL;
+`/shopify/*` reaches OAuth. Backend ports are internal. Both services have healthchecks
+and restart policies; nginx waits for healthy backend startup and re-resolves its DNS.
+Docker reports unhealthy containers but does not restart them merely for being unhealthy.
+
+The backend runs as UID 1000, enables WAL, runs migrations and starts the compiled
+server. SQLite is `/data/channel-sync.db` on the selected production volume, separate
+from development data. There is no automatic seed. Seeding requires an explicit
+local-development opt-in, is always blocked in production, and web seeding always
+requires an admin. The production UI hides demo presets and seed controls.
+
+Register the intended account through Sign Up. Obtain its ID from the authenticated
+query `{ me { id email } }` through `/graphql` (keep the token private), or use:
+
+```bash
+sh scripts/production.sh exec backend node --input-type=module -e 'import readline from "node:readline/promises"; import {prisma} from "./dist/src/prisma.js"; const input=readline.createInterface({input:process.stdin,output:process.stdout}); const email=await input.question("Exact signup email: "); input.close(); console.log(await prisma.user.findUnique({where:{email},select:{id:true,email:true}})); await prisma.$disconnect();'
+sh scripts/production.sh exec backend node dist/scripts/bootstrap-admin.js <user-id> <exact-email>
+```
+
+Shopify registration uses `dist/scripts/register-shopify-app.js`; supply its secret
+through your established secret workflow. After #17, platform ADMIN does not grant
+organization access; provision membership through #21 or trusted operator tooling.
+
+### Backup
+
+Use a new filename each time. A live snapshot captures committed WAL data, but it
+is not a maintenance-window rollback point while the application still takes writes.
+
+```bash
+BACKUP_NAME="channel-sync-$(date -u +%Y%m%dT%H%M%SZ)"
+sh scripts/production.sh exec backend node scripts/production-backup.mjs "/data/backups/$BACKUP_NAME.db"
+sh scripts/production.sh cp "backend:/data/backups/$BACKUP_NAME.db" "./$BACKUP_NAME.db"
+```
+
+Protect the file and matching encryption key, and transfer the snapshot to secured
+off-host storage. Never copy only the live `.db` while writes are active.
+See [SQLite's backup guidance](https://sqlite.org/backup.html).
+
+### Upgrade in a maintenance window
+
+Disable public traffic and wait for in-flight syncs to finish. Stopping the frontend
+prevents new browser requests; pause any other writers or scheduled integrations.
+Then stop the backend before the rollback snapshot so no later writes fall outside it.
+
+```bash
+(
+set -eu
+mkdir -p .production-state
+cp scripts/production.sh .production-state/maintenance.sh
+export CHANNELSYNC_REPO_ROOT="$PWD"
+git -C "$PWD" rev-parse HEAD > .production-state/pre-upgrade-commit
+sh .production-state/maintenance.sh stop frontend
+)
+```
+
+Pause here. Confirm every known sync caller reports completion and any scheduled
+writer is paused; inspect backend logs with
+`sh scripts/production.sh logs --tail=100 -f backend` for errors. Logs alone do not
+prove that no sync is active: this release has no active-job counter. If you cannot
+establish completion from the callers, postpone the upgrade; do not stop the backend.
+Once callers confirm completion, run the next block:
+
+```bash
+(
+set -eu
+export CHANNELSYNC_REPO_ROOT="$PWD"
+PREVIOUS_COMMIT=$(cat .production-state/pre-upgrade-commit)
+sh .production-state/maintenance.sh stop backend
+BACKUP_NAME="pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ)"
+sh .production-state/maintenance.sh run --rm --no-deps --entrypoint node backend \
+  scripts/production-backup.mjs "/data/backups/$BACKUP_NAME.db"
+sh .production-state/maintenance.sh cp "backend:/data/backups/$BACKUP_NAME.db" "./$BACKUP_NAME.db"
+test -s "./$BACKUP_NAME.db"
+printf '%s %s\n' "$PREVIOUS_COMMIT" "$BACKUP_NAME.db" > .production-state/last-good-release
+)
+```
+
+Verify the copied snapshot and its secured off-host copy before changing the checkout.
+Record the snapshot filename with the previous revision. Obtain the reviewed release,
+then rebuild/start it with the preserved maintenance tool:
+
+```bash
+sh .production-state/maintenance.sh up -d --build --wait
+```
+
+Verify login, expected data and integrations before restoring traffic. Writes after
+this snapshot will be lost if you roll back. For a failed code/migration upgrade,
+return to the previous code and **build it before restoring the snapshot**, so startup
+does not re-apply the failed migration:
+
+```bash
+(
+set -eu
+export CHANNELSYNC_REPO_ROOT="$PWD"
+sh .production-state/maintenance.sh stop frontend backend
+read -r PREVIOUS_COMMIT PREVIOUS_SNAPSHOT < .production-state/last-good-release
+git -C "$PWD" switch --detach "$PREVIOUS_COMMIT"
+sh .production-state/maintenance.sh build
+sh .production-state/maintenance.sh restore "./$PREVIOUS_SNAPSHOT"
+)
+```
+
+The last command checks the file before making any switch. The maintenance tool is
+outside tracked code and survives checkout of an older release without the wrapper.
+Keep traffic disabled if verification fails; retain both volumes and diagnose before
+reopening the application. A volume-selection rollback alone cannot undo migrations.
+
+### Restore into a new volume
+
+Use a maintenance window, stop traffic/other writers, and choose a verified snapshot.
+Restoring discards any writes after that snapshot. Run:
+
+```bash
+sh scripts/production.sh restore "./channel-sync-REPLACE-WITH-RECORDED-FILENAME.db"
+```
+
+The wrapper fails immediately for missing/empty files. It creates a new volume,
+refuses a nonempty target, copies only the snapshot, checks `PRAGMA quick_check` and
+application schema, and sets ownership/modes. The original WAL/SHM files are not copied.
+Only after validation does it stop the stack, record the previous volume selection,
+atomically select the candidate and boot it. A failed copy/check never changes the
+active selection and never issues `up` against an empty candidate. Failed candidates
+may remain for diagnosis; they are not selected.
+
+Verify login, expected data, health and WAL before restoring traffic. Every later
+wrapper command automatically uses the selected volume. A second restore records
+whichever volume was live immediately before it, including a prior restored volume.
+For a **restore-only** rollback on the same compatible code:
+
+```bash
+sh scripts/production.sh rollback-volume
+```
+
+That chooses the recorded previous live volume, not an assumed default. It retains
+the candidate for investigation. For a code/migration rollback, use the earlier
+code-and-snapshot procedure instead. Production `down -v` is refused by the wrapper.
+
+### Check persistence and WAL
+
+Create an account/dataset, then restart without deleting any volume:
+
+```bash
+sh scripts/production.sh down
+sh scripts/production.sh up -d --wait
+sh scripts/production.sh exec backend node --input-type=module -e 'import {createClient} from "@libsql/client"; const db=createClient({url:process.env.DATABASE_URL}); console.log((await db.execute("PRAGMA journal_mode")).rows[0].journal_mode); db.close();'
+```
+
+Confirm the account/dataset remains and the command prints `wal`. Image build contexts
+exclude local env/database files. Existing lockfile advisories remain separate follow-up:
+Prisma/config/deepmerge-ts in migration tooling and source-map-js in frontend build tooling.
+The frontend nginx runtime does not include Node build dependencies.
+
+To run the operator regression checks with Docker and disposable fixture data:
+
+```bash
+sh tests/production-ops.sh
+sh tests/production-signals.sh
+```
+
+The Docker checks use a unique project and an ephemeral loopback port, exercise
+rejected and schema-less snapshots, restored file ownership/mode, repeated
+restore/rollback including the original volume, lost selection and stopped-app
+backup. On exit they remove that project's containers, network, owned volumes and
+image tags, and fail if any remain. The signal checks run the real wrapper with a
+stubbed Docker CLI (no containers); run them with the Linux `/bin/sh` (dash) to
+cover HUP/TERM lock release, selection-journal recovery and lock contention.

@@ -50,3 +50,7 @@ lerna-debug.log*
 # SQLite runtime sidecars
 *.db-wal
 *.db-shm
+
+# Local production restore selection
+compose.restore.yml
+.production-state/

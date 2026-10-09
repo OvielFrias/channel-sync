@@ -75,12 +75,15 @@ Setup already seeds the demo environment. To re-load it, click the **"Seed Demo 
 
 ```bash
 cd proto/backend
-bun run seed:demo
+ALLOW_DEMO_SEED=true bun run seed:demo
 ```
 
 ---
 
 ## 5. Demo Logins
+
+Existing development setups should rerun `make setup` from `proto` to backfill
+the explicit demo-seed opt-in. Production always blocks demo seeding.
 
 Open http://localhost:5173 in your browser:
 

@@ -35,7 +35,9 @@ export function ClientHealthGrid({
       <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#23304a] bg-[#111827]/50 p-8 text-center text-[#8b9cba]">
         <p className="text-sm font-medium">No client accounts found.</p>
         <p className="mt-1 text-xs text-[#5d6d8a]">
-          Click &ldquo;Seed Demo Data&rdquo; in the sidebar or &ldquo;+ Add Client&rdquo; above to get started.
+          {import.meta.env.DEV
+            ? 'Click “Seed Demo Data” in the sidebar or “+ Add Client” above to get started.'
+            : 'Add a client, or ask your administrator to assign you access.'}
         </p>
       </div>
     );

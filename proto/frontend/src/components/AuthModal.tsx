@@ -82,14 +82,14 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
           >
             Sign Up
           </button>
-          <button
+          {import.meta.env.DEV && <button
             onClick={() => setTab('demo')}
             className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition-all ${
               tab === 'demo' ? 'bg-[#a56bff] text-white shadow-sm' : 'text-[#8b9cba] hover:text-white'
             }`}
           >
             Quick Presets
-          </button>
+          </button>}
         </div>
 
         {(localErr || error) && (

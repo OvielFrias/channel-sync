@@ -76,6 +76,7 @@ set_key JWT_SECRET "\"$(openssl rand -hex 32)\"" \
 set_key JWT_ACCESS_TTL '"15m"'
 set_key JWT_REFRESH_TTL_DAYS '"7"'
 set_key PORT '"4000"'
+set_key ALLOW_DEMO_SEED '"true"' "Local demo setup only. Public deployments must not enable seeding."
 set_key FRONTEND_ORIGIN '"http://localhost:5173"' \
   "Not read anywhere in the code today. Kept so CORS config has a home later."
 

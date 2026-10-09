@@ -132,11 +132,11 @@ export const resolvers = {
       return { states: out.states, matrix: out.matrix, nextFromLast: JSON.stringify(out.nextFromLast) };
     },
     seedDemoData: async (_: unknown, __: unknown, ctx: Context) => {
-      // Allow if admin or if no users exist in database yet
-      const userCount = await prisma.user.count();
-      if (userCount > 0) {
-        await admin(ctx);
+      if (process.env.NODE_ENV === 'production' || process.env.ALLOW_DEMO_SEED !== 'true') {
+        throw new GraphQLError('Demo seeding is disabled', { extensions: { code: 'FORBIDDEN' } });
       }
+      // An empty database is not permission to create a public known-password admin.
+      await admin(ctx);
       await seedDemoEnvironment();
       return true;
     },
