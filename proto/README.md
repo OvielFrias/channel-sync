@@ -4,6 +4,41 @@
 
 This is the prototype deliverable for ChannelSync, connecting external e-commerce data sources (Shopify, Meta Ads) into a unified agency dashboard with dynamic threshold rules and anomaly detection.
 
+```
+ ██████╗ ██╗  ██╗ █████╗ ███╗   ██╗███╗   ██╗███████╗██╗     ███████╗██╗   ██╗███╗   ██╗ ██████╗
+██╔════╝ ██║  ██║██╔══██╗████╗  ██║████╗  ██║██╔════╝██║     ██╔════╝╚██╗ ██╔╝████╗  ██║██╔════╝
+██║      ███████║███████║██╔██╗ ██║██╔██╗ ██║█████╗  ██║     ███████╗ ╚████╔╝ ██╔██╗ ██║██║
+██║      ██╔══██║██╔══██║██║╚██╗██║██║╚██╗██║██╔══╝  ██║     ╚════██║  ╚██╔╝  ██║╚██╗██║██║
+╚██████╗ ██║  ██║██║  ██║██║ ╚████║██║ ╚████║███████╗███████╗███████║   ██║   ██║ ╚████║╚██████╗
+ ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝  ╚═══╝╚══════╝╚══════╝╚══════╝   ╚═╝   ╚═╝  ╚═══╝ ╚═════╝
+                unified marketing analytics · multi-client intelligence platform
+```
+
+## Why this project exists
+
+E-commerce agencies run every one of their clients across Shopify, Meta
+Ads, Meta Business Suite, Google Ads, and Klaviyo/Omnisend — each platform
+has its own dashboard and its own definition of the same metric. There's no
+single place that answers the question an account manager actually asks in
+the morning: **which of my client accounts needs attention right now?**
+
+Existing tools each solve one slice (Triple Whale for attribution, Looker
+Studio for reporting, AdManage.ai for controls) but none combine:
+
+- standardized cross-platform data behind one schema,
+- a multi-client agency view instead of single-brand dashboards,
+- user-configurable alert rules (ROAS drops, CPA spikes, stock-outs).
+
+## What we're building
+
+One dashboard that pulls each client's storefront and ad data into
+normalized metrics, evaluates it against rules the user controls, and
+surfaces only the accounts that need attention. Built as a five-person
+university capstone: 8 weeks, 4 two-week sprints, agile — covering
+frontend & dashboard design, backend, database design & standardization
+(+ security/auth), external API integrations, and data analysis / AI
+features as the stretch goal.
+
 ## Quick Start
 
 ### 1. Run both Backend and Frontend
