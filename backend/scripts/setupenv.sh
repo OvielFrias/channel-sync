@@ -67,6 +67,14 @@ set_key() {
   ok "$1"
 }
 
+# backend/makefile always runs against $DB_FILE, so a DATABASE_URL left over from
+# an older checkout path (e.g. before proto/ was flattened) would make setup and
+# run use different databases.
+current_db_url="$(grep -E '^DATABASE_URL=' "$ENV_FILE" || true)"
+if [ -n "$current_db_url" ] && [ "$current_db_url" != "DATABASE_URL=\"file:$DB_FILE\"" ]; then
+  grep -vE '^DATABASE_URL=' "$ENV_FILE" > "$ENV_FILE.tmp" && mv "$ENV_FILE.tmp" "$ENV_FILE"
+  ok "replaced stale $current_db_url"
+fi
 set_key DATABASE_URL "\"file:$DB_FILE\"" \
   "Absolute path on purpose: 'prisma migrate' is relative to the schema dir but the libsql runtime is relative to the cwd, so a relative path makes them open different files."
 
@@ -98,22 +106,16 @@ set_key SHOPIFY_OAUTH_PORT '"4001"' \
 # ------------------------------------------------------------------------------
 section "Dependencies"
 # ------------------------------------------------------------------------------
-if [ -d "$BACKEND_DIR/node_modules" ]; then
-  skip "node_modules present"
-else
-  bun install
-  ok "bun install"
-fi
+# Always run: a pulled package.json or schema change must reach node_modules and
+# the generated client, and both commands are near-instant when nothing changed.
+bun install
+ok "bun install"
 
 # ------------------------------------------------------------------------------
 section "Prisma client"
 # ------------------------------------------------------------------------------
-if [ -f "$BACKEND_DIR/generated/client.ts" ]; then
-  skip "generated/client.ts present"
-else
-  bun run prisma:generate
-  ok "client generated"
-fi
+bun run prisma:generate
+ok "client generated"
 
 # ------------------------------------------------------------------------------
 section "Database migrations"
@@ -137,7 +139,8 @@ fi
 # ------------------------------------------------------------------------------
 section "Demo data"
 # ------------------------------------------------------------------------------
-bun run seed:demo
+bun run seed:demo || die "seed failed. If it says the demo identities belong to another organization, \
+dev.db predates organizations (#21): move backend/prisma/dev.db aside (e.g. to dev.db-backup) and re-run make setup."
 ok "demo environment seeded"
 
 # ------------------------------------------------------------------------------
