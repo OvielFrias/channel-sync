@@ -1,6 +1,6 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, admin, badInput, clientScope, forbidden } from './access.js';
+import { actor, admin, badInput, clientScope, forbidden, managedClient, managedClientScope } from './access.js';
 import { importMetrics } from './services/metric-import.js';
 import { getMetaAdsInsights } from './services/meta-ads.js';
 import { fetchDailyInsights, linkMetaAdAccount, listMetaAdAccounts, saveMetaToken } from './services/meta-insights.js';
@@ -110,17 +110,16 @@ export const metaMutations = {
   },
 
   linkMetaAdAccount: async (_: unknown, args: { clientId: string; adAccountId: string }, ctx: Context) => {
-    await admin(ctx);
-    if (!await prisma.client.findUnique({ where: { id: args.clientId }, select: { id: true } })) return forbidden();
+    await managedClient(ctx, args.clientId);
     const integration = await linkMetaAdAccount(args.clientId, args.adAccountId);
     return prisma.integration.findUniqueOrThrow({ where: { id: integration.id }, select: safeIntegration });
   },
 
   // Stores the last N closed account days (today is never stored). Returns the number of metric rows written.
   syncMetaInsights: async (_: unknown, args: { integrationId: string; isMock?: boolean; days?: number }, ctx: Context) => {
-    await admin(ctx);
+    const user = await actor(ctx);
     const integration = await prisma.integration.findFirst({
-      where: { id: args.integrationId, platform: 'meta_ads', enabled: true },
+      where: { id: args.integrationId, platform: 'meta_ads', enabled: true, client: managedClientScope(user) },
       select: { id: true, sourceAccountId: true, sourceTimezone: true, currency: true },
     });
     if (!integration) return forbidden();

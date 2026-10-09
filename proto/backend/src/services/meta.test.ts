@@ -36,8 +36,13 @@ await prisma.user.createMany({ data: [
   { id: 'member', email: 'member@example.test', passwordHash: 'x' },
   { id: 'outsider', email: 'outsider@example.test', passwordHash: 'x' },
 ] });
+await prisma.organizationMembership.createMany({ data: [
+  { userId: 'admin', organizationId: 'org-move-fwd', role: 'OWNER' },
+  { userId: 'member', organizationId: 'org-move-fwd', role: 'ANALYST' },
+] });
 await prisma.client.createMany({ data: [
-  { id: 'client-a', name: 'A', reportingTimezone: 'UTC' }, { id: 'client-b', name: 'B', reportingTimezone: 'UTC' },
+  { id: 'client-a', name: 'A', reportingTimezone: 'UTC', organizationId: 'org-move-fwd' },
+  { id: 'client-b', name: 'B', reportingTimezone: 'UTC', organizationId: 'org-move-fwd' },
 ] });
 await prisma.clientMembership.create({ data: { userId: 'member', clientId: 'client-a' } });
 
@@ -203,9 +208,14 @@ test('a currency change or a Graph API error fails the whole sync with a clear m
   assert.equal((await storedRows()).length, before.length);
 });
 
-test('only admins sync; days is bounded', async () => {
+test('only organization managers sync; days is bounded', async () => {
   assert.equal((await sync('member')).errors[0].extensions.code, 'FORBIDDEN');
   assert.equal((await sync('admin', ', days: 61')).errors[0].extensions.code, 'BAD_USER_INPUT');
+});
+
+test('users outside the organization cannot link its clients or sync their accounts', async () => {
+  assert.equal((await link('client-a', 'act_456', 'outsider')).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await sync('outsider')).errors[0].extensions.code, 'FORBIDDEN');
 });
 
 test('metaDailyStats returns stored days with ratios calculated on read, to client members only', async () => {
