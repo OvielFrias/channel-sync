@@ -65,12 +65,9 @@ fi
 # ------------------------------------------------------------------------------
 section "Dependencies"
 # ------------------------------------------------------------------------------
-if [ -d "$FRONTEND_DIR/node_modules" ]; then
-  skip "node_modules present"
-else
-  bun install
-  ok "bun install"
-fi
+# Always run so a pulled package.json change reaches node_modules.
+bun install
+ok "bun install"
 
 # ------------------------------------------------------------------------------
 section "Done"
