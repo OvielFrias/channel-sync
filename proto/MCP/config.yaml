@@ -1,9 +1,27 @@
+endpoint: http://host.docker.internal:4000/
+
 schema:
   source: local
-  path: /../backend/scr/schema.ts
+  path: ./schema.graphql
+
+operations:
+  source: local
+  paths:
+    - ./operations
 
 introspection:
   introspect:
     enabled: true
   execute:
     enabled: true
+
+overrides:
+  mutation_mode: explicit
+
+headers:
+  Authorization: "Bearer ${env.MCP_TOKEN:-}"
+
+transport:
+  type: streamable_http
+  address: 0.0.0.0
+  port: 8000
