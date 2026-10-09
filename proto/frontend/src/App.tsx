@@ -140,8 +140,8 @@ function ChannelSyncApp() {
         </div>
       </main>
 
-      {/* Chat Widget */}
-      <ChatWidget />
+      {/* Chat Widget - hidden, kept as deadcode */}
+      {false && <ChatWidget />}
 
       {/* Authentication Modal */}
       <AuthModal isOpen={showAuthModal} onClose={() => setShowAuthModal(false)} />
