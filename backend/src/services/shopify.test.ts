@@ -79,6 +79,10 @@ const dayOffset = (days: number) => new Date(Date.parse(today + 'T00:00:00Z') + 
 let salesRows: Array<Record<string, unknown>> = [];
 let trafficRows: Array<Record<string, unknown>> = [];
 let refundOrders: unknown[] = [];
+const variant = (id: string, quantity: number | null, tracked = true) =>
+  ({ id: 'gid://shopify/ProductVariant/' + id, title: 'V' + id, sku: id === '2' ? '' : 'SKU-' + id, inventoryQuantity: quantity, inventoryItem: { tracked } });
+let inventoryProducts: unknown[] = [];
+let inventoryHasNextPage = false;
 let shopifyRequests: string[] = [];
 let scopeGranted = SHOPIFY_SCOPES;
 beforeEach(() => {
@@ -90,6 +94,11 @@ beforeEach(() => {
     { day: today, gross_sales: '999.00', discounts: '0.00', net_returns: '0.00', net_sales: '999.00', orders: '9', net_items_sold: '9' },
   ];
   trafficRows = [{ day: dayOffset(-2), sessions: '100' }, { day: dayOffset(-1), sessions: null }, { day: today, sessions: '50' }];
+  inventoryHasNextPage = false;
+  inventoryProducts = [
+    { id: 'gid://shopify/Product/1', title: 'Tee', variants: { nodes: [variant('1', 3), variant('2', -2)], pageInfo: { hasNextPage: false } } },
+    { id: 'gid://shopify/Product/2', title: 'Gift card', variants: { nodes: [variant('3', 99, false)], pageInfo: { hasNextPage: false } } },
+  ];
   refundOrders = [{ refunds: [
     { id: 'gid://shopify/Refund/77', createdAt: new Date(Date.now() - 3_600_000).toISOString(), totalRefundedSet: { shopMoney: { amount: '80.00', currencyCode: 'USD' } } },
     { id: 'gid://shopify/Refund/1', createdAt: '2020-01-01T00:00:00Z', totalRefundedSet: { shopMoney: { amount: '5.00', currencyCode: 'USD' } } },
@@ -103,6 +112,9 @@ beforeEach(() => {
       if (query.includes('DailyStats')) {
         return Response.json({ data: { shop: { currencyCode: 'USD' },
           sales: { tableData: { rows: salesRows }, parseErrors: [] }, traffic: { tableData: { rows: trafficRows }, parseErrors: [] } } });
+      }
+      if (query.includes('Inventory')) {
+        return Response.json({ data: { products: { nodes: inventoryProducts, pageInfo: { hasNextPage: inventoryHasNextPage, endCursor: 'cursor-1' } } } });
       }
       if (query.includes('Refunds')) {
         return Response.json({ data: { orders: { nodes: refundOrders, pageInfo: { hasNextPage: false, endCursor: null } } } });
@@ -179,6 +191,35 @@ test('shopifyOrders returns live orders to client members only', async () => {
   assert.ok(shopifyRequests[0].startsWith(`https://${SHOP}/admin/api/`));
   assert.equal((await request(ORDERS_QUERY, 'outsider', { id: integrationId })).errors[0].extensions.code, 'FORBIDDEN');
   assert.equal((await request(ORDERS_QUERY, null, { id: integrationId })).errors[0].extensions.code, 'UNAUTHENTICATED');
+});
+
+const INVENTORY_QUERY = `query ($id: ID!, $first: Int) { shopifyInventory(integrationId: $id, first: $first) {
+  nextCursor items { productTitle variantId sku tracked quantity } } }`;
+
+test('shopifyInventory returns live stock, keeps oversold counts, and hides quantity for untracked variants', async () => {
+  const result = await request(INVENTORY_QUERY, 'member', { id: integrationId });
+  assert.equal(result.errors, undefined);
+  assert.deepEqual(result.data.shopifyInventory, { nextCursor: null, items: [
+    { productTitle: 'Tee', variantId: 'gid://shopify/ProductVariant/1', sku: 'SKU-1', tracked: true, quantity: 3 },
+    { productTitle: 'Tee', variantId: 'gid://shopify/ProductVariant/2', sku: null, tracked: true, quantity: -2 },
+    { productTitle: 'Gift card', variantId: 'gid://shopify/ProductVariant/3', sku: 'SKU-3', tracked: false, quantity: null },
+  ] });
+  inventoryHasNextPage = true;
+  assert.equal((await request(INVENTORY_QUERY, 'member', { id: integrationId })).data.shopifyInventory.nextCursor, 'cursor-1');
+  // Nothing is stored: inventory never touches the Metric table.
+  assert.equal(await prisma.metric.count({ where: { metricKey: { contains: 'inventory' } } }), 0);
+});
+
+test('shopifyInventory is scoped to client members and bounds the page size', async () => {
+  assert.equal((await request(INVENTORY_QUERY, 'outsider', { id: integrationId })).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await request(INVENTORY_QUERY, null, { id: integrationId })).errors[0].extensions.code, 'UNAUTHENTICATED');
+  assert.equal((await request(INVENTORY_QUERY, 'member', { id: integrationId, first: 500 })).errors[0].extensions.code, 'BAD_USER_INPUT');
+});
+
+test('shopifyInventory fails loudly when a product has more variants than one page', async () => {
+  (inventoryProducts[0] as { variants: { pageInfo: { hasNextPage: boolean } } }).variants.pageInfo.hasNextPage = true;
+  const result = await request(INVENTORY_QUERY, 'member', { id: integrationId });
+  assert.match(result.errors[0].message, /more than 100 variants/);
 });
 
 test('syncShopifyOrders imports order metrics that the metrics query reads back', async () => {

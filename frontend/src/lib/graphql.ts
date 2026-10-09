@@ -319,6 +319,23 @@ export const GET_SHOPIFY_ORDERS = gql`
   }
 `;
 
+export const GET_SHOPIFY_INVENTORY = gql`
+  query GetShopifyInventory($integrationId: ID!, $first: Int, $after: String) {
+    shopifyInventory(integrationId: $integrationId, first: $first, after: $after) {
+      nextCursor
+      items {
+        productId
+        productTitle
+        variantId
+        variantTitle
+        sku
+        tracked
+        quantity
+      }
+    }
+  }
+`;
+
 export const SYNC_SHOPIFY_ORDERS = gql`
   mutation SyncShopifyOrders($integrationId: ID!, $days: Int) {
     syncShopifyOrders(integrationId: $integrationId, days: $days) {
