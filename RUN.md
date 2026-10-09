@@ -13,7 +13,7 @@ docker compose -f compose.dev.yml up          # later runs
 
 - **UI Dashboard**: http://localhost:5173
 - **Backend API (GraphQL)**: http://localhost:4000
-- **Shopify OAuth** (only if configured): http://localhost:4001
+- **OAuth callbacks, Shopify and Meta** (only if configured): http://localhost:4001
 
 Source is bind-mounted for hot reload. The database is SQLite at `/data/dev.db` on the `sqlite-data` volume. On every backend start the container runs migrations and an idempotent demo seed automatically. Only this development setup opts into `ALLOW_DEMO_SEED=true`; the web seed mutation still requires an authenticated administrator.
 
@@ -54,7 +54,8 @@ The frontend gets `VITE_GRAPHQL_URL=http://localhost:4000/` from Compose.
 
 - Docker and [Quick Start](#2-quick-start-one-command) both use ports 4000 and 5173 — stop one before starting the other.
 - The Docker DB (volume) and the non-Docker DB (`backend/prisma/dev.db`) are separate.
-- The Shopify OAuth server starts only when `SHOPIFY_OAUTH_PUBLIC_URL` is set in `.env`.
+- The OAuth callback server (Shopify and Meta) starts only when `API_PUBLIC_URL` is set in `.env`. `SHOPIFY_OAUTH_PUBLIC_URL` is the older name and still works.
+- `FRONTEND_ORIGIN` is the only browser origin allowed to call the API, so the dev UI must be opened at that address (`http://localhost:5173` by default). Leave it empty to allow any origin.
 - After changing `package.json` dependencies, rebuild: `docker compose -f compose.dev.yml up --build`.
 - **Windows:** keep the repo inside the WSL filesystem (not `/mnt/c`) or file watching may not trigger hot reload. macOS Docker Desktop generally works.
 
@@ -153,8 +154,13 @@ HTTP binds to loopback only. For a same-host TLS proxy, persist
 `CHANNELSYNC_HTTP_PORT=8080` in Compose's root `.env` interpolation file or your
 service environment, and route the public HTTPS site to `http://127.0.0.1:8080`.
 The default port 80 is for local checks. Backend `env_file` does not configure the
-host port. Set SHOPIFY_OAUTH_PUBLIC_URL to the public HTTPS origin for Shopify;
-leave it empty when Shopify is not used. Do not publish the HTTP port externally.
+host port. Set API_PUBLIC_URL to the public HTTPS origin of the API (no path); Shopify
+and Meta redirect URIs are `<API_PUBLIC_URL>/shopify/callback` and
+`<API_PUBLIC_URL>/meta/callback`. Leave it empty when neither is used.
+`SHOPIFY_OAUTH_PUBLIC_URL` is the older name for the same setting. Set FRONTEND_ORIGIN
+to the origin of the web app; it is the only origin allowed to call the API from a
+browser, and OAuth callbacks send the browser back to it. On a single domain both
+values are that domain. Do not publish the HTTP port externally.
 
 Configure the outer TLS proxy's `/graphql` read/send timeouts to at least 900s,
 matching the inner nginx proxy. For nginx, use these directives in its existing
@@ -219,7 +225,7 @@ For existing data, follow the maintenance/upgrade steps below first. Startup run
 migrations, so it must not be used to experiment on an unbacked-up production DB.
 
 The UI is at `http://127.0.0.1` on the default local port. `/graphql` reaches GraphQL;
-`/shopify/*` reaches OAuth. Backend ports are internal. Both services have healthchecks
+`/shopify/*` and `/meta/*` reach OAuth. Backend ports are internal. Both services have healthchecks
 and restart policies; nginx waits for healthy backend startup and re-resolves its DNS.
 Docker reports unhealthy containers but does not restart them merely for being unhealthy.
 

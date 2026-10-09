@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { prisma } from '../prisma.js';
 import { timezone } from '../access.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
+import { apiPublicUrl, redirectUri } from './public-url.js';
 
 // Read-only access: orders, products and inventory, and ShopifyQL reports (daily totals and sessions).
 export const SHOPIFY_SCOPES = 'read_orders,read_products,read_inventory,read_reports';
@@ -10,15 +11,11 @@ export function isValidShopDomain(shop: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9-]*\.myshopify\.com$/.test(shop);
 }
 
-function oauthUrl(path: string): string {
-  const publicUrl = process.env.SHOPIFY_OAUTH_PUBLIC_URL;
-  if (!publicUrl) throw new Error('SHOPIFY_OAUTH_PUBLIC_URL is not set');
-  return new URL(path, publicUrl).toString();
-}
-
 /** Install link to give the merchant (also the app's "App URL" in the Dev Dashboard). */
 export function installUrl(shop: string): string {
-  return oauthUrl('/shopify/install?' + new URLSearchParams({ shop }));
+  const base = apiPublicUrl();
+  if (!base) throw new Error('API_PUBLIC_URL is not set');
+  return new URL('/shopify/install?' + new URLSearchParams({ shop }), base).toString();
 }
 
 /** The install link was opened for a store nobody has run `shopify:register` for yet. */
@@ -65,8 +62,10 @@ export async function registerShopifyApp(input: {
 
 export async function buildAuthorizeUrl(shop: string, state: string): Promise<string> {
   const credential = await findStoreApp(shop);
+  const redirect = redirectUri('shopify');
+  if (!redirect) throw new Error('API_PUBLIC_URL is not set');
   return `https://${shop}/admin/oauth/authorize?` + new URLSearchParams({
-    client_id: credential.clientId, scope: SHOPIFY_SCOPES, redirect_uri: oauthUrl('/shopify/callback'), state,
+    client_id: credential.clientId, scope: SHOPIFY_SCOPES, redirect_uri: redirect, state,
   });
 }
 

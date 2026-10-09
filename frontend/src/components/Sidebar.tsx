@@ -13,6 +13,7 @@ import {
   IconDatabase,
   IconMath,
   IconLock,
+  IconSettings,
   IconSparkles,
 } from './Icons';
 
@@ -109,6 +110,7 @@ export function Sidebar({ activeTab, onSelectTab, onOpenAuth, onRefreshData }: S
           {navItem('rules', 'Threshold Rules & Alerts', IconRules)}
           {navItem('math-lab', 'Analysis & Math Lab', IconMath)}
           {navItem('access', 'Access & Roles', IconLock)}
+          {isAdmin && navItem('settings', 'Settings', IconSettings)}
         </div>
       </div>
 

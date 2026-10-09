@@ -50,6 +50,12 @@ export interface MetaConnection {
   updatedAt: string | null;
 }
 
+export interface AppSettings {
+  metaAppId: string | null;
+  hasMetaAppSecret: boolean;
+  metaRedirectUri: string | null;
+}
+
 export interface MetaAdAccount {
   id: string;
   name: string;
@@ -182,4 +188,5 @@ export type ActiveTab =
   | 'metrics-explorer'
   | 'rules'
   | 'math-lab'
-  | 'access';
+  | 'access'
+  | 'settings';

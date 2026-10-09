@@ -27,7 +27,7 @@ const { encryptSecret, decryptSecret } = await import('./secret-box.js');
 const { SHOPIFY_SCOPES, completeInstall, isValidShopifyHmac, registerShopifyApp } = await import('./shopify-oauth.js');
 const { closedDayRange, localMidnightInstant, storeDate } = await import('./shopify-daily.js');
 const { scaledDecimal } = await import('./metric-import.js');
-const { createShopifyOAuthServer } = await import('../shopify-oauth-server.js');
+const { createOAuthServer } = await import('../oauth-server.js');
 
 const SHOP = 'test-store.myshopify.com';
 const APP_SECRET = 'shpss_test_secret';
@@ -143,7 +143,7 @@ test('callback HMAC must be signed with the store app secret', () => {
 });
 
 test('install redirects to Shopify and the callback rejects a missing state cookie', async () => {
-  const oauthServer = createShopifyOAuthServer().listen(0);
+  const oauthServer = createOAuthServer().listen(0);
   await new Promise(resolve => oauthServer.once('listening', resolve));
   try {
     const base = `http://localhost:${(oauthServer.address() as AddressInfo).port}`;

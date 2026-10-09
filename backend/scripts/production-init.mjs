@@ -7,6 +7,15 @@ if (Buffer.byteLength(process.env.JWT_SECRET ?? '') < 32) throw new Error('JWT_S
 if (Buffer.from(process.env.CREDENTIAL_ENCRYPTION_KEY ?? '', 'base64').length !== 32) {
   throw new Error('CREDENTIAL_ENCRYPTION_KEY must be 32 random bytes, base64-encoded');
 }
+// Both are bare origins: OAuth redirect URIs and CORS are built from them. Meta only accepts HTTPS redirect URIs.
+const apiUrl = process.env.API_PUBLIC_URL || process.env.SHOPIFY_OAUTH_PUBLIC_URL;
+if (apiUrl && (!URL.canParse(apiUrl) || new URL(apiUrl).protocol !== 'https:' || new URL(apiUrl).pathname !== '/')) {
+  throw new Error('API_PUBLIC_URL must be an HTTPS origin such as https://api.example.com (no path)');
+}
+const webOrigin = process.env.FRONTEND_ORIGIN;
+if (webOrigin && (!URL.canParse(webOrigin) || new URL(webOrigin).origin !== webOrigin.replace(/\/+$/, ''))) {
+  throw new Error('FRONTEND_ORIGIN must be an origin such as https://app.example.com (no path)');
+}
 const url = process.env.DATABASE_URL ?? '';
 if (!url.startsWith('file:') || !path.isAbsolute(url.slice(5))) {
   throw new Error('Production DATABASE_URL must be an absolute SQLite file path');

@@ -13,6 +13,7 @@ import { MetricsExplorerView } from './components/views/MetricsExplorerView';
 import { RulesView } from './components/views/RulesView';
 import { MathLabView } from './components/views/MathLabView';
 import { AdminView } from './components/views/AdminView';
+import { SettingsView } from './components/views/SettingsView';
 import type { ActiveTab, TimeRange, ThresholdRules } from './types';
 
 function ChannelSyncApp() {
@@ -82,6 +83,11 @@ function ChannelSyncApp() {
           title: 'Role-Based Access Control',
           subtitle: 'Verify Agency Administrator vs Scoped Client Account Manager permissions',
         };
+      case 'settings':
+        return {
+          title: 'Settings',
+          subtitle: 'Install-wide integration credentials, such as the Meta app used for Connect with Facebook',
+        };
     }
   };
 
@@ -137,6 +143,8 @@ function ChannelSyncApp() {
           {activeTab === 'math-lab' && <MathLabView />}
 
           {activeTab === 'access' && <AdminView />}
+
+          {activeTab === 'settings' && <SettingsView />}
         </div>
       </main>
 

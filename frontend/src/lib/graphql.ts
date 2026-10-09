@@ -270,6 +270,26 @@ export const GET_META_CONNECTION = gql`
   }
 `;
 
+export const GET_APP_SETTINGS = gql`
+  query GetAppSettings {
+    appSettings {
+      metaAppId
+      hasMetaAppSecret
+      metaRedirectUri
+    }
+  }
+`;
+
+export const UPDATE_META_APP_SETTINGS = gql`
+  mutation UpdateMetaAppSettings($appId: String!, $appSecret: String) {
+    updateMetaAppSettings(appId: $appId, appSecret: $appSecret) {
+      metaAppId
+      hasMetaAppSecret
+      metaRedirectUri
+    }
+  }
+`;
+
 export const CONNECT_META = gql`
   mutation ConnectMeta($accessToken: String!) {
     connectMeta(accessToken: $accessToken) {

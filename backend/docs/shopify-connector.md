@@ -23,9 +23,9 @@ cover client stores.
 
 Files:
 - src/services/shopify-oauth.ts: store registration, authorize URL, callback HMAC check, token exchange.
-- src/shopify-oauth-server.ts: the two HTTP routes. It runs on its own port because
+- src/oauth-server.ts: the Shopify and Meta HTTP routes. It runs on its own port because
   Apollo's standalone server cannot serve redirects, and it starts only when
-  SHOPIFY_OAUTH_PUBLIC_URL is set.
+  API_PUBLIC_URL (or the older SHOPIFY_OAUTH_PUBLIC_URL) is set.
 - src/services/shopify-orders.ts: one page of orders from the GraphQL Admin API.
 - src/services/shopify-metric-mapping.ts: orders to event-grain metrics.
 - src/services/shopify-daily.ts: ShopifyQL daily totals and refunds, and the store-day arithmetic.
@@ -35,11 +35,11 @@ Files:
 ## Connecting a store
 
 1. In `.env`, set `CREDENTIAL_ENCRYPTION_KEY` (`openssl rand -base64 32`) and
-   `SHOPIFY_OAUTH_PUBLIC_URL`. Locally, that URL is an HTTPS tunnel to port 4001,
+   `API_PUBLIC_URL` (formerly `SHOPIFY_OAUTH_PUBLIC_URL`, still accepted). Locally, that URL is an HTTPS tunnel to port 4001,
    for example `cloudflared tunnel --url http://localhost:4001`.
 2. In the Shopify Dev Dashboard, create an app for the store:
-   - App URL: `<SHOPIFY_OAUTH_PUBLIC_URL>/shopify/install`
-   - Redirect URL: `<SHOPIFY_OAUTH_PUBLIC_URL>/shopify/callback`
+   - App URL: `<API_PUBLIC_URL>/shopify/install`
+   - Redirect URL: `<API_PUBLIC_URL>/shopify/callback`
    - Access scopes: `read_orders,read_products,read_inventory,read_reports` (stores connected before #18 must reinstall to grant the new ones)
    - Distribution: custom, for the store's `.myshopify.com` domain
 3. Create the client in our app (createClient), then register the store. Two

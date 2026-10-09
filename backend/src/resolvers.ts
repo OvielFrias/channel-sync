@@ -2,6 +2,7 @@ import { clientQueries, clientMutations } from './client-resolvers.js';
 import { shopifyQueries, shopifyMutations } from './shopify-resolvers.js';
 import { metaQueries, metaMutations } from './meta-resolvers.js';
 import { organizationQueries, organizationMutations } from './organization-resolvers.js';
+import { settingsQueries, settingsMutations } from './settings-resolvers.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
 import {
@@ -50,6 +51,7 @@ export const resolvers = {
     ...shopifyQueries,
     ...metaQueries,
     ...organizationQueries,
+    ...settingsQueries,
     me: async (_: unknown, __: unknown, ctx: Context) => {
       if (!ctx.userId) return null;
       const u = await prisma.user.findUnique({ where: { id: ctx.userId } });
@@ -75,6 +77,7 @@ export const resolvers = {
     ...shopifyMutations,
     ...metaMutations,
     ...organizationMutations,
+    ...settingsMutations,
     signup: async (_: unknown, args: { email: string; password: string }) => {
       if (!emailRe.test(args.email)) throw new GraphQLError('Invalid email');
       if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
