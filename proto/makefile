@@ -2,19 +2,30 @@
 # ChannelSync Proto Runner
 # ==============================================================================
 
-.PHONY: run dev build test clean seed setup
+export PATH := $(HOME)/.bun/bin:$(PATH)
 
+.PHONY: all run run-backend run-frontend dev build test clean seed setup
+
+all:
+	$(MAKE) -C backend all
+	$(MAKE) -C frontend all
+
+# Depend on setup so a fresh clone never starts against an empty database.
 setup:
 	@echo "Setting up ChannelSync environment..."
 	@bash scripts/setupenv.sh
 
-# Depend on setup so a fresh clone never starts against an empty database.
+# Both servers run in parallel through the backend/frontend makefiles, so their
+# run targets (PATH, prisma, dependency handling) apply.
 run: setup
 	@echo "Starting ChannelSync backend and frontend..."
-	@(trap 'kill 0' SIGINT SIGTERM EXIT; \
-	  (cd backend && bun run dev) & \
-	  (cd frontend && bun run dev) & \
-	  wait)
+	@$(MAKE) -j2 run-backend run-frontend
+
+run-backend:
+	@$(MAKE) -C backend run
+
+run-frontend:
+	@$(MAKE) -C frontend run
 
 dev: run
 
