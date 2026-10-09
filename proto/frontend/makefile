@@ -2,12 +2,15 @@
 # VARIABLES
 # ==============================================================================
 RUNTIME       := bun
+export PATH := $(HOME)/.bun/bin:$(PATH)
 
 # ==============================================================================
 # RULES
 # ==============================================================================
 # Default target
 all: dependencies ts-compile
+
+run: run-dev
 
 # Writes .env and installs dependencies. Safe to re-run.
 # Use this instead of `make dependencies`, which only runs `bun install`.
@@ -32,4 +35,4 @@ clean:
 	@echo "Cleaning node_modules..."
 	rm -rf node_modules
 
-.PHONY: all run dependencies ts-compile clean setup
+.PHONY: all run run-dev dependencies ts-compile clean setup

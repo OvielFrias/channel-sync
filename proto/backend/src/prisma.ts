@@ -4,12 +4,17 @@ import { PrismaClient } from '../generated/client.js';
 import { PrismaLibSQL } from '@prisma/adapter-libsql';
 
 function resolveDbUrl(raw: string | undefined): string {
-  const fallback = 'file:./prisma/dev.db';
+  const fallback = 'file:./dev.db';
   const v = raw ?? fallback;
   if (!v.startsWith('file:')) return v;
-  const p = v.slice(5);
-  if (p.startsWith('/') || p.startsWith(':memory:')) return v;
-  return `file:${path.resolve(process.cwd(), p)}`;
+  let p = v.slice('file:'.length);
+  if (p.startsWith('//')) p = p.slice(2);
+  if (p.startsWith(':memory:')) return v;
+  if (!path.isAbsolute(p)) {
+    // Prisma CLI resolves SQLite file: URLs relative to the schema directory.
+    p = path.resolve(import.meta.dirname, '../prisma', p);
+  }
+  return `file://${p}`;
 }
 
 const adapter = new PrismaLibSQL({
