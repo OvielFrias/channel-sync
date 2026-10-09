@@ -55,3 +55,6 @@ lerna-debug.log*
 # Local production restore selection
 compose.restore.yml
 .production-state/
+
+# Local-only notes/runbooks (not for the repo)
+tones-docs/
