@@ -2,6 +2,7 @@ import { prisma } from './prisma.js';
 import type { Context } from './context.js';
 import { actor, badInput, clientScope, forbidden, managedClientScope } from './access.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
+import { fetchInventoryPage } from './services/shopify-inventory.js';
 import { shopifyOrderBatch } from './services/shopify-metric-mapping.js';
 import { importMetrics } from './services/metric-import.js';
 import { closedDayRange, fetchClosedDays, fetchRefundsPage, localMidnightInstant, shopifyDailyBatch, shopifyRefundBatches } from './services/shopify-daily.js';
@@ -36,6 +37,16 @@ export const shopifyQueries = {
     if (!integration) return forbidden();
     const { orders } = await fetchOrdersPage(integration.id, { first: boundedInt(args.first ?? 20, 'first', 100) });
     return orders;
+  },
+  // Live stock per variant straight from Shopify, never stored. Same access rule as shopifyOrders.
+  shopifyInventory: async (_: unknown, args: { integrationId: string; first?: number; after?: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const integration = await prisma.integration.findFirst({
+      where: { id: args.integrationId, platform: 'shopify', enabled: true, client: clientScope(user) },
+      select: { id: true },
+    });
+    if (!integration) return forbidden();
+    return fetchInventoryPage(integration.id, { first: boundedInt(args.first ?? 50, 'first', 50), after: args.after });
   },
   // Stored closed-day totals for a date range (store dates, inclusive). AOV and CVR are
   // calculated here from the stored rows and never stored themselves.

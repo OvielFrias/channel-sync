@@ -153,6 +153,16 @@ export const typeDefs = /* GraphQL */ `
     totalDiscounts: String!
     currency: String!
   }
+  type ShopifyInventoryItem {
+    productId: ID!
+    productTitle: String!
+    variantId: ID!
+    variantTitle: String!
+    sku: String
+    tracked: Boolean!
+    quantity: Int
+  }
+  type ShopifyInventoryPage { items: [ShopifyInventoryItem!]! nextCursor: String }
   type ShopifyOrderSync { ordersSynced: Int! metricsImported: Int! }
   type ShopifyDailySync { daysSynced: Int! metricsImported: Int! refundsImported: Int! }
   type ShopifyDayStats {
@@ -188,6 +198,7 @@ export const typeDefs = /* GraphQL */ `
     metaTodayInsights(integrationId: ID!): MetaDayStats!
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
+    shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
   }
 
   type Mutation {
