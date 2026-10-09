@@ -156,7 +156,11 @@ export function TrendsView({ timeRange: _timeRange }: TrendsViewProps) {
 
         <div className="h-80 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={trendData} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
+            <ComposedChart
+              data={trendData}
+              margin={{ top: 10, right: 20, left: 0, bottom: 0 }}
+              barCategoryGap="20%"
+            >
               <defs>
                 <linearGradient id="trendRevGrad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor="#2fd48a" stopOpacity={0.4} />
@@ -196,8 +200,8 @@ export function TrendsView({ timeRange: _timeRange }: TrendsViewProps) {
                 dataKey={secondaryMetric}
                 name={secondaryMetric.toUpperCase()}
                 fill="#4f8cff"
-                barSize={20}
                 radius={[4, 4, 0, 0]}
+                maxBarSize={56}
               />
               <Line
                 yAxisId="right"

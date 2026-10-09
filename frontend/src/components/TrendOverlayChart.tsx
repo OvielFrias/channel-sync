@@ -123,7 +123,11 @@ export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) 
       ) : (
         <div className="h-72 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={formattedData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+            <ComposedChart
+              data={formattedData}
+              margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
+              barCategoryGap="20%"
+            >
               <defs>
                 <linearGradient id="colorRev" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor="#2fd48a" stopOpacity={0.35} />
@@ -172,13 +176,14 @@ export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) 
                 fillOpacity={1}
                 fill="url(#colorRev)"
               />
-              {/* Bar for Ad Spend */}
+              {/* Bar for Ad Spend — width is derived from the category band so it
+                  always fits its slot and never overlaps its neighbours */}
               <Bar
                 dataKey={viewMode === 'dollars' ? 'spend' : 'spendPct'}
                 name={viewMode === 'dollars' ? 'spend' : 'spendPct'}
                 fill="url(#colorSpend)"
                 radius={[4, 4, 0, 0]}
-                barSize={18}
+                maxBarSize={56}
               />
             </ComposedChart>
           </ResponsiveContainer>
