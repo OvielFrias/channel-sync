@@ -4,7 +4,7 @@ import type { Context } from './context.js';
 import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, platform, timezone } from './access.js';
 
 // Explicit projection: even admins never receive credential references.
-const safeIntegration = {
+export const safeIntegration = {
   id: true, clientId: true, platform: true, sourceAccountId: true,
   sourceTimezone: true, enabled: true,
 } as const;

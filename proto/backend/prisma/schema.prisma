@@ -116,6 +116,8 @@ model Integration {
   platform          String
   sourceAccountId   String
   sourceTimezone    String
+  // Account currency, set once at registration (Meta ad accounts cannot change it).
+  currency          String?
   // Resolved by trusted backend code, never exposed by GraphQL.
   credentialRef     String?
   enabled           Boolean            @default(true)
@@ -167,6 +169,17 @@ model ShopifyCredential {
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
   integration           Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+}
+
+// The agency's Meta Business system-user token (ads_read). One row: it reads every client
+// ad account shared with the agency's Business portfolio. Encrypted at rest, never exposed by GraphQL.
+model MetaConnection {
+  id                   String   @id @default("agency")
+  encryptedAccessToken String
+  // The system user's name as Meta reports it, shown in the app.
+  name                 String
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 }
 
 enum ClientNoteType {
