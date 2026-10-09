@@ -17,9 +17,11 @@ import { SettingsView } from './components/views/SettingsView';
 import type { ActiveTab, TimeRange, ThresholdRules } from './types';
 
 function ChannelSyncApp() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
-    window.location.pathname === '/shopify' ? 'shopify' : 'overview',
-  );
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    // OAuth callbacks send the browser back to /settings.
+    const path = window.location.pathname;
+    return path === '/shopify' ? 'shopify' : path === '/settings' ? 'settings' : 'overview';
+  });
   const [timeRange, setTimeRange] = useState<TimeRange>('30');
   const [isMockData, setIsMockData] = useState(true);
   const [showAuthModal, setShowAuthModal] = useState(false);
