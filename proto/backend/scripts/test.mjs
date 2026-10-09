@@ -20,7 +20,7 @@ try {
   const integrationTests = readdirSync('tests').filter(name => name.endsWith('.test.ts'))
     .map(name => 'tests/' + name);
   const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...integrationTests, ...connectorTests], {
-    stdio: 'inherit', env: { ...process.env, ALLOW_DEMO_SEED: 'true', CHANNELSYNC_TEST_DIR: folder, DATABASE_URL: 'file:' + path.join(folder, 'fresh.db').replaceAll('\', '/'), JWT_SECRET: 'test-only-secret-not-for-production' },
+    stdio: 'inherit', env: { ...process.env, ALLOW_DEMO_SEED: 'true', CHANNELSYNC_TEST_DIR: folder, DATABASE_URL: 'file:' + path.join(folder, 'fresh.db').replaceAll('\\', '/'), JWT_SECRET: 'test-only-secret-not-for-production' },
   });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;

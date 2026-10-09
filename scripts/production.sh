@@ -7,6 +7,7 @@ PROJECT=${CHANNELSYNC_PRODUCTION_PROJECT:-channelsync-production}
 STATE=${CHANNELSYNC_PRODUCTION_STATE_DIR:-$ROOT/.production-state}
 ACTIVE=$STATE/active.yml
 PREVIOUS=$STATE/previous.yml
+PENDING=$STATE/selection.pending
 case "$PROJECT" in *[!a-z0-9_-]*|'') echo 'Invalid production project name' >&2; exit 1;; esac
 cd "$ROOT"
 
@@ -34,10 +35,71 @@ lock() {
   if ! mkdir "$STATE/operation.lock" 2>/dev/null; then echo 'A production volume operation is already in progress' >&2; exit 1; fi
   candidate=$STATE/active.next.$$
   previous=$STATE/previous.next.$$
-  trap 'rm -f "$candidate" "$previous"; rmdir "$STATE/operation.lock" 2>/dev/null || :' 0
+  trap 'rm -f "$candidate" "$previous"; rm -f "$STATE/operation.lock/pid"; rmdir "$STATE/operation.lock" 2>/dev/null || :' 0
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  printf '%s\n' "$$" > "$STATE/operation.lock/pid"
+}
+journal_old() {
+  # Record absence explicitly so a partly deleted journal is never read as "absent".
+  if [ -f "$1" ]; then cp "$1" "$PENDING/old-$2.yml"; else : > "$PENDING/old-$2.none"; fi
+}
+validate_old() {
+  records=0
+  if [ -f "$PENDING/old-$1.yml" ]; then records=$((records+1)); fi
+  if [ -f "$PENDING/old-$1.none" ]; then records=$((records+1)); fi
+  [ "$records" -eq 1 ] || { echo "Incomplete or contradictory selection journal ($1); inspect $PENDING before changing selectors" >&2; exit 1; }
+}
+restore_old() {
+  if [ -f "$PENDING/old-$2.yml" ]; then cp "$PENDING/old-$2.yml" "$3"; mv "$3" "$1"
+  elif [ -f "$PENDING/old-$2.none" ]; then rm -f "$1"
+  else echo "Incomplete selection journal ($2); inspect $PENDING before changing selectors" >&2; exit 1
+  fi
+}
+switch_selection() {
+  # Journal both old selectors before stopping; ready is written last. Recovery is repeatable.
+  mkdir "$PENDING"
+  journal_old "$ACTIVE" active
+  journal_old "$PREVIOUS" previous
+  cp "$candidate" "$PENDING/new-active.yml"
+  cp "$previous" "$PENDING/new-previous.yml"
+  : > "$PENDING/ready"
+  compose down
+  mv "$previous" "$PREVIOUS"
+  mv "$candidate" "$ACTIVE"
+  clear_pending
+}
+clear_pending() {
+  # Remove ready first: without it the journal no longer claims a switch is in progress.
+  rm -f "$PENDING/ready"
+  rm -f "$PENDING"/old-*.yml "$PENDING"/old-*.none "$PENDING"/new-*.yml
+  rmdir "$PENDING"
 }
 
+if [ -d "$PENDING" ] && [ "${1:-}" != recover-selection ]; then
+  echo 'Interrupted volume selection; run recover-selection before other commands' >&2
+  exit 1
+fi
 case "${1:-}" in
+  recover-selection)
+    [ "$#" -eq 1 ] && [ -d "$PENDING" ] || { echo 'No pending selection to recover' >&2; exit 1; }
+    lock
+    if [ -f "$PENDING/ready" ]; then
+      validate_old active
+      validate_old previous
+      restore_old "$ACTIVE" active "$candidate"
+      restore_old "$PREVIOUS" previous "$previous"
+      clear_pending
+      echo 'Pre-operation selectors restored.'
+    else
+      # Without ready, the switch either had not started or had already completed.
+      clear_pending
+      echo 'Unstarted or completed switch; selectors left unchanged.'
+    fi
+    if [ -f "$ACTIVE" ]; then echo "Active: $(sed -n 's/^ *name: //p' "$ACTIVE")"; else echo "Active: ${PROJECT}_production-data"; fi
+    echo 'Run up -d --no-build --wait and verify health and data.'
+    ;;
   restore)
     [ "$#" -eq 2 ] || { echo 'Usage: production.sh restore <snapshot.db>' >&2; exit 1; }
     # Fail before stopping anything. --mount also refuses a vanished source file.
@@ -69,9 +131,7 @@ case "${1:-}" in
         chmod 600 /data/channel-sync.db'
     selection "$volume" > "$candidate"
     if [ -f "$ACTIVE" ]; then cp "$ACTIVE" "$previous"; else selection "${PROJECT}_production-data" > "$previous"; fi
-    compose down
-    mv "$previous" "$PREVIOUS"
-    mv "$candidate" "$ACTIVE"
+    switch_selection
     echo "Validated restore selected: $volume (previous selection retained)."
     compose up -d --no-build --wait
     ;;
@@ -80,13 +140,11 @@ case "${1:-}" in
     lock
     cp "$PREVIOUS" "$candidate"
     cp "$ACTIVE" "$previous"
-    compose down
-    mv "$previous" "$PREVIOUS"
-    mv "$candidate" "$ACTIVE"
+    switch_selection
     compose up -d --no-build --wait
     ;;
   *)
-    [ "$#" -gt 0 ] || { echo 'Usage: production.sh <compose arguments> | restore <snapshot.db> | rollback-volume' >&2; exit 1; }
+    [ "$#" -gt 0 ] || { echo 'Usage: production.sh <compose arguments> | restore <snapshot.db> | rollback-volume | recover-selection' >&2; exit 1; }
     [ ! -d "$STATE/operation.lock" ] || { echo 'A production volume operation is in progress' >&2; exit 1; }
     if [ "$1" = down ]; then
       for argument in "$@"; do case "$argument" in -v|--volumes) echo 'Production volumes must be retained; down -v is refused' >&2; exit 1;; esac; done

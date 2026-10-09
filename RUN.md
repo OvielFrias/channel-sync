@@ -183,6 +183,31 @@ If the active selector is lost while the previous selection remains, the wrapper
 refuses to fall back to the original. Losing the entire state directory loses that
 protection; preserve it with your operator records.
 
+Run maintenance in a persistent terminal (for example, tmux). HUP/INT/TERM release
+the wrapper lock; SIGKILL or a host crash cannot. After an interruption, keep public
+traffic disabled. Check `ps -ef` for the wrapper/maintenance script and any still
+running Docker child commands; inspect `.production-state/operation.lock/pid` if
+present. Never clear a lock while that operation or its children are still running.
+Only after confirming they have exited, remove a stale lock:
+
+```bash
+rm -f .production-state/operation.lock/pid
+rmdir .production-state/operation.lock
+```
+
+If `.production-state/selection.pending` exists, run
+`sh scripts/production.sh recover-selection` (or the saved maintenance script).
+If the journal is marked ready, it restores both pre-operation selectors, including
+an absent original selector; otherwise the switch had not started or had completed,
+and it only clears the journal. It prints the active volume. An incomplete ready
+journal is refused and left in place for manual inspection. Ordinary commands refuse
+until recovery completes. If no journal exists, the last switch completed or never
+began; `.production-state/active.yml` names the selected volume (absent means the
+original). Retain candidate volumes for diagnosis. Then run
+`sh scripts/production.sh up -d --no-build --wait` and verify
+health and expected data before reopening traffic. Keep the compatible code/image
+for the recovered database; use the code rollback below if the release changed.
+
 For a **first deployment**:
 
 ```bash
@@ -238,13 +263,28 @@ prevents new browser requests; pause any other writers or scheduled integrations
 Then stop the backend before the rollback snapshot so no later writes fall outside it.
 
 ```bash
+(
 set -eu
 mkdir -p .production-state
 cp scripts/production.sh .production-state/maintenance.sh
 export CHANNELSYNC_REPO_ROOT="$PWD"
-PREVIOUS_COMMIT=$(git -C "$PWD" rev-parse HEAD)
+git -C "$PWD" rev-parse HEAD > .production-state/pre-upgrade-commit
 sh .production-state/maintenance.sh stop frontend
-# Wait for active syncs/other writers to drain before stopping the backend.
+)
+```
+
+Pause here. Confirm every known sync caller reports completion and any scheduled
+writer is paused; inspect backend logs with
+`sh scripts/production.sh logs --tail=100 -f backend` for errors. Logs alone do not
+prove that no sync is active: this release has no active-job counter. If you cannot
+establish completion from the callers, postpone the upgrade; do not stop the backend.
+Once callers confirm completion, run the next block:
+
+```bash
+(
+set -eu
+export CHANNELSYNC_REPO_ROOT="$PWD"
+PREVIOUS_COMMIT=$(cat .production-state/pre-upgrade-commit)
 sh .production-state/maintenance.sh stop backend
 BACKUP_NAME="pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ)"
 sh .production-state/maintenance.sh run --rm --no-deps --entrypoint node backend \
@@ -252,6 +292,7 @@ sh .production-state/maintenance.sh run --rm --no-deps --entrypoint node backend
 sh .production-state/maintenance.sh cp "backend:/data/backups/$BACKUP_NAME.db" "./$BACKUP_NAME.db"
 test -s "./$BACKUP_NAME.db"
 printf '%s %s\n' "$PREVIOUS_COMMIT" "$BACKUP_NAME.db" > .production-state/last-good-release
+)
 ```
 
 Verify the copied snapshot and its secured off-host copy before changing the checkout.
@@ -268,6 +309,7 @@ return to the previous code and **build it before restoring the snapshot**, so s
 does not re-apply the failed migration:
 
 ```bash
+(
 set -eu
 export CHANNELSYNC_REPO_ROOT="$PWD"
 sh .production-state/maintenance.sh stop frontend backend
@@ -275,6 +317,7 @@ read -r PREVIOUS_COMMIT PREVIOUS_SNAPSHOT < .production-state/last-good-release
 git -C "$PWD" switch --detach "$PREVIOUS_COMMIT"
 sh .production-state/maintenance.sh build
 sh .production-state/maintenance.sh restore "./$PREVIOUS_SNAPSHOT"
+)
 ```
 
 The last command checks the file before making any switch. The maintenance tool is
@@ -331,8 +374,13 @@ To run the operator regression checks with Docker and disposable fixture data:
 
 ```bash
 sh tests/production-ops.sh
+sh tests/production-signals.sh
 ```
 
-The checks use a unique project and an ephemeral loopback port, exercise rejected
-snapshots, repeated restore/rollback, lost selection and stopped-app backup, and
-remove their containers and owned data volumes on exit.
+The Docker checks use a unique project and an ephemeral loopback port, exercise
+rejected and schema-less snapshots, restored file ownership/mode, repeated
+restore/rollback including the original volume, lost selection and stopped-app
+backup. On exit they remove that project's containers, network, owned volumes and
+image tags, and fail if any remain. The signal checks run the real wrapper with a
+stubbed Docker CLI (no containers); run them with the Linux `/bin/sh` (dash) to
+cover HUP/TERM lock release, selection-journal recovery and lock contention.
