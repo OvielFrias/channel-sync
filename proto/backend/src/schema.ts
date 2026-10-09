@@ -51,7 +51,22 @@ export const typeDefs = /* GraphQL */ `
   }
 
   enum UserRole { USER ADMIN }
+  enum OrganizationRole { OWNER ADMIN ANALYST }
   enum ClientNoteType { PROMO SITE_TEST OTHER }
+  type Organization {
+    id: ID!
+    name: String!
+    createdAt: String!
+    myRole: OrganizationRole
+    memberCount: Int!
+    clientCount: Int!
+  }
+  type OrganizationMember {
+    userId: ID!
+    email: String!
+    role: OrganizationRole!
+    createdAt: String!
+  }
   type Client { id: ID! organizationId: ID! name: String! reportingTimezone: String! }
   type ClientNote {
     id: ID!
@@ -162,6 +177,8 @@ export const typeDefs = /* GraphQL */ `
       attributionKey: String!, currency: String!, from: String!, to: String!,
       isMock: Boolean, limit: Int, after: ID): [Metric!]!
     me: User
+    organizations: [Organization!]!
+    organizationMembers(organizationId: ID): [OrganizationMember!]!
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights: [MetaAdsInsight!]!
@@ -189,6 +206,9 @@ export const typeDefs = /* GraphQL */ `
     signup(email: String!, password: String!): AuthPayload!
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!
+    createOrganization(name: String!): Organization!
+    setOrganizationMember(email: String!, role: OrganizationRole!, organizationId: ID): OrganizationMember!
+    removeOrganizationMember(userId: ID!, organizationId: ID): Boolean!
     createDataset(name: String!, dataJson: String!): Dataset!
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!

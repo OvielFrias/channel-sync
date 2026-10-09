@@ -1,4 +1,4 @@
-# Client data, organizations and connector imports (issues #5 and #17)
+# Client data, organizations and connector imports (issues #5, #17 and #21)
 
 Each agency is an Organization that owns clients and has OrganizationMemberships.
 Move Fwd is the initial organization; other organizations have isolated client data.
@@ -44,15 +44,35 @@ integrations, encrypted Shopify credentials, metrics, notes and personal records
 are preserved. Unassigned USERs receive no organization membership. New Client
 records must supply organizationId; deleting an organization with clients is rejected.
 
-Use OrganizationMembership's userId_organizationId key and role
-OWNER | ADMIN | ANALYST for Antonio's #21 organization management API. New users
-must join the organization before client assignment. This change provides the
-schema and scoped existing operations; organization CRUD, invitations, role
-changes, last-owner protection and organization-selection UI belong to #21.
-Its remove/role-change paths should clear obsolete client assignments so a
-later ANALYST re-addition does not silently restore previous client grants.
-User.role in the current UI remains the platform role; #21's UI should use the
-selected organization's membership for management controls.
+## Organization management API (issue #21)
+
+Depends on the schema above. Every operation resolves authority from current
+database membership, never from JWT role claims. Management requires OWNER or
+ADMIN of the selected organization; a platform ADMIN is still an operator role
+with no implicit grant.
+
+| Operation | Effect |
+|---|---|
+| `createOrganization(name)` | Any signed-in user; the creator becomes the first OWNER |
+| `setOrganizationMember(email, role, organizationId?)` | Add an account by email, or change a role; idempotent per role |
+| `removeOrganizationMember(userId, organizationId?)` | Remove a membership |
+| `createClient(..., organizationId?)` | Already existed; omitted ID works only for a single managed organization |
+| `setClientMembership(clientId, userId, assigned)` | Assign/unassign an ANALYST; requires an ANALYST in the client's organization |
+
+`organizations` returns the caller's organizations with `myRole` and member/client
+counts — the source for the organization selector and for hiding management
+controls from ANALYSTs. `organizationMembers(organizationId?)` lists a managed
+organization's members as OWNER, ADMIN, ANALYST. Omitting `organizationId` works
+only when the caller manages exactly one organization; otherwise it is rejected.
+
+Rules enforced here:
+
+- **Last-owner protection**: an organization always keeps at least one OWNER, so
+  removing or demoting the last OWNER is rejected.
+- **Obsolete assignments are cleared** when a member's role leaves ANALYST or the
+  membership is removed, so re-adding an ANALYST starts with no client grants.
+- Members are added by an existing account's email; registration stays
+  operator-only, and unknown emails are rejected without creating accounts.
 
 createClient accepts organizationId. It can be omitted only when the caller
 manages exactly one organization, preserving the current single-org UI. Multiple

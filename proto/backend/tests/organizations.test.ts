@@ -104,6 +104,11 @@ async function request(query: string, userId?: string, variables?: Record<string
       clients?: { id: string; organizationId: string }[];
       metrics?: { id: string; valueScaled: string }[];
       createClient?: { organizationId: string };
+      organizations?: { id: string; name: string; myRole: string; memberCount: number; clientCount: number }[];
+      organizationMembers?: { userId: string; email: string; role: string }[];
+      createOrganization?: { id: string; name: string; myRole: string; memberCount: number; clientCount: number };
+      setOrganizationMember?: { userId: string; email: string; role: string };
+      removeOrganizationMember?: boolean;
     };
     errors?: { message?: string; extensions?: { code?: string } }[];
   };
@@ -279,4 +284,197 @@ test('demo seed refuses identities already attached to a real organization witho
   } finally {
     await prisma.organizationMembership.create({ data: { userId: demo.id, organizationId: 'org-channelsync-demo', role: 'OWNER' } });
   }
+});
+
+test('end-to-end: create an organization, add an analyst, create clients, assign one (#21)', async () => {
+  await prisma.user.createMany({ data: [
+    { id: 'new-owner', email: 'new-owner@example.test', passwordHash: 'x' },
+    { id: 'new-analyst', email: 'new-analyst@example.test', passwordHash: 'x' },
+    { id: 'new-coowner', email: 'new-coowner@example.test', passwordHash: 'x' },
+  ] });
+
+  // The creator of an organization becomes its OWNER, and it is selectable with counts.
+  const created = await request(`mutation($name: String!) {
+    createOrganization(name: $name) { id name myRole memberCount clientCount } }`, 'new-owner', { name: 'New Agency' });
+  allowed(created);
+  const organizationId = created.data!.createOrganization!.id;
+  assert.equal(created.data!.createOrganization!.name, 'New Agency');
+  assert.equal(created.data!.createOrganization!.myRole, 'OWNER');
+  assert.equal(created.data!.createOrganization!.memberCount, 1);
+  assert.equal(created.data!.createOrganization!.clientCount, 0);
+  const selected = await request('{ organizations { id name myRole memberCount clientCount } }', 'new-owner');
+  allowed(selected); assert.deepEqual(selected.data!.organizations, [
+    { id: organizationId, name: 'New Agency', myRole: 'OWNER', memberCount: 1, clientCount: 0 },
+  ]);
+  // An organization manager who also manages a second organization must disambiguate.
+  const addToOther = `mutation { setOrganizationMember(organizationId:"org-b",email:"new-owner@example.test",role:ADMIN) { role } }`;
+  allowed(await request(addToOther, 'owner-b'));
+  try {
+    const ambiguous = await request('mutation { createClient(name:"Ambiguous",reportingTimezone:"UTC") { id } }', 'new-owner');
+    assert.equal(ambiguous.errors?.[0].extensions?.code, 'BAD_USER_INPUT');
+    const explicit = await request('mutation($o: ID!) { createClient(name:"In other org",reportingTimezone:"UTC",organizationId:$o) { organizationId } }',
+      'new-owner', { o: 'org-b' });
+    allowed(explicit); assert.equal(explicit.data!.createClient!.organizationId, 'org-b');
+    const mine = await request('{ organizations { id myRole } }', 'new-owner');
+    allowed(mine);
+    assert.deepEqual(mine.data!.organizations, [{ id: 'org-b', myRole: 'ADMIN' }, { id: organizationId, myRole: 'OWNER' }]);
+  } finally {
+    await request('mutation { removeOrganizationMember(organizationId:"org-b",userId:"new-owner") }', 'owner-b');
+  }
+
+  // Add the analyst by email, then create two clients in the organization.
+  const addedAnalyst = await request(`mutation($email: String!, $role: OrganizationRole!) {
+    setOrganizationMember(email: $email, role: $role) { userId email role } }`, 'new-owner', { email: 'new-analyst@example.test', role: 'ANALYST' });
+  allowed(addedAnalyst); assert.equal(addedAnalyst.data!.setOrganizationMember!.role, 'ANALYST');
+  assert.equal(addedAnalyst.data!.setOrganizationMember!.email, 'new-analyst@example.test');
+  const clientIds: string[] = [];
+  for (const name of ['Client One', 'Client Two']) {
+    const client = await request('mutation($name: String!) { createClient(name: $name, reportingTimezone: "UTC") { id organizationId } }',
+      'new-owner', { name });
+    allowed(client); assert.equal(client.data!.createClient!.organizationId, organizationId);
+    clientIds.push(client.data!.createClient!.id);
+  }
+  const listed = await request('{ organizations { id memberCount clientCount } }', 'new-owner');
+  allowed(listed); assert.equal(listed.data!.organizations!.find(org => org.id === organizationId)!.clientCount, 2);
+
+  // Assign the analyst to exactly one of the two clients.
+  allowed(await request(`mutation { setClientMembership(clientId:"${clientIds[0]}",userId:"new-analyst",assigned:true) }`, 'new-owner'));
+
+  // Done when: the analyst sees exactly that one client.
+  const seen = await request('{ clients { id organizationId } }', 'new-analyst');
+  allowed(seen); assert.deepEqual(seen.data!.clients, [{ id: clientIds[0], organizationId }]);
+  const members = await request('{ organizationMembers { userId email role } }', 'new-owner');
+  allowed(members); assert.deepEqual(members.data!.organizationMembers, [
+    { userId: 'new-owner', email: 'new-owner@example.test', role: 'OWNER' },
+    { userId: 'new-analyst', email: 'new-analyst@example.test', role: 'ANALYST' },
+  ]);
+
+  // Last-owner protection: the only OWNER cannot be demoted or removed.
+  for (const mutation of [
+    'mutation { setOrganizationMember(email:"new-owner@example.test",role:ADMIN) { role } }',
+    'mutation { removeOrganizationMember(userId:"new-owner") }',
+  ]) {
+    const blocked = await request(mutation, 'new-owner');
+    assert.equal(blocked.errors?.[0].extensions?.code, 'BAD_USER_INPUT');
+    assert.match(blocked.errors?.[0].message!, /at least one owner/);
+  }
+
+  // A second OWNER makes demotion possible; removing the last remaining OWNER is still blocked.
+  allowed(await request('mutation { setOrganizationMember(email:"new-coowner@example.test",role:OWNER) { role } }', 'new-owner'));
+  const demoted = await request('mutation { setOrganizationMember(email:"new-owner@example.test",role:ADMIN) { role } }', 'new-owner');
+  allowed(demoted); assert.equal(demoted.data!.setOrganizationMember!.role, 'ADMIN');
+  const stillBlocked = await request('mutation { removeOrganizationMember(userId:"new-coowner") }', 'new-owner');
+  assert.equal(stillBlocked.errors?.[0].extensions?.code, 'BAD_USER_INPUT');
+  // The former OWNER keeps managing as ADMIN and can restore themselves to OWNER.
+  allowed(await request('mutation { setOrganizationMember(email:"new-owner@example.test",role:OWNER) { role } }', 'new-owner'));
+  allowed(await request('mutation { removeOrganizationMember(userId:"new-coowner") }', 'new-owner'));
+  assert.equal(await prisma.organizationMembership.count({ where: { organizationId } }), 2);
+});
+
+test('members leaving ANALYST lose client assignments that a later return does not restore', async () => {
+  assert.equal(await prisma.clientMembership.count({ where: { userId: 'analyst', clientId: 'old-a' } }), 1);
+  const orgClients = (await prisma.client.findMany({ where: { organizationId: 'org-move-fwd' }, orderBy: { id: 'asc' } }));
+  // Demoting the analyst clears the obsolete assignment; an org ADMIN reads all own clients.
+  const demoted = await request('mutation { setOrganizationMember(email:"analyst@example.test",role:ADMIN) { role } }', 'org-admin');
+  allowed(demoted);
+  assert.equal(await prisma.clientMembership.count({ where: { userId: 'analyst', clientId: 'old-a' } }), 0);
+  assert.deepEqual((await request('{ clients { id } }', 'analyst')).data!.clients, orgClients.map(client => ({ id: client.id })));
+  // Re-adding as ANALYST starts clean: no grants from the earlier tenure.
+  const readded = await request('mutation { setOrganizationMember(email:"analyst@example.test",role:ANALYST) { role } }', 'org-admin');
+  allowed(readded);
+  assert.deepEqual((await request('{ clients { id } }', 'analyst')).data!.clients, []);
+  // Removing the membership clears assignments as well.
+  allowed(await request('mutation { setClientMembership(clientId:"old-a",userId:"analyst",assigned:true) }', 'org-admin'));
+  assert.equal(await prisma.clientMembership.count({ where: { userId: 'analyst', clientId: 'old-a' } }), 1);
+  allowed(await request('mutation { removeOrganizationMember(userId:"analyst") }', 'org-admin'));
+  assert.equal(await prisma.clientMembership.count({ where: { userId: 'analyst', clientId: 'old-a' } }), 0);
+  assert.equal(await prisma.organizationMembership.count({
+    where: { userId: 'analyst', organizationId: 'org-move-fwd' },
+  }), 0);
+  // Restore the fixture for later tests.
+  await prisma.organizationMembership.create({ data: { userId: 'analyst', organizationId: 'org-move-fwd', role: 'ANALYST' } });
+  await prisma.clientMembership.create({ data: { userId: 'analyst', clientId: 'old-a' } });
+});
+
+test('organization management is limited to the selected organization\'s OWNERs and ADMINs', async () => {
+  // The migrated organization has exactly one OWNER; neither demotion nor removal is possible.
+  for (const mutation of [
+    'mutation { setOrganizationMember(email:"owner@example.test",role:ADMIN) { role } }',
+    'mutation { removeOrganizationMember(userId:"old-admin") }',
+  ]) {
+    const blocked = await request(mutation, 'org-admin');
+    assert.equal(blocked.errors?.[0].extensions?.code, 'BAD_USER_INPUT');
+    assert.match(blocked.errors?.[0].message!, /at least one owner/);
+  }
+  assert.equal((await prisma.organizationMembership.findUniqueOrThrow({
+    where: { userId_organizationId: { userId: 'old-admin', organizationId: 'org-move-fwd' } },
+  })).role, 'OWNER');
+
+  // An ANALYST of the organization cannot see or manage its members.
+  for (const query of [
+    '{ organizationMembers { userId } }',
+    'mutation { setOrganizationMember(email:"unassigned@example.test",role:ANALYST) { role } }',
+    'mutation { removeOrganizationMember(userId:"old-admin") }',
+  ]) assert.equal((await request(query, 'analyst')).errors?.[0].extensions?.code, 'FORBIDDEN');
+
+  // A platform ADMIN is an operator role: it grants no organization management.
+  for (const query of [
+    '{ organizationMembers { userId } }',
+    'mutation { setOrganizationMember(organizationId:"org-move-fwd",email:"unassigned@example.test",role:ANALYST) { role } }',
+    'mutation { removeOrganizationMember(organizationId:"org-move-fwd",userId:"old-admin") }',
+  ]) assert.equal((await request(query, 'operator')).errors?.[0].extensions?.code, 'FORBIDDEN');
+
+  // Managers of one organization cannot act on another, by id or by omission.
+  for (const query of [
+    'mutation { setOrganizationMember(organizationId:"org-move-fwd",email:"unassigned@example.test",role:ANALYST) { role } }',
+    'mutation { removeOrganizationMember(organizationId:"org-move-fwd",userId:"analyst") }',
+  ]) assert.equal((await request(query, 'owner-b')).errors?.[0].extensions?.code, 'FORBIDDEN');
+  assert.equal(await prisma.organizationMembership.count({ where: { userId: 'unassigned' } }), 0);
+
+  // Managing the own organization by omission stays unambiguous for a single-org manager.
+  const added = await request('mutation { setOrganizationMember(email:"unassigned@example.test",role:ANALYST) { userId email role } }', 'org-admin');
+  allowed(added); assert.equal(added.data!.setOrganizationMember!.userId, 'unassigned');
+  const listed = await request('{ organizationMembers { userId email role } }', 'old-admin');
+  allowed(listed);
+  assert.deepEqual(listed.data!.organizationMembers, [
+    { userId: 'old-admin', email: 'owner@example.test', role: 'OWNER' },
+    { userId: 'org-admin', email: 'org-admin@example.test', role: 'ADMIN' },
+    { userId: 'analyst', email: 'analyst@example.test', role: 'ANALYST' },
+    { userId: 'unassigned', email: 'unassigned@example.test', role: 'ANALYST' },
+  ]);
+  // Removing a plain member keeps the last OWNER intact.
+  allowed(await request('mutation { removeOrganizationMember(userId:"unassigned") }', 'org-admin'));
+  assert.equal(await prisma.organizationMembership.count({ where: { userId: 'unassigned' } }), 0);
+});
+
+test('organization member mutations validate input and anonymous callers', async () => {
+  for (const [query, variables] of [
+    ['mutation($name: String!) { createOrganization(name: $name) { id } }', { name: '   ' }],
+    ['mutation { setOrganizationMember(email:"missing@example.test",role:ANALYST) { role } }', undefined],
+    ['mutation { removeOrganizationMember(userId:"new-analyst") }', undefined],
+  ] as [string, Record<string, unknown> | undefined][]) {
+    const result = await request(query, 'org-admin', variables);
+    assert.equal(result.errors?.[0].extensions?.code, 'BAD_USER_INPUT');
+  }
+  assert.equal(await prisma.organizationMembership.count({ where: { userId: 'unassigned' } }), 0);
+  // An unknown role is rejected by the enum in the schema, before a resolver runs.
+  const badRole = await request('mutation { setOrganizationMember(email:"analyst@example.test",role:MEMBER) { role } }', 'org-admin');
+  assert.equal(badRole.errors?.[0].extensions?.code, 'GRAPHQL_VALIDATION_FAILED');
+  // Repeating the same membership role is a harmless no-op.
+  allowed(await request('mutation { setOrganizationMember(email:"org-admin@example.test",role:ADMIN) { role } }', 'old-admin'));
+  // Creating an organization is available to every signed-in user, including an ANALYST.
+  const own = await request('mutation { createOrganization(name:"Analyst side project") { id myRole memberCount } }', 'analyst');
+  allowed(own); assert.equal(own.data!.createOrganization!.myRole, 'OWNER');
+  assert.equal(own.data!.createOrganization!.memberCount, 1);
+  const mine = await request('{ organizations { id myRole } }', 'analyst');
+  allowed(mine); assert.equal(mine.data!.organizations!.length, 2);
+  // A user with no memberships sees no organizations and cannot manage one.
+  const outsider = await request('{ organizations { id } }', 'unassigned');
+  allowed(outsider); assert.deepEqual(outsider.data!.organizations, []);
+  assert.equal((await request('{ organizationMembers { userId } }', 'unassigned')).errors?.[0].extensions?.code, 'FORBIDDEN');
+  for (const query of [
+    '{ organizations { id } }',
+    '{ organizationMembers { userId } }',
+    'mutation { createOrganization(name:"Anon agency") { id } }',
+  ]) assert.equal((await request(query)).errors?.[0].extensions?.code, 'UNAUTHENTICATED');
 });
