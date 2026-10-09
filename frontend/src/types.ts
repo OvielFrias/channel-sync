@@ -97,6 +97,21 @@ export interface ShopifyOrder {
   currency: string;
 }
 
+export interface ShopifyInventoryItem {
+  productId: string;
+  productTitle: string;
+  variantId: string;
+  variantTitle: string;
+  sku: string | null;
+  tracked: boolean;
+  quantity: number | null;
+}
+
+export interface ShopifyInventoryPage {
+  items: ShopifyInventoryItem[];
+  nextCursor: string | null;
+}
+
 export interface ShopifyOrderSync {
   ordersSynced: number;
   metricsImported: number;

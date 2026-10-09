@@ -4,6 +4,7 @@ import { GET_CLIENTS, GET_INTEGRATIONS, GET_SHOPIFY_ORDERS, SYNC_SHOPIFY_ORDERS 
 import { useAuth } from '../../context/AuthContext';
 import type { Client, Integration, ShopifyOrder, ShopifyOrderSync } from '../../types';
 import { IconShopify, IconRefresh, IconSparkles } from '../Icons';
+import { ShopifyInventoryCard } from '../ShopifyInventoryCard';
 
 function formatMoney(amount: string, currency: string) {
   const num = Number(amount);
@@ -252,6 +253,8 @@ export function ShopifyView() {
           </div>
         )}
       </div>
+
+      <ShopifyInventoryCard integrationId={integrationId} storeName={selectedStore?.sourceAccountId} />
 
       {/* OAuth Connection Reference Card */}
       <div className="rounded-xl border border-[#23304a] bg-[#101725] p-5">
