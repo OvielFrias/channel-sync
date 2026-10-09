@@ -1,0 +1,13 @@
+query MetaAdsInsights {
+  metaAdsInsights {
+    date
+    spend
+    impressions
+    clicks
+    conversions
+    conversionValue
+    roas
+    cpa
+    isMock
+  }
+}

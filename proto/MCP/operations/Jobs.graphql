@@ -1,0 +1,8 @@
+query Jobs {
+  jobs {
+    id
+    type
+    outputJson
+    createdAt
+  }
+}

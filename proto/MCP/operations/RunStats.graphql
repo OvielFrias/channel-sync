@@ -1,0 +1,11 @@
+mutation RunStats($values: [Float!]!) {
+  runStats(values: $values) {
+    n
+    mean
+    median
+    variance
+    stddev
+    min
+    max
+  }
+}

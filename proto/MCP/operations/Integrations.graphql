@@ -1,0 +1,10 @@
+query Integrations($clientId: ID!) {
+  integrations(clientId: $clientId) {
+    id
+    clientId
+    platform
+    sourceAccountId
+    sourceTimezone
+    enabled
+  }
+}

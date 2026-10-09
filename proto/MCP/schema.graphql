@@ -1,0 +1,154 @@
+type User {
+  id: String!
+  email: String!
+  role: UserRole!
+  createdAt: String!
+}
+
+type AuthPayload {
+  accessToken: String!
+  refreshToken: String!
+  user: User!
+}
+
+type Dataset {
+  id: String!
+  name: String!
+  dataJson: String!
+  createdAt: String!
+}
+
+type RegressionResult {
+  slope: Float!
+  intercept: Float!
+  r2: Float!
+  n: Int!
+}
+
+type StatsResult {
+  n: Int!
+  mean: Float!
+  median: Float!
+  variance: Float!
+  stddev: Float!
+  min: Float!
+  max: Float!
+}
+
+type MarkovResult {
+  states: [String!]!
+  matrix: [[Float!]!]!
+  nextFromLast: String!
+}
+
+type AnalysisJob {
+  id: String!
+  type: String!
+  inputJson: String!
+  outputJson: String!
+  createdAt: String!
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+type Client {
+  id: ID!
+  name: String!
+  reportingTimezone: String!
+}
+
+type Integration {
+  id: ID!
+  clientId: ID!
+  platform: String!
+  sourceAccountId: String!
+  sourceTimezone: String!
+  enabled: Boolean!
+}
+
+type Metric {
+  id: ID!
+  integrationId: ID!
+  metricKey: String!
+  granularity: String!
+  sourceKey: String!
+  attributionKey: String!
+  periodStart: String!
+  periodEnd: String
+  valueScaled: String!
+  scale: Int!
+  unit: String!
+  currency: String!
+  isMock: Boolean!
+  importedAt: String!
+}
+
+type MetaAdsInsight {
+  date: String!
+  spend: Float!
+  impressions: Int!
+  clicks: Int!
+  conversions: Float!
+  conversionValue: Float!
+  roas: Float!
+  cpa: Float!
+  isMock: Boolean!
+}
+
+type ShopifyOrder {
+  id: ID!
+  name: String!
+  createdAt: String!
+  financialStatus: String
+  totalPrice: String!
+  totalDiscounts: String!
+  currency: String!
+}
+
+type ShopifyOrderSync {
+  ordersSynced: Int!
+  metricsImported: Int!
+}
+
+type Query {
+  clients(limit: Int, after: ID): [Client!]!
+  integrations(clientId: ID!): [Integration!]!
+  metrics(
+    integrationId: ID!
+    metricKey: String!
+    granularity: String!
+    attributionKey: String!
+    currency: String!
+    from: String!
+    to: String!
+    isMock: Boolean
+    limit: Int
+    after: ID
+  ): [Metric!]!
+  me: User
+  datasets: [Dataset!]!
+  jobs: [AnalysisJob!]!
+  metaAdsInsights: [MetaAdsInsight!]!
+  shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
+}
+
+type Mutation {
+  createClient(name: String!, reportingTimezone: String!): Client!
+  updateClient(id: ID!, name: String!, reportingTimezone: String!): Client!
+  setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
+  createIntegration(clientId: ID!, platform: String!, sourceAccountId: String!, sourceTimezone: String!): Integration!
+  setIntegrationEnabled(id: ID!, enabled: Boolean!): Integration!
+  syncShopifyOrders(integrationId: ID!, days: Int): ShopifyOrderSync!
+  signup(email: String!, password: String!): AuthPayload!
+  login(email: String!, password: String!): AuthPayload!
+  refresh(refreshToken: String!): AuthPayload!
+  createDataset(name: String!, dataJson: String!): Dataset!
+  runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
+  runStats(values: [Float!]!): StatsResult!
+  runMarkov(sequence: [String!]!): MarkovResult!
+  syncMetaInsights(integrationId: ID!, isMock: Boolean): Int!
+  seedDemoData: Boolean!
+}
