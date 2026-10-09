@@ -48,6 +48,7 @@ export interface MetaConnection {
   connected: boolean;
   name: string | null;
   updatedAt: string | null;
+  expiresAt: string | null;
 }
 
 export interface AppSettings {

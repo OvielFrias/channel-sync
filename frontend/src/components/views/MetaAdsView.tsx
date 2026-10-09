@@ -4,9 +4,8 @@ import { GET_META_INSIGHTS, SYNC_META_INSIGHTS } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import type { MetaAdsInsight } from '../../types';
 import { IconMeta, IconSparkles, IconRefresh } from '../Icons';
-import { MetaConnectionCard } from '../MetaConnectionCard';
 
-export function MetaAdsView() {
+export function MetaAdsView({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { isAdmin } = useAuth();
   const [showJson, setShowJson] = useState(false);
   const [selectedIntId, setSelectedIntId] = useState<string>('');
@@ -48,7 +47,12 @@ export function MetaAdsView() {
 
   return (
     <div className="space-y-6">
-      {isAdmin && <MetaConnectionCard />}
+      {isAdmin && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#1a2438] bg-[#111827] px-4 py-3 text-xs text-[#8b9cba]">
+          <span>The Meta connection is managed in Settings.</span>
+          <button onClick={onOpenSettings} className="font-semibold text-[#4f8cff] hover:text-white">Open Settings</button>
+        </div>
+      )}
 
       {/* Overview Banner */}
       <div className="rounded-xl border border-[#4f8cff]/30 bg-gradient-to-br from-[#10192d] to-[#0e1421] p-5 shadow-lg">

@@ -266,6 +266,7 @@ export const GET_META_CONNECTION = gql`
       connected
       name
       updatedAt
+      expiresAt
     }
   }
 `;
@@ -296,7 +297,14 @@ export const CONNECT_META = gql`
       connected
       name
       updatedAt
+      expiresAt
     }
+  }
+`;
+
+export const START_META_OAUTH = gql`
+  mutation StartMetaOAuth {
+    startMetaOAuth
   }
 `;
 

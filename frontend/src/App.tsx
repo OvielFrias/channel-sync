@@ -134,7 +134,7 @@ function ChannelSyncApp() {
 
           {activeTab === 'trends' && <TrendsView timeRange={timeRange} />}
 
-          {activeTab === 'meta-ads' && <MetaAdsView />}
+          {activeTab === 'meta-ads' && <MetaAdsView onOpenSettings={() => setActiveTab('settings')} />}
 
           {activeTab === 'shopify' && <ShopifyView />}
 

@@ -1,14 +1,16 @@
 # Meta Ads connector (issue #19)
 
-One agency-level Meta Business system-user token, with only the `ads_read` permission, reads every
-client ad account shared with the agency's Business portfolio. An admin pastes it once in the app.
-It is checked with Meta, stored encrypted (`src/services/secret-box.ts`) on the single
-`MetaConnection` row, and never returned by GraphQL. Each client is then linked to its ad account
-from a dropdown. There is no OAuth install flow.
+One agency-level Meta token reads every client ad account shared with the agency's Business
+portfolio. An admin connects it once in Settings, either with "Connect with Facebook" (OAuth,
+scopes `ads_read` and `business_management`, token valid about 60 days) or by pasting a Business
+system user token (`ads_read`, never expires). The token is checked with Meta, stored encrypted
+(`src/services/secret-box.ts`) on the single `MetaConnection` row, and never returned by GraphQL.
+Each client is then linked to its ad account from a dropdown.
 
 ## How it fits together
 
-    Meta Ads page: connectMeta (admin)        -> Meta checks the token -> MetaConnection (encrypted)
+    Settings: startMetaOAuth (admin)          -> Facebook dialog -> GET /meta/callback -> long-lived token -> MetaConnection (encrypted, with expiresAt)
+    Settings: connectMeta (admin)             -> pasted system user token -> Meta checks it -> MetaConnection (encrypted)
     Client Accounts: metaAdAccounts (admin)   -> ad accounts the token can read, with the client each is linked to
                      linkMetaAdAccount (admin) -> Integration with Meta's timezone and currency
 
@@ -20,22 +22,31 @@ Files:
 - src/services/meta-insights.ts: Graph API client (pinned version), the agency token, daily insights, ad account listing and linking.
 - src/services/meta-metric-mapping.ts: `metaDailyBatch`, daily values to day-grain metric rows.
 - src/meta-resolvers.ts: the GraphQL operations above.
-- frontend: `MetaConnectionCard` on the Meta Ads page, and the Meta ad account picker in Client Accounts.
+- src/services/meta-oauth.ts: the signed `state`, the login dialog URL, and the callback (code -> short-lived -> long-lived token).
+- src/services/app-settings.ts: the Meta App ID and encrypted App Secret an admin saves in Settings (`AppSetting` row).
+- frontend: `MetaConnectionCard` and the app credentials form in Settings, and the Meta ad account picker in Client Accounts.
 - src/services/meta-ads.ts: the stub fixtures, still used by mock mode and the `metaAdsInsights` query.
 
 ## Connecting Meta (once)
 
-1. In `.env`, set `CREDENTIAL_ENCRYPTION_KEY` (`openssl rand -base64 32`) if it is not set already.
+1. On the server, set `CREDENTIAL_ENCRYPTION_KEY` (`openssl rand -base64 32`), `API_PUBLIC_URL` and
+   `FRONTEND_ORIGIN` (see RUN.md). The redirect URI is `<API_PUBLIC_URL>/meta/callback`.
 2. In Meta Business Settings for the agency's Business portfolio, make sure each client has shared
    its ad account with the agency (partner access).
 3. At developers.facebook.com, create an app of type Business and connect it to that portfolio.
-4. In Business Settings > Users > System users, add a system user. Assign it the client ad accounts
+   Add Facebook Login and paste the redirect URI from Settings into Valid OAuth Redirect URIs.
+4. As an admin, open Settings, enter the App ID and App Secret and click Save. The secret is write-only.
+5. Click "Connect with Facebook" and approve the dialog. Settings then shows the connected account,
+   how many ad accounts it can read, and when the token expires. Within 7 days of expiry it asks for
+   a reconnect, which issues a fresh 60-day token.
+
+Alternative for an agency that already has a Business system user (no expiry):
+
+1. In Business Settings > Users > System users, add a system user. Assign it the client ad accounts
    with view-only access (view performance), and assign it the app.
-5. Generate a token for the system user with only the `ads_read` permission and no expiry.
+2. Generate a token for the system user with only the `ads_read` permission and no expiry.
    Keep it out of chat, tickets and shell history.
-6. In the app, as an admin, open Meta Ads, paste the token into "Meta Business connection" and click
-   Connect. The card then shows the system user's name and how many ad accounts it can read.
-   "Replace token" swaps it later.
+3. In Settings, open "Advanced: paste a system user token", paste it and click Use token.
 
 ## Linking a client (per client)
 

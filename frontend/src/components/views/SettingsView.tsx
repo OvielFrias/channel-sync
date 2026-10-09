@@ -4,6 +4,7 @@ import { GET_APP_SETTINGS, UPDATE_META_APP_SETTINGS } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import type { AppSettings } from '../../types';
 import { IconMeta } from '../Icons';
+import { MetaConnectionCard } from '../MetaConnectionCard';
 
 const inputClass = 'w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none';
 
@@ -127,6 +128,8 @@ export function SettingsView() {
           </div>
         </form>
       </div>
+
+      <MetaConnectionCard canConnect={!!settings.metaAppId && settings.hasMetaAppSecret && !!settings.metaRedirectUri} />
     </div>
   );
 }

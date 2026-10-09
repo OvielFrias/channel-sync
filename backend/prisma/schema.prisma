@@ -178,6 +178,8 @@ model MetaConnection {
   encryptedAccessToken String
   // The system user's name as Meta reports it, shown in the app.
   name                 String
+  // When the token stops working. Null for system user tokens, which do not expire.
+  expiresAt            DateTime?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 }

@@ -1,6 +1,6 @@
 import { prisma } from '../prisma.js';
 import { badInput, boundedText } from '../access.js';
-import { encryptSecret } from './secret-box.js';
+import { decryptSecret, encryptSecret } from './secret-box.js';
 import { redirectUri } from './public-url.js';
 
 const SETTINGS_ID = 'instance';
@@ -9,6 +9,13 @@ const SETTINGS_ID = 'instance';
 export async function readAppSettings() {
   const row = await prisma.appSetting.findUnique({ where: { id: SETTINGS_ID } });
   return { metaAppId: row?.metaAppId ?? null, hasMetaAppSecret: !!row?.encryptedMetaAppSecret, metaRedirectUri: redirectUri('meta') };
+}
+
+/** The saved Meta app credentials, decrypted for the OAuth flow only. */
+export async function metaAppCredentials() {
+  const row = await prisma.appSetting.findUnique({ where: { id: SETTINGS_ID } });
+  if (!row?.metaAppId || !row.encryptedMetaAppSecret) return badInput('Save the Meta App ID and App Secret in Settings first');
+  return { appId: row.metaAppId, appSecret: decryptSecret(row.encryptedMetaAppSecret) };
 }
 
 /** Saves the Meta app credentials. Without `appSecret` the stored secret is kept, unless the App ID changes. */

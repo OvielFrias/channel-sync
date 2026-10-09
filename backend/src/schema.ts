@@ -118,7 +118,7 @@ export const typeDefs = /* GraphQL */ `
     cpa: Float!
     isMock: Boolean!
   }
-  type MetaConnection { connected: Boolean! name: String updatedAt: String }
+  type MetaConnection { connected: Boolean! name: String updatedAt: String expiresAt: String }
   # The App Secret is write-only: only whether one is saved is ever returned.
   type AppSettings { metaAppId: String hasMetaAppSecret: Boolean! metaRedirectUri: String }
   type MetaAdAccount { id: ID! name: String! currency: String! timezone: String! linkedClientId: ID }
@@ -228,6 +228,7 @@ export const typeDefs = /* GraphQL */ `
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
     updateMetaAppSettings(appId: String!, appSecret: String): AppSettings!
+    startMetaOAuth: String!
     connectMeta(accessToken: String!): MetaConnection!
     linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!

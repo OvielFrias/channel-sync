@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { buildAuthorizeUrl, completeInstall, isValidShopDomain, StoreNotRegisteredError } from './services/shopify-oauth.js';
+import { completeMetaOAuth } from './services/meta-oauth.js';
 
 // OAuth callbacks need plain HTTP redirects, which Apollo's GraphQL server does not
 // serve. A small separate server keeps GraphQL untouched and means only this port
@@ -40,11 +41,17 @@ const shopifyCallback: Route = async (req, res, url) => {
   send(res, 200, `Connected ${shop}. You can close this tab.`);
 };
 
+const metaCallback: Route = async (_req, res, url) => {
+  // Facebook sends the browser here; it goes straight on to the Settings page with a success or error flag.
+  res.writeHead(302, { Location: await completeMetaOAuth(url.searchParams) }).end();
+};
+
 const routes: Record<string, Route> = {
   'GET /shopify/health': health,
   'GET /meta/health': health,
   'GET /shopify/install': shopifyInstall,
   'GET /shopify/callback': shopifyCallback,
+  'GET /meta/callback': metaCallback,
 };
 
 export function createOAuthServer() {
