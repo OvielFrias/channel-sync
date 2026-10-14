@@ -16,6 +16,7 @@ import { admin, forbidden } from './access.js';
 import { metaDailyBatch } from './services/meta-metric-mapping.js';
 import { importMetrics } from './services/metric-import.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
+import cron from 'node-cron';
 
 function needAuth(ctx: Context): string {
   if (!ctx.userId) throw new GraphQLError('Unauthorized', { extensions: { code: 'UNAUTHENTICATED' } });
@@ -44,6 +45,45 @@ async function issueAuth(userId: string, email: string) {
 
 const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// Module-level syncMetaInsights function so it can be called from resolver methods
+export async function syncMetaInsights(_: unknown, args: { integrationId: string; isMock?: boolean }, ctx: Context) {
+  await admin(ctx);
+  const integration = await prisma.integration.findFirst({
+    where: { id: args.integrationId, platform: 'meta_ads', enabled: true },
+    select: { id: true, sourceAccountId: true, sourceTimezone: true },
+  });
+  if (!integration) return forbidden();
+  const insights = await getMetaAdsInsights();
+  const isMock = args.isMock ?? true;
+  const days = insights.map(i => {
+    const nextD = new Date(Date.parse(i.date + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+    return {
+      date: i.date,
+      periodStart: `${i.date}T00:00:00Z`,
+      periodEnd: `${nextD}T00:00:00Z`,
+      spend: i.spend.toFixed(2),
+      impressions: String(i.impressions),
+      clicks: String(i.clicks),
+      conversions: i.conversions.toFixed(6),
+      conversionValue: i.conversionValue.toFixed(2),
+    };
+  });
+  const batch = metaDailyBatch({
+    integrationId: integration.id,
+    sourceAccountId: integration.sourceAccountId,
+    currency: 'USD',
+    attributionKey: 'purchase:7d-click:1d-view:impression-time',
+    isMock,
+  }, days);
+  const result = await importMetrics(batch);
+  return result.imported;
+}
+
+
+
+
+
+
 export const resolvers = {
   Query: {
     ...clientQueries,
@@ -71,6 +111,45 @@ export const resolvers = {
   Mutation: {
     ...clientMutations,
     ...shopifyMutations,
+    sync_all: async (_: unknown, _args: { platform: string; days?: number }, ctx: Context) => {
+      const { platform = 'all', days = 30 } = _args;
+      
+      const results: Record<string, any> = { platform, days };
+      
+      if (platform === 'shopify' || platform === 'all') {
+        const integration = await prisma.integration.findFirst({
+          where: { platform: 'shopify', enabled: true },
+        });
+        if (integration) {
+          const orders = await shopifyMutations.syncShopifyOrders(_, 
+            { integrationId: integration.id, days }, ctx);
+          const daily = await shopifyMutations.syncShopifyDailyMetrics(_, 
+            { integrationId: integration.id, days }, ctx);
+          results.ordersSynced = orders.ordersSynced;
+          results.metricsImported = orders.metricsImported;
+          results.dailySynced = daily.daysSynced;
+          results.dailyMetricsImported = daily.metricsImported;
+          results.dailyRefundsImported = daily.refundsImported;
+        } else {
+          results.shopifyError = 'No Shopify integration enabled';
+        }
+      }
+      
+      if (platform === 'meta_ads' || platform === 'all') {
+        const integration = await prisma.integration.findFirst({
+          where: { platform: 'meta_ads', enabled: true },
+        });
+        if (integration) {
+          const result = await syncMetaInsights(_, 
+            { integrationId: integration.id, isMock: true }, ctx);
+          results.metaImported = result;
+        } else {
+          results.metaError = 'No Meta Ads integration enabled';
+        }
+      }
+      
+      return JSON.stringify(results);
+    },
     signup: async (_: unknown, args: { email: string; password: string }) => {
       if (!emailRe.test(args.email)) throw new GraphQLError('Invalid email');
       if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
@@ -130,38 +209,6 @@ export const resolvers = {
       });
       return { states: out.states, matrix: out.matrix, nextFromLast: JSON.stringify(out.nextFromLast) };
     },
-    syncMetaInsights: async (_: unknown, args: { integrationId: string; isMock?: boolean }, ctx: Context) => {
-      await admin(ctx);
-      const integration = await prisma.integration.findFirst({
-        where: { id: args.integrationId, platform: 'meta_ads', enabled: true },
-        select: { id: true, sourceAccountId: true, sourceTimezone: true },
-      });
-      if (!integration) return forbidden();
-      const insights = await getMetaAdsInsights();
-      const isMock = args.isMock ?? true;
-      const days = insights.map(i => {
-        const nextD = new Date(Date.parse(i.date + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
-        return {
-          date: i.date,
-          periodStart: `${i.date}T00:00:00Z`,
-          periodEnd: `${nextD}T00:00:00Z`,
-          spend: i.spend.toFixed(2),
-          impressions: String(i.impressions),
-          clicks: String(i.clicks),
-          conversions: i.conversions.toFixed(6),
-          conversionValue: i.conversionValue.toFixed(2),
-        };
-      });
-      const batch = metaDailyBatch({
-        integrationId: integration.id,
-        sourceAccountId: integration.sourceAccountId,
-        currency: 'USD',
-        attributionKey: 'purchase:7d-click:1d-view:impression-time',
-        isMock,
-      }, days);
-      const result = await importMetrics(batch);
-      return result.imported;
-    },
     seedDemoData: async (_: unknown, __: unknown, ctx: Context) => {
       // Allow if admin or if no users exist in database yet
       const userCount = await prisma.user.count();
@@ -173,3 +220,7 @@ export const resolvers = {
     },
   },
 };
+
+
+
+

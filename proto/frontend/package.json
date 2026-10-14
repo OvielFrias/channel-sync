@@ -12,6 +12,7 @@
   "dependencies": {
     "@apollo/client": "^4.2.12",
     "graphql": "^16.14.2",
+    "node-cron": "^4.6.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "recharts": "^3.10.1"

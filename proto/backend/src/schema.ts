@@ -143,7 +143,8 @@ export const typeDefs = /* GraphQL */ `
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
   }
 
-  type Mutation {
+type Mutation {
+    sync_all(platform: String!, days: Int = 30): String!
     createClient(name: String!, reportingTimezone: String!): Client!
     updateClient(id: ID!, name: String!, reportingTimezone: String!): Client!
     setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
