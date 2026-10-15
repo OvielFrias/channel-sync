@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
@@ -16,11 +16,26 @@ import { AdminView } from './components/views/AdminView';
 import { LoginPage } from './components/LoginPage';
 import type { ActiveTab, TimeRange, ThresholdRules } from './types';
 
+const activeTabs: ActiveTab[] = [
+  'overview',
+  'clients',
+  'trends',
+  'meta-ads',
+  'shopify',
+  'metrics-explorer',
+  'rules',
+  'math-lab',
+  'access',
+];
+
+function tabFromPath(pathname: string): ActiveTab {
+  const pathTab = pathname.replace(/^\/+/, '') as ActiveTab;
+  return activeTabs.includes(pathTab) ? pathTab : 'overview';
+}
+
 function ChannelSyncApp() {
   const { isLoggedIn, loading } = useAuth();
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
-    window.location.pathname === '/shopify' ? 'shopify' : 'overview',
-  );
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => tabFromPath(window.location.pathname));
   const [timeRange, setTimeRange] = useState<TimeRange>('30');
   const [isMockData, setIsMockData] = useState(true);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -36,6 +51,18 @@ function ChannelSyncApp() {
   const handleRefresh = () => {
     setRefreshKey((k) => k + 1);
   };
+
+  const handleSelectTab = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    const path = tab === 'overview' ? '/' : `/${tab}`;
+    window.history.pushState({ tab }, '', path);
+  };
+
+  useEffect(() => {
+    const handlePopState = () => setActiveTab(tabFromPath(window.location.pathname));
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const getTabMeta = () => {
     switch (activeTab) {
@@ -104,7 +131,7 @@ function ChannelSyncApp() {
       {/* Navigation Sidebar */}
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         onOpenAuth={() => setShowAuthModal(true)}
         onRefreshData={handleRefresh}
       />
@@ -127,10 +154,10 @@ function ChannelSyncApp() {
             <OverviewView
               timeRange={timeRange}
               isMockData={isMockData}
-              onSelectTab={setActiveTab}
+              onSelectTab={handleSelectTab}
               rules={rules}
               onChangeRules={setRules}
-              onAddClient={() => setActiveTab('clients')}
+              onAddClient={() => handleSelectTab('clients')}
             />
           )}
 
