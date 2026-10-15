@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { GET_CLIENTS, GET_META_INSIGHTS } from '../../lib/graphql';
-import type { Client, TimeRange, ThresholdRules, AlertItem, MetaAdsInsight } from '../../types';
+import type { Client, ThresholdRules, AlertItem, MetaAdsInsight } from '../../types';
 import { KpiStrip } from '../KpiStrip';
 import { ClientHealthGrid, type ClientDataCard } from '../ClientHealthGrid';
 import { TrendOverlayChart, type DailyPoint } from '../TrendOverlayChart';
@@ -9,20 +9,13 @@ import { AlertsFeed } from '../AlertsFeed';
 import { ThresholdRulesCard } from '../ThresholdRulesCard';
 
 interface OverviewViewProps {
-  timeRange: TimeRange;
-  isMockData: boolean;
   onSelectTab: (tab: any) => void;
   rules: ThresholdRules;
   onChangeRules: (rules: ThresholdRules) => void;
   onAddClient: () => void;
 }
 
-export function OverviewView({
-  timeRange: _timeRange,
-  isMockData: _isMockData,
-  rules,
-  onChangeRules,
-}: OverviewViewProps) {
+export function OverviewView({ rules, onChangeRules }: OverviewViewProps) {
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
 
   // Query Clients

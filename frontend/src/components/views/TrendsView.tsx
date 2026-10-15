@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { GET_CLIENTS, GET_META_INSIGHTS } from '../../lib/graphql';
-import type { Client, MetaAdsInsight, TimeRange } from '../../types';
+import type { Client, MetaAdsInsight } from '../../types';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -15,11 +15,7 @@ import {
   Legend,
 } from 'recharts';
 
-interface TrendsViewProps {
-  timeRange: TimeRange;
-}
-
-export function TrendsView({ timeRange: _timeRange }: TrendsViewProps) {
+export function TrendsView() {
   const [selectedClientId, setSelectedClientId] = useState<string>('all');
   const [primaryMetric, setPrimaryMetric] = useState<'revenue' | 'conversionValue' | 'roas'>('revenue');
   const [secondaryMetric, setSecondaryMetric] = useState<'spend' | 'clicks' | 'cpa'>('spend');

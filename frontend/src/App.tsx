@@ -1,9 +1,8 @@
-import { useState } from 'react';
-import { AuthProvider } from './context/AuthContext';
-import { Sidebar } from './components/Sidebar';
-import { TopBar } from './components/TopBar';
-import { AuthModal } from './components/AuthModal';
-import { ChatWidget } from './components/ChatWidget';
+import { useEffect, useState } from 'react';
+import { RotateCw } from 'lucide-react';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { MobileNav, Sidebar } from './components/Sidebar';
+import { AuthDialog, SignInForm } from './components/AuthModal';
 import { OverviewView } from './components/views/OverviewView';
 import { ClientAccountsView } from './components/views/ClientAccountsView';
 import { TrendsView } from './components/views/TrendsView';
@@ -13,138 +12,183 @@ import { MetricsExplorerView } from './components/views/MetricsExplorerView';
 import { RulesView } from './components/views/RulesView';
 import { MathLabView } from './components/views/MathLabView';
 import { AdminView } from './components/views/AdminView';
-import type { ActiveTab, TimeRange, ThresholdRules } from './types';
+import type { ActiveTab, ThresholdRules } from './types';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { PageHeader } from '@/components/ui/page-header';
+import { Skeleton } from '@/components/ui/skeleton';
+
+const PATH_BY_TAB: Record<ActiveTab, string> = {
+  overview: '/',
+  clients: '/clients',
+  trends: '/trends',
+  rules: '/rules',
+  shopify: '/shopify',
+  'meta-ads': '/meta-ads',
+  'metrics-explorer': '/metrics',
+  'math-lab': '/analysis',
+  access: '/access',
+};
+
+const TAB_BY_PATH = new Map<string, ActiveTab>(
+  Object.entries(PATH_BY_TAB).map(([tab, path]) => [path, tab] as [string, ActiveTab]),
+);
+
+const TAB_META: Record<ActiveTab, { title: string; description: string }> = {
+  overview: { title: 'Overview', description: 'Which client accounts need attention right now.' },
+  clients: {
+    title: 'Clients',
+    description: 'Manage client accounts and their Shopify and Meta Ads connections.',
+  },
+  trends: {
+    title: 'Trends',
+    description: 'Track spend, revenue, and ROAS over time across your clients.',
+  },
+  rules: {
+    title: 'Alerts & rules',
+    description: 'Set the thresholds that decide when an account needs attention.',
+  },
+  shopify: { title: 'Shopify', description: 'Browse store orders and keep Shopify data in sync.' },
+  'meta-ads': { title: 'Meta Ads', description: 'Review ad performance and sync Meta Ads insights.' },
+  'metrics-explorer': {
+    title: 'Metrics explorer',
+    description: 'Inspect the normalized metrics behind the dashboard.',
+  },
+  'math-lab': {
+    title: 'Analysis lab',
+    description: 'Run quick statistical analysis on your datasets.',
+  },
+  access: { title: 'Access & roles', description: 'Control which clients each user can see.' },
+};
+
+function tabFromPath(path: string): ActiveTab {
+  return TAB_BY_PATH.get(path) ?? 'overview';
+}
 
 function ChannelSyncApp() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
-    window.location.pathname === '/shopify' ? 'shopify' : 'overview',
-  );
-  const [timeRange, setTimeRange] = useState<TimeRange>('30');
-  const [isMockData, setIsMockData] = useState(true);
-  const [showAuthModal, setShowAuthModal] = useState(false);
+  const { isLoggedIn, loading } = useAuth();
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => tabFromPath(window.location.pathname));
+  const [showAuthDialog, setShowAuthDialog] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
-  // Dynamic Threshold Rules
   const [rules, setRules] = useState<ThresholdRules>({
     roasDrop: 20,
     cpaCeiling: 35,
     stockDays: 14,
   });
 
-  const handleRefresh = () => {
-    setRefreshKey((k) => k + 1);
+  useEffect(() => {
+    const onPopState = () => setActiveTab(tabFromPath(window.location.pathname));
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigate = (tab: ActiveTab) => {
+    const path = PATH_BY_TAB[tab];
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setActiveTab(tab);
+    window.scrollTo({ top: 0 });
   };
 
-  const getTabMeta = () => {
+  const handleRefresh = () => setRefreshKey((key) => key + 1);
+  const openAuth = () => setShowAuthDialog(true);
+  const meta = TAB_META[activeTab];
+
+  const renderView = () => {
     switch (activeTab) {
       case 'overview':
-        return {
-          title: 'Multi-Client Intelligence Overview',
-          subtitle: 'Unified Shopify · Meta Ads · Klaviyo intelligence across active brand portfolios',
-        };
+        return (
+          <OverviewView
+            onSelectTab={navigate}
+            rules={rules}
+            onChangeRules={setRules}
+            onAddClient={() => navigate('clients')}
+          />
+        );
       case 'clients':
-        return {
-          title: 'Client Accounts & Platform Connections',
-          subtitle: 'Manage client profile boundaries, timezones, and external provider integrations',
-        };
+        return <ClientAccountsView />;
       case 'trends':
-        return {
-          title: 'Cross-Platform Historical Trends',
-          subtitle: 'Overlay ad spend against store revenue across custom timeline granularities',
-        };
+        return <TrendsView />;
       case 'meta-ads':
-        return {
-          title: 'Meta Ads Connector Stub',
-          subtitle: 'Live verification for query metaAdsInsights and standardized metric mapping',
-        };
+        return <MetaAdsView />;
       case 'shopify':
-        return {
-          title: 'Shopify Connector Hub',
-          subtitle: 'Per-store OAuth distribution, live order ingestion, and syncShopifyOrders',
-        };
+        return <ShopifyView />;
       case 'metrics-explorer':
-        return {
-          title: 'Raw Normalized Metrics Explorer',
-          subtitle: 'Direct query inspector for SQLite Metric records and 64-bit scaled integer storage',
-        };
+        return <MetricsExplorerView />;
       case 'rules':
-        return {
-          title: 'Dynamic Threshold Rules & Anomaly Detection',
-          subtitle: 'Custom alert rules (ROAS drop %, CPA ceiling, stockout warnings) with live re-evaluation',
-        };
+        return <RulesView rules={rules} onChangeRules={setRules} />;
       case 'math-lab':
-        return {
-          title: 'Mathematical Analysis Lab',
-          subtitle: 'Descriptive stats, linear regression correlation, and Markov chain state transitions',
-        };
+        return <MathLabView />;
       case 'access':
-        return {
-          title: 'Role-Based Access Control',
-          subtitle: 'Verify Agency Administrator vs Scoped Client Account Manager permissions',
-        };
+        return <AdminView />;
     }
   };
 
-  const { title, subtitle } = getTabMeta();
-
   return (
-    <div className="flex min-h-screen bg-[#080b12] text-[#e8eefb]">
-      {/* Navigation Sidebar */}
+    <div className="flex min-h-screen bg-background text-foreground">
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        onOpenAuth={() => setShowAuthModal(true)}
+        onSelectTab={navigate}
+        onOpenAuth={openAuth}
         onRefreshData={handleRefresh}
       />
 
-      {/* Main Content Area */}
-      <main className="flex-1 min-w-0 p-6 lg:p-8">
-        <TopBar
-          title={title}
-          subtitle={subtitle}
-          timeRange={timeRange}
-          onTimeRangeChange={setTimeRange}
-          onRefresh={handleRefresh}
-          isMockData={isMockData}
-          onToggleMockData={() => setIsMockData(!isMockData)}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <MobileNav
+          activeTab={activeTab}
+          onSelectTab={navigate}
+          onOpenAuth={openAuth}
+          onRefreshData={handleRefresh}
         />
 
-        {/* Dynamic View Content */}
-        <div key={refreshKey}>
-          {activeTab === 'overview' && (
-            <OverviewView
-              timeRange={timeRange}
-              isMockData={isMockData}
-              onSelectTab={setActiveTab}
-              rules={rules}
-              onChangeRules={setRules}
-              onAddClient={() => setActiveTab('clients')}
-            />
-          )}
+        <main className="flex-1 min-w-0">
+          <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+            {!isLoggedIn ? (
+              loading ? (
+                <div className="flex min-h-[60vh] items-center justify-center">
+                  <Skeleton className="h-8 w-40" />
+                </div>
+              ) : (
+                <div className="flex min-h-[60vh] items-center justify-center">
+                  <Card className="w-full max-w-sm">
+                    <CardHeader>
+                      <CardTitle>Sign in to ChannelSync</CardTitle>
+                      <CardDescription>
+                        Use your agency account or a demo account to continue.
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                      <SignInForm />
+                    </CardContent>
+                  </Card>
+                </div>
+              )
+            ) : (
+              <div className="space-y-6">
+                <PageHeader
+                  title={meta.title}
+                  description={meta.description}
+                  actions={
+                    <Button
+                      variant="outline"
+                      size="icon-md"
+                      onClick={handleRefresh}
+                      aria-label="Refresh"
+                    >
+                      <RotateCw className="size-4" />
+                    </Button>
+                  }
+                />
+                <div key={refreshKey}>{renderView()}</div>
+              </div>
+            )}
+          </div>
+        </main>
+      </div>
 
-          {activeTab === 'clients' && <ClientAccountsView />}
-
-          {activeTab === 'trends' && <TrendsView timeRange={timeRange} />}
-
-          {activeTab === 'meta-ads' && <MetaAdsView />}
-
-          {activeTab === 'shopify' && <ShopifyView />}
-
-          {activeTab === 'metrics-explorer' && <MetricsExplorerView />}
-
-          {activeTab === 'rules' && <RulesView rules={rules} onChangeRules={setRules} />}
-
-          {activeTab === 'math-lab' && <MathLabView />}
-
-          {activeTab === 'access' && <AdminView />}
-        </div>
-      </main>
-
-      {/* Chat Widget - hidden, kept as deadcode */}
-      {false && <ChatWidget />}
-
-      {/* Authentication Modal */}
-      <AuthModal isOpen={showAuthModal} onClose={() => setShowAuthModal(false)} />
+      <AuthDialog isOpen={showAuthDialog} onClose={() => setShowAuthDialog(false)} />
     </div>
   );
 }
