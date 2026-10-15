@@ -1,13 +1,31 @@
-import { ApolloClient, HttpLink, InMemoryCache, from } from '@apollo/client';
+import { ApolloClient, CombinedGraphQLErrors, HttpLink, InMemoryCache, from } from '@apollo/client';
 import { SetContextLink } from '@apollo/client/link/context';
+import { ErrorLink } from '@apollo/client/link/error';
+import { from as fromPromise, mergeMap, throwError } from 'rxjs';
+import { getAccessToken, hasRefreshToken, hasUnauthenticated, refreshSession } from './session';
 
-const http = new HttpLink({ uri: import.meta.env.VITE_GRAPHQL_URL ?? 'http://localhost:4000/' });
+export const uri = import.meta.env.VITE_GRAPHQL_URL ?? 'http://localhost:4000/';
+const http = new HttpLink({ uri });
 const auth = new SetContextLink(({ headers }) => {
-  const token = localStorage.getItem('accessToken');
+  const token = getAccessToken();
   return { headers: { ...headers, authorization: token ? `Bearer ${token}` : '' } };
 });
 
+// Login, signup and refresh never trigger a renewal of their own.
+const NO_RETRY = new Set(['Login', 'Signup', 'Refresh']);
+
+// Access tokens last minutes; on an UNAUTHENTICATED reply, renew once and replay the request.
+const renew = new ErrorLink(({ error, operation, forward }) => {
+  if (!CombinedGraphQLErrors.is(error) || !hasUnauthenticated(error.errors)) return;
+  if (NO_RETRY.has(operation.operationName ?? '') || operation.getContext().retriedAfterRefresh || !hasRefreshToken()) return;
+  return fromPromise(refreshSession(uri)).pipe(mergeMap(ok => {
+    if (!ok) return throwError(() => error);
+    operation.setContext({ retriedAfterRefresh: true });
+    return forward(operation);
+  }));
+});
+
 export const apollo = new ApolloClient({
-  link: from([auth, http]),
+  link: from([renew, auth, http]),
   cache: new InMemoryCache(),
 });
