@@ -172,7 +172,6 @@ export interface AlertItem {
   message: string;
 }
 
-export type TimeRange = '7' | '14' | '30' | 'ytd';
 export type ActiveTab =
   | 'overview'
   | 'clients'

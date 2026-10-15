@@ -1,7 +1,6 @@
 import { useState, useMemo } from 'react';
 import { useQuery } from '@apollo/client/react';
-import { GET_CLIENTS, GET_META_INSIGHTS } from '../../lib/graphql';
-import type { Client, MetaAdsInsight } from '../../types';
+import { TrendingUp } from 'lucide-react';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -14,11 +13,79 @@ import {
   CartesianGrid,
   Legend,
 } from 'recharts';
+import { GET_CLIENTS, GET_META_INSIGHTS } from '../../lib/graphql';
+import type { Client, MetaAdsInsight } from '../../types';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
+import { Label } from '@/components/ui/label';
+import { Stat } from '@/components/ui/stat';
+import { EmptyState } from '@/components/ui/empty-state';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+
+type PrimaryMetric = 'revenue' | 'conversionValue' | 'roas';
+type SecondaryMetric = 'spend' | 'clicks' | 'cpa';
+
+const PRIMARY_LABEL: Record<PrimaryMetric, string> = {
+  revenue: 'Shopify revenue',
+  conversionValue: 'Conversion value',
+  roas: 'Blended ROAS',
+};
+
+const SECONDARY_LABEL: Record<SecondaryMetric, string> = {
+  spend: 'Meta ad spend',
+  clicks: 'Ad clicks',
+  cpa: 'Cost per acquisition',
+};
+
+// Consistent colour per metric (chart-4 is shared by spend/cpa, which never plot together).
+const METRIC_COLOR: Record<PrimaryMetric | SecondaryMetric, string> = {
+  revenue: 'var(--chart-1)',
+  conversionValue: 'var(--chart-2)',
+  roas: 'var(--chart-3)',
+  spend: 'var(--chart-4)',
+  clicks: 'var(--chart-5)',
+  cpa: 'var(--chart-4)',
+};
+
+const TOGGLES: { key: PrimaryMetric | SecondaryMetric; label: string; role: 'primary' | 'secondary' }[] = [
+  { key: 'revenue', label: 'Shopify Revenue', role: 'primary' },
+  { key: 'spend', label: 'Meta Ad Spend', role: 'secondary' },
+  { key: 'conversionValue', label: 'Conversion Value', role: 'primary' },
+  { key: 'roas', label: 'ROAS', role: 'primary' },
+  { key: 'cpa', label: 'CPA', role: 'secondary' },
+  { key: 'clicks', label: 'Clicks', role: 'secondary' },
+];
+
+function ChartTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="rounded-lg border bg-card px-3 py-2 text-xs shadow-md">
+      <div className="mb-1.5 font-medium">{label}</div>
+      <div className="space-y-1">
+        {payload.map((entry: any) => (
+          <div key={entry.dataKey} className="flex items-center gap-2">
+            <span className="size-2 rounded-full" style={{ background: entry.color }} />
+            <span className="text-muted-foreground">{entry.name}</span>
+            <span className="ml-auto font-mono tabular-nums">{entry.value}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function TrendsView() {
   const [selectedClientId, setSelectedClientId] = useState<string>('all');
-  const [primaryMetric, setPrimaryMetric] = useState<'revenue' | 'conversionValue' | 'roas'>('revenue');
-  const [secondaryMetric, setSecondaryMetric] = useState<'spend' | 'clicks' | 'cpa'>('spend');
+  const [primaryMetric, setPrimaryMetric] = useState<PrimaryMetric>('revenue');
+  const [secondaryMetric, setSecondaryMetric] = useState<SecondaryMetric>('spend');
 
   const { data: clientsData } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
     variables: { limit: 100 },
@@ -36,7 +103,6 @@ export function TrendsView() {
       const dt = new Date(d.date + 'T00:00:00Z');
       const label = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
-      // Simulated client multiplier or specific client
       let multiplier = selectedClientId === 'all' ? 3 : 1;
       if (selectedClientId && selectedClientId !== 'all') {
         const idx = clients.findIndex((c) => c.id === selectedClientId);
@@ -55,7 +121,6 @@ export function TrendsView() {
         revenue,
         conversionValue: Number((d.conversionValue * multiplier).toFixed(2)),
         clicks: Math.round(d.clicks * multiplier),
-        impressions: Math.round(d.impressions * multiplier),
         conversions: Number((d.conversions * multiplier).toFixed(1)),
         roas,
         cpa,
@@ -63,200 +128,210 @@ export function TrendsView() {
     });
   }, [metaInsights, selectedClientId, clients]);
 
-  // Aggregate summary
   const totals = useMemo(() => {
     const totalSpend = trendData.reduce((acc, d) => acc + d.spend, 0);
     const totalRev = trendData.reduce((acc, d) => acc + d.revenue, 0);
     const avgRoas = totalSpend > 0 ? totalRev / totalSpend : 0;
-    const totalConversions = trendData.reduce((acc, d) => acc + d.conversions, 0);
-    const avgCpa = totalConversions > 0 ? totalSpend / totalConversions : 0;
-    return { totalSpend, totalRev, avgRoas, totalConversions, avgCpa };
+    return { totalSpend, totalRev, avgRoas };
   }, [trendData]);
 
   return (
     <div className="space-y-6">
-      {/* Header Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-4 shadow-md">
-        <div className="flex flex-wrap items-center gap-3">
-          <div>
-            <label className="block text-[10.5px] font-bold uppercase tracking-wider text-[#8b9cba]">
-              Select Client Scope
-            </label>
-            <select
+      {/* Scope & metric controls */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base font-semibold">Scope &amp; metrics</CardTitle>
+          <CardDescription>Compare a single client or the blended portfolio total.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="max-w-xs space-y-2">
+            <Label htmlFor="trends-scope">Client scope</Label>
+            <Select
+              id="trends-scope"
               value={selectedClientId}
               onChange={(e) => setSelectedClientId(e.target.value)}
-              className="mt-1 rounded-lg border border-[#23304a] bg-[#0c1120] px-3 py-1.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
             >
-              <option value="all">All Clients (Blended Total)</option>
+              <option value="all">Portfolio total (all clients)</option>
               {clients.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
-          <div>
-            <label className="block text-[10.5px] font-bold uppercase tracking-wider text-[#8b9cba]">
-              Primary Metric
-            </label>
-            <select
-              value={primaryMetric}
-              onChange={(e) => setPrimaryMetric(e.target.value as any)}
-              className="mt-1 rounded-lg border border-[#23304a] bg-[#0c1120] px-3 py-1.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            >
-              <option value="revenue">Shopify Revenue ($)</option>
-              <option value="conversionValue">Meta Conversion Value ($)</option>
-              <option value="roas">Blended ROAS (x)</option>
-            </select>
+          <div className="space-y-2">
+            <Label>Metrics</Label>
+            <div className="flex flex-wrap gap-2">
+              {TOGGLES.map((t) => {
+                const active =
+                  t.role === 'primary' ? primaryMetric === t.key : secondaryMetric === t.key;
+                return (
+                  <Button
+                    key={t.key}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'default' : 'outline'}
+                    aria-pressed={active}
+                    onClick={() =>
+                      t.role === 'primary'
+                        ? setPrimaryMetric(t.key as PrimaryMetric)
+                        : setSecondaryMetric(t.key as SecondaryMetric)
+                    }
+                  >
+                    {t.label}
+                  </Button>
+                );
+              })}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Revenue, conversion value and ROAS plot as a filled series on the left axis; spend,
+              clicks and CPA plot as bars. ROAS is always overlaid on the right axis.
+            </p>
           </div>
+        </CardContent>
+      </Card>
 
-          <div>
-            <label className="block text-[10.5px] font-bold uppercase tracking-wider text-[#8b9cba]">
-              Secondary Metric
-            </label>
-            <select
-              value={secondaryMetric}
-              onChange={(e) => setSecondaryMetric(e.target.value as any)}
-              className="mt-1 rounded-lg border border-[#23304a] bg-[#0c1120] px-3 py-1.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            >
-              <option value="spend">Meta Ad Spend ($)</option>
-              <option value="clicks">Ad Clicks</option>
-              <option value="cpa">Cost Per Acquisition ($)</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Summary Chips */}
-        <div className="flex items-center gap-4 text-xs">
-          <div>
-            <span className="text-[#8b9cba]">Total Spend: </span>
-            <strong className="text-white">${totals.totalSpend.toLocaleString()}</strong>
-          </div>
-          <div>
-            <span className="text-[#8b9cba]">Total Revenue: </span>
-            <strong className="text-[#7ff0bd]">${totals.totalRev.toLocaleString()}</strong>
-          </div>
-          <div>
-            <span className="text-[#8b9cba]">Avg ROAS: </span>
-            <strong className="text-[#ffd08a]">{totals.avgRoas.toFixed(2)}x</strong>
-          </div>
-        </div>
+      {/* Summary */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Stat label="Total spend" value={`$${totals.totalSpend.toLocaleString()}`} />
+        <Stat label="Total revenue" value={`$${totals.totalRev.toLocaleString()}`} />
+        <Stat label="Avg ROAS" value={`${totals.avgRoas.toFixed(2)}x`} />
       </div>
 
-      {/* Main Chart */}
-      <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-        <h2 className="mb-4 text-sm font-semibold text-white">
-          Historical Cross-Platform Timeline Analysis
-        </h2>
+      {/* Overlay chart */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base font-semibold">Cross-platform timeline</CardTitle>
+          <CardDescription>
+            {PRIMARY_LABEL[primaryMetric]} vs {SECONDARY_LABEL[secondaryMetric]}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {trendData.length === 0 ? (
+            <EmptyState
+              icon={<TrendingUp />}
+              title="No trend data"
+              description="Sync Meta Ads insights to see day-by-day trends here."
+            />
+          ) : (
+            <div className="h-[280px] w-full sm:h-[360px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart
+                  data={trendData}
+                  margin={{ top: 10, right: 8, left: 0, bottom: 0 }}
+                  barCategoryGap="20%"
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    stroke="var(--border)"
+                    tick={{ fill: 'var(--muted-foreground)', fontSize: 12 }}
+                    tickMargin={8}
+                  />
+                  <YAxis
+                    yAxisId="left"
+                    stroke="var(--border)"
+                    tick={{ fill: 'var(--muted-foreground)', fontSize: 12 }}
+                    tickFormatter={(v) => (v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`)}
+                    width={48}
+                  />
+                  <YAxis
+                    yAxisId="right"
+                    orientation="right"
+                    stroke="var(--border)"
+                    tick={{ fill: 'var(--muted-foreground)', fontSize: 12 }}
+                    width={40}
+                  />
+                  <Tooltip content={ChartTooltip} cursor={{ fill: 'var(--muted)', opacity: 0.4 }} />
+                  <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12, paddingTop: 8 }} />
 
-        <div className="h-80 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart
-              data={trendData}
-              margin={{ top: 10, right: 20, left: 0, bottom: 0 }}
-              barCategoryGap="20%"
-            >
-              <defs>
-                <linearGradient id="trendRevGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#2fd48a" stopOpacity={0.4} />
-                  <stop offset="95%" stopColor="#2fd48a" stopOpacity={0.0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1f2a40" vertical={false} />
-              <XAxis dataKey="label" stroke="#5d6d8a" tick={{ fill: '#8b9cba', fontSize: 11 }} />
-              <YAxis
-                yAxisId="left"
-                stroke="#5d6d8a"
-                tick={{ fill: '#8b9cba', fontSize: 11 }}
-                tickFormatter={(v) => (v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`)}
-              />
-              <YAxis
-                yAxisId="right"
-                orientation="right"
-                stroke="#5d6d8a"
-                tick={{ fill: '#8b9cba', fontSize: 11 }}
-              />
-              <Tooltip
-                contentStyle={{ backgroundColor: '#0f1524', borderColor: '#23304a', borderRadius: '8px', fontSize: '12px' }}
-              />
-              <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
+                  <Area
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey={primaryMetric}
+                    name={PRIMARY_LABEL[primaryMetric]}
+                    stroke={METRIC_COLOR[primaryMetric]}
+                    fill={METRIC_COLOR[primaryMetric]}
+                    fillOpacity={0.15}
+                    strokeWidth={2}
+                  />
+                  <Bar
+                    yAxisId="left"
+                    dataKey={secondaryMetric}
+                    name={SECONDARY_LABEL[secondaryMetric]}
+                    fill={METRIC_COLOR[secondaryMetric]}
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={56}
+                  />
+                  <Line
+                    yAxisId="right"
+                    type="monotone"
+                    dataKey="roas"
+                    name="ROAS (x)"
+                    stroke={METRIC_COLOR.roas}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
-              <Area
-                yAxisId="left"
-                type="monotone"
-                dataKey={primaryMetric}
-                name={primaryMetric.toUpperCase()}
-                stroke="#2fd48a"
-                strokeWidth={2}
-                fill="url(#trendRevGrad)"
-              />
-              <Bar
-                yAxisId="left"
-                dataKey={secondaryMetric}
-                name={secondaryMetric.toUpperCase()}
-                fill="#4f8cff"
-                radius={[4, 4, 0, 0]}
-                maxBarSize={56}
-              />
-              <Line
-                yAxisId="right"
-                type="monotone"
-                dataKey="roas"
-                name="ROAS (x)"
-                stroke="#ffd08a"
-                strokeWidth={2}
-                dot={{ r: 3 }}
-              />
-            </ComposedChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Tabular Data View */}
-      <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-        <h3 className="mb-3 text-sm font-semibold text-white">Granular Daily Observations</h3>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-[#23304a] text-[#8b9cba]">
-              <tr>
-                <th className="py-2.5 font-medium">Date</th>
-                <th className="py-2.5 text-right font-medium">Meta Spend</th>
-                <th className="py-2.5 text-right font-medium">Shopify Rev</th>
-                <th className="py-2.5 text-right font-medium">ROAS</th>
-                <th className="py-2.5 text-right font-medium">CPA</th>
-                <th className="py-2.5 text-right font-medium">Clicks</th>
-                <th className="py-2.5 text-right font-medium">Conversions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#1a2438]">
-              {trendData.map((d) => (
-                <tr key={d.date} className="hover:bg-[#151d2e]/50">
-                  <td className="py-2 font-medium text-white">{d.date}</td>
-                  <td className="py-2 text-right tabular-nums text-[#8b9cba]">
-                    ${d.spend.toFixed(2)}
-                  </td>
-                  <td className="py-2 text-right font-semibold tabular-nums text-[#7ff0bd]">
-                    ${d.revenue.toFixed(2)}
-                  </td>
-                  <td className="py-2 text-right font-bold tabular-nums text-[#ffd08a]">
-                    {d.roas}x
-                  </td>
-                  <td className="py-2 text-right tabular-nums text-white">
-                    ${d.cpa.toFixed(2)}
-                  </td>
-                  <td className="py-2 text-right tabular-nums text-[#8b9cba]">
-                    {d.clicks.toLocaleString()}
-                  </td>
-                  <td className="py-2 text-right tabular-nums text-[#8b9cba]">
-                    {d.conversions}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      {/* Daily observations */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base font-semibold">Daily observations</CardTitle>
+          <CardDescription>Granular day-by-day metrics for the selected scope.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {trendData.length === 0 ? (
+            <EmptyState
+              title="No observations"
+              description="There is no daily data for this selection yet."
+            />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Date</TableHead>
+                  <TableHead className="text-right">Meta spend</TableHead>
+                  <TableHead className="text-right">Shopify rev</TableHead>
+                  <TableHead className="text-right">ROAS</TableHead>
+                  <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
+                  <TableHead className="hidden text-right md:table-cell">Clicks</TableHead>
+                  <TableHead className="hidden text-right md:table-cell">Conversions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {trendData.map((d) => (
+                  <TableRow key={d.date}>
+                    <TableCell className="font-medium whitespace-nowrap">{d.date}</TableCell>
+                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      ${d.spend.toFixed(2)}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">
+                      ${d.revenue.toFixed(2)}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">{d.roas}x</TableCell>
+                    <TableCell className="hidden text-right font-mono tabular-nums sm:table-cell">
+                      ${d.cpa.toFixed(2)}
+                    </TableCell>
+                    <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
+                      {d.clicks.toLocaleString()}
+                    </TableCell>
+                    <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
+                      {d.conversions}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

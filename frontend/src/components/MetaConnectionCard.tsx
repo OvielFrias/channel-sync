@@ -1,7 +1,14 @@
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { GET_META_CONNECTION, CONNECT_META, GET_META_AD_ACCOUNTS } from '../lib/graphql';
 import type { MetaAdAccount, MetaConnection } from '../types';
+import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 // Admin-only: the agency's Meta system-user token, entered once. The token is
 // write-only: the server checks it with Meta, stores it encrypted, and never returns it.
@@ -16,13 +23,16 @@ export function MetaConnectionCard() {
     GET_META_AD_ACCOUNTS,
     { skip: !connection?.connected },
   );
-  const [connectMeta, { loading }] = useMutation(CONNECT_META, { refetchQueries: [GET_META_AD_ACCOUNTS] });
+  const [connectMeta, { loading }] = useMutation(CONNECT_META, {
+    refetchQueries: [GET_META_AD_ACCOUNTS],
+  });
+  const accounts = accountsData?.metaAdAccounts ?? [];
 
-  const handleConnect = async (e: React.FormEvent) => {
+  const handleConnect = async (e: FormEvent) => {
     e.preventDefault();
     if (!token.trim()) return;
     try {
-      setStatus('Checking the token with Meta...');
+      setStatus('Checking the token with Meta…');
       await connectMeta({ variables: { accessToken: token.trim() } });
       setToken('');
       setEditing(false);
@@ -35,66 +45,118 @@ export function MetaConnectionCard() {
   };
 
   const showForm = !connection?.connected || editing;
+  const isError = status?.startsWith('Error');
   return (
-    <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold text-white">Meta Business connection</h3>
-          {connection?.connected ? (
-            <p className="mt-1 text-xs text-[#8b9cba]">
-              Connected as <span className="text-[#cfe0ff]">{connection.name}</span>
-              {accountsData && ` · ${accountsData.metaAdAccounts.length} ad accounts available`}
-            </p>
-          ) : (
-            <p className="mt-1 text-xs text-[#8b9cba]">
-              Not connected. Paste the agency's system user token (ads_read) to read client ad accounts.
-            </p>
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <CardTitle>Meta Business connection</CardTitle>
+              <Badge variant={connection?.connected ? 'success' : 'secondary'}>
+                {connection?.connected ? 'Connected' : 'Not connected'}
+              </Badge>
+            </div>
+            {connection?.connected ? (
+              <CardDescription>
+                Connected as <span className="text-foreground">{connection.name}</span>
+                {` · ${accounts.length} ad accounts available`}
+              </CardDescription>
+            ) : (
+              <CardDescription>
+                Not connected. Paste the agency&apos;s system user token (ads_read) to read client ad
+                accounts.
+              </CardDescription>
+            )}
+            {accountsError && <p className="text-sm text-destructive">{accountsError.message}</p>}
+          </div>
+          {connection?.connected && !editing && (
+            <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+              Replace token
+            </Button>
           )}
-          {accountsError && <p className="mt-1 text-xs text-[#ff9aa4]">{accountsError.message}</p>}
         </div>
-        {connection?.connected && !editing && (
-          <button
-            onClick={() => setEditing(true)}
-            className="rounded-lg border border-[#23304a] bg-[#111827] px-3 py-1.5 text-xs font-semibold text-[#8b9cba] hover:text-white"
-          >
-            Replace token
-          </button>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {showForm && (
+          <form onSubmit={handleConnect} className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="flex-1 space-y-1.5">
+              <Label htmlFor="meta-token">System user access token</Label>
+              <Input
+                id="meta-token"
+                type="password"
+                autoComplete="off"
+                placeholder="System user access token"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                required
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button type="submit" disabled={loading}>
+                {loading ? 'Connecting…' : 'Connect'}
+              </Button>
+              {editing && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setEditing(false);
+                    setToken('');
+                    setStatus(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+              )}
+            </div>
+          </form>
         )}
-      </div>
 
-      {showForm && (
-        <form onSubmit={handleConnect} className="mt-4 flex flex-wrap items-center gap-2">
-          <input
-            type="password"
-            autoComplete="off"
-            placeholder="System user access token"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            className="min-w-[260px] flex-1 rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            required
-          />
-          <button
-            type="submit"
-            disabled={loading}
-            className="rounded-lg bg-[#4f8cff] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3b79ee] disabled:opacity-50"
+        {status && (
+          <p
+            className={cn(
+              'rounded-lg border p-3 text-sm',
+              isError
+                ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                : 'border-border bg-muted text-muted-foreground',
+            )}
           >
-            {loading ? 'Connecting...' : 'Connect'}
-          </button>
-          {editing && (
-            <button
-              type="button"
-              onClick={() => { setEditing(false); setToken(''); setStatus(null); }}
-              className="rounded-lg px-3 py-2 text-xs font-medium text-[#8b9cba] hover:text-white"
-            >
-              Cancel
-            </button>
-          )}
-        </form>
-      )}
+            {status}
+          </p>
+        )}
 
-      {status && (
-        <div className="mt-3 rounded-lg border border-[#4f8cff]/40 bg-[#4f8cff]/10 p-3 text-xs text-[#cfe0ff]">{status}</div>
-      )}
-    </div>
+        {connection?.connected && accounts.length > 0 && (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Ad account</TableHead>
+                <TableHead className="hidden sm:table-cell">ID</TableHead>
+                <TableHead className="hidden md:table-cell">Currency</TableHead>
+                <TableHead>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {accounts.map((account) => (
+                <TableRow key={account.id}>
+                  <TableCell className="font-medium">{account.name}</TableCell>
+                  <TableCell className="hidden font-mono text-muted-foreground sm:table-cell">
+                    {account.id}
+                  </TableCell>
+                  <TableCell className="hidden text-muted-foreground md:table-cell">
+                    {account.currency}
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={account.linkedClientId ? 'secondary' : 'outline'}>
+                      {account.linkedClientId ? 'Linked' : 'Available'}
+                    </Badge>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+    </Card>
   );
 }

@@ -1,8 +1,28 @@
 import { useState } from 'react';
 import { useQuery } from '@apollo/client/react';
+import { Play, RotateCcw } from 'lucide-react';
 import { GET_CLIENTS, GET_INTEGRATIONS, GET_METRICS } from '../../lib/graphql';
 import type { Client, Integration, Metric } from '../../types';
-import { IconDatabase, IconRefresh } from '../Icons';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
+import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
+import { EmptyState } from '@/components/ui/empty-state';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+
+function iso(offsetDays: number): string {
+  return `${new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10)}T00:00:00Z`;
+}
 
 function unscale(valueScaled: string, scale: number): string {
   if (scale === 0) return valueScaled;
@@ -24,21 +44,13 @@ export function MetricsExplorerView() {
   const [currency, setCurrency] = useState('USD');
   const [isMock, setIsMock] = useState(false);
 
-  const [from, setFrom] = useState(() => {
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000);
-    return `${thirtyDaysAgo.toISOString().slice(0, 10)}T00:00:00Z`;
-  });
-  const [to, setTo] = useState(() => {
-    const tomorrow = new Date(Date.now() + 86400000);
-    return `${tomorrow.toISOString().slice(0, 10)}T00:00:00Z`;
-  });
+  const [from, setFrom] = useState(() => iso(-30));
+  const [to, setTo] = useState(() => iso(1));
 
-  // Client query
   const { data: clientsData } = useQuery<{ clients: Client[] }>(GET_CLIENTS);
   const clients = clientsData?.clients ?? [];
   const effectiveClientId = selectedClientId || (clients[0]?.id ?? '');
 
-  // Integrations query
   const { data: intData } = useQuery<{ integrations: Integration[] }>(GET_INTEGRATIONS, {
     variables: { clientId: effectiveClientId },
     skip: !effectiveClientId,
@@ -46,7 +58,6 @@ export function MetricsExplorerView() {
   const integrations = intData?.integrations ?? [];
   const effectiveIntegrationId = selectedIntegrationId || (integrations[0]?.id ?? '');
 
-  // Adjust defaults when metricKey changes
   const handleMetricKeyChange = (key: string) => {
     setMetricKey(key);
     if (key === 'impressions' || key === 'clicks' || key === 'order_count') {
@@ -68,7 +79,18 @@ export function MetricsExplorerView() {
     }
   };
 
-  // Metrics query
+  const resetFilters = () => {
+    setSelectedClientId('');
+    setSelectedIntegrationId('');
+    setMetricKey('ad_spend');
+    setGranularity('day');
+    setAttributionKey('none');
+    setCurrency('USD');
+    setIsMock(false);
+    setFrom(iso(-30));
+    setTo(iso(1));
+  };
+
   const {
     data: metricsData,
     loading: metricsLoading,
@@ -94,234 +116,219 @@ export function MetricsExplorerView() {
 
   return (
     <div className="space-y-6">
-      {/* Banner */}
-      <div className="rounded-xl border border-[#4f8cff]/30 bg-gradient-to-br from-[#10192d] to-[#0e1421] p-5 shadow-lg">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#4f8cff]/20 text-[#4f8cff]">
-              <IconDatabase className="h-6 w-6" />
+      {/* Query filters */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base font-semibold">Query parameters</CardTitle>
+          <CardDescription>
+            Inspect normalized <code className="font-mono">Metric</code> records directly from the
+            database.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-2">
+              <Label htmlFor="metric-client">Client</Label>
+              <Select
+                id="metric-client"
+                value={effectiveClientId}
+                onChange={(e) => {
+                  setSelectedClientId(e.target.value);
+                  setSelectedIntegrationId('');
+                }}
+              >
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
             </div>
-            <div>
-              <h2 className="text-lg font-bold text-white">Raw Normalized Metrics Explorer</h2>
-              <p className="text-xs text-[#8b9cba]">
-                Direct inspector for SQLite <code>Metric</code> records · Verifies 64-bit integer scaling &amp; DST day boundaries
-              </p>
+
+            <div className="space-y-2">
+              <Label htmlFor="metric-integration">Integration</Label>
+              <Select
+                id="metric-integration"
+                value={effectiveIntegrationId}
+                onChange={(e) => setSelectedIntegrationId(e.target.value)}
+              >
+                {integrations.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.platform} ({i.sourceAccountId})
+                  </option>
+                ))}
+              </Select>
             </div>
-          </div>
 
-          <button
-            onClick={() => refetch()}
-            className="flex items-center gap-1.5 rounded-lg border border-[#23304a] bg-[#111827] px-3 py-1.5 text-xs font-semibold text-[#cfe0ff] hover:bg-[#151d2e]"
-          >
-            <IconRefresh className="h-3.5 w-3.5" />
-            <span>Execute Query</span>
-          </button>
-        </div>
-      </div>
+            <div className="space-y-2">
+              <Label htmlFor="metric-key">Metric key</Label>
+              <Select
+                id="metric-key"
+                value={metricKey}
+                onChange={(e) => handleMetricKeyChange(e.target.value)}
+              >
+                <option value="ad_spend">ad_spend (Meta - Money)</option>
+                <option value="order_revenue">order_revenue (Shopify - Money)</option>
+                <option value="conversion_value">conversion_value (Meta - Money)</option>
+                <option value="conversions">conversions (Meta - Decimal Count)</option>
+                <option value="impressions">impressions (Meta - Integer Count)</option>
+                <option value="clicks">clicks (Meta - Integer Count)</option>
+                <option value="discount_amount">discount_amount (Shopify - Money)</option>
+                <option value="order_count">order_count (Shopify - Integer Count)</option>
+                <option value="refund_amount">refund_amount (Shopify - Money)</option>
+              </Select>
+            </div>
 
-      {/* Query Filter Builder */}
-      <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-        <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-[#8b9cba]">
-          Query Parameters (query metrics)
-        </h3>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {/* Client */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">Client</label>
-            <select
-              value={effectiveClientId}
-              onChange={(e) => {
-                setSelectedClientId(e.target.value);
-                setSelectedIntegrationId('');
-              }}
-              className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            >
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Integration */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">Integration</label>
-            <select
-              value={effectiveIntegrationId}
-              onChange={(e) => setSelectedIntegrationId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            >
-              {integrations.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.platform} ({i.sourceAccountId})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Metric Key */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">Metric Key</label>
-            <select
-              value={metricKey}
-              onChange={(e) => handleMetricKeyChange(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            >
-              <option value="ad_spend">ad_spend (Meta - Money)</option>
-              <option value="order_revenue">order_revenue (Shopify - Money)</option>
-              <option value="conversion_value">conversion_value (Meta - Money)</option>
-              <option value="conversions">conversions (Meta - Decimal Count)</option>
-              <option value="impressions">impressions (Meta - Integer Count)</option>
-              <option value="clicks">clicks (Meta - Integer Count)</option>
-              <option value="discount_amount">discount_amount (Shopify - Money)</option>
-              <option value="order_count">order_count (Shopify - Integer Count)</option>
-              <option value="refund_amount">refund_amount (Shopify - Money)</option>
-            </select>
-          </div>
-
-          {/* Granularity & Attribution */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">Granularity &amp; Grain</label>
-            <div className="mt-1 flex gap-2">
-              <input
-                type="text"
+            <div className="space-y-2">
+              <Label htmlFor="metric-granularity">Granularity</Label>
+              <Input
+                id="metric-granularity"
                 value={granularity}
                 onChange={(e) => setGranularity(e.target.value)}
-                className="w-1/2 rounded-lg border border-[#23304a] bg-[#0c1120] p-2 text-xs text-white"
                 placeholder="day | event"
               />
-              <input
-                type="text"
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="metric-attribution">Attribution key</Label>
+              <Input
+                id="metric-attribution"
+                value={attributionKey}
+                onChange={(e) => setAttributionKey(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="metric-currency">Currency</Label>
+              <Input
+                id="metric-currency"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value)}
-                className="w-1/2 rounded-lg border border-[#23304a] bg-[#0c1120] p-2 text-xs text-white"
                 placeholder="USD"
               />
             </div>
-          </div>
 
-          {/* From Timestamp */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">From (ISO timestamp)</label>
-            <input
-              type="text"
-              value={from}
-              onChange={(e) => setFrom(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2 text-xs text-white"
-            />
-          </div>
+            <div className="space-y-2">
+              <Label htmlFor="metric-from">From (ISO timestamp)</Label>
+              <Input id="metric-from" value={from} onChange={(e) => setFrom(e.target.value)} />
+            </div>
 
-          {/* To Timestamp */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">To (ISO timestamp)</label>
-            <input
-              type="text"
-              value={to}
-              onChange={(e) => setTo(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2 text-xs text-white"
-            />
-          </div>
+            <div className="space-y-2">
+              <Label htmlFor="metric-to">To (ISO timestamp)</Label>
+              <Input id="metric-to" value={to} onChange={(e) => setTo(e.target.value)} />
+            </div>
 
-          {/* Attribution Key */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">Attribution Key</label>
-            <input
-              type="text"
-              value={attributionKey}
-              onChange={(e) => setAttributionKey(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2 text-xs text-white"
-            />
-          </div>
-
-          {/* isMock Toggle */}
-          <div className="flex items-center gap-3 pt-6">
-            <label className="flex items-center gap-2 text-xs text-[#cfe0ff] cursor-pointer">
+            <div className="flex items-center gap-2 pt-1 sm:pt-6">
               <input
+                id="metric-ismock"
                 type="checkbox"
                 checked={isMock}
                 onChange={(e) => setIsMock(e.target.checked)}
-                className="h-4 w-4 rounded accent-[#4f8cff]"
+                className="size-4 rounded accent-primary"
               />
-              <span>Include isMock fixtures</span>
-            </label>
+              <Label htmlFor="metric-ismock" className="font-normal">
+                Include isMock fixtures
+              </Label>
+            </div>
           </div>
-        </div>
 
-        {metricsError && (
-          <div className="mt-4 rounded-lg border border-[#ff5d6c]/30 bg-[#ff5d6c]/10 p-3 text-xs text-[#ff9aa4]">
-            {metricsError.message}
-          </div>
-        )}
-      </div>
+          {metricsError && (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+              {metricsError.message}
+            </div>
+          )}
 
-      {/* Results Table */}
-      <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-        <div className="mb-4 flex items-center justify-between border-b border-[#1a2438] pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Observations Returned</h3>
-            <p className="text-xs text-[#8b9cba]">
-              Values stored as BigInt scaled decimals with explicit scale factor
-            </p>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <Button onClick={() => refetch()}>
+              <Play className="size-4" />
+              Run query
+            </Button>
+            <Button variant="outline" onClick={resetFilters}>
+              <RotateCcw className="size-4" />
+              Reset
+            </Button>
           </div>
-          <span className="rounded bg-[#4f8cff]/15 px-2.5 py-0.5 text-xs font-semibold text-[#cfe0ff]">
-            {metrics.length} observations
-          </span>
-        </div>
+        </CardContent>
+      </Card>
 
-        {metricsLoading ? (
-          <div className="py-12 text-center text-xs text-[#8b9cba]">Querying SQLite metric table...</div>
-        ) : metrics.length === 0 ? (
-          <div className="py-12 text-center text-xs text-[#5d6d8a]">
-            No metrics found matching query parameters. Try toggling &ldquo;Include isMock fixtures&rdquo; or syncing
-            orders/insights above.
+      {/* Results */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-1">
+              <CardTitle className="text-base font-semibold">Observations</CardTitle>
+              <CardDescription>
+                Stored as scaled BigInt integers; the formatted decimal applies the 10^scale factor.
+              </CardDescription>
+            </div>
+            <Badge variant="secondary">{metrics.length} observations</Badge>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs font-mono">
-              <thead className="border-b border-[#23304a] font-sans text-[#8b9cba]">
-                <tr>
-                  <th className="py-2.5 font-medium">Source Key</th>
-                  <th className="py-2.5 font-medium">Period Start</th>
-                  <th className="py-2.5 text-right font-medium">Raw valueScaled</th>
-                  <th className="py-2.5 text-center font-medium">Scale</th>
-                  <th className="py-2.5 text-right font-medium">Formatted Decimal</th>
-                  <th className="py-2.5 text-center font-medium">Unit / Currency</th>
-                  <th className="py-2.5 text-center font-medium">Mock</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#1a2438]">
+        </CardHeader>
+        <CardContent>
+          {metricsLoading ? (
+            <div className="space-y-2">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <Skeleton key={i} className="h-9 w-full" />
+              ))}
+            </div>
+          ) : metrics.length === 0 ? (
+            <EmptyState
+              title="No metrics found"
+              description="No observations match these parameters. Try toggling isMock fixtures or syncing data first."
+            />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Metric key</TableHead>
+                  <TableHead>Period</TableHead>
+                  <TableHead className="text-right">Value</TableHead>
+                  <TableHead className="text-center">Unit / currency</TableHead>
+                  <TableHead className="hidden sm:table-cell">Granularity</TableHead>
+                  <TableHead className="hidden text-right md:table-cell">valueScaled</TableHead>
+                  <TableHead className="hidden text-center md:table-cell">Scale</TableHead>
+                  <TableHead className="hidden lg:table-cell">Source key</TableHead>
+                  <TableHead className="text-center">isMock</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {metrics.map((m) => (
-                  <tr key={m.id} className="hover:bg-[#151d2e]/50">
-                    <td className="py-2.5 text-[#cfe0ff]">{m.sourceKey}</td>
-                    <td className="py-2.5 text-[#8b9cba]">
-                      {new Date(m.periodStart).toLocaleDateString()} {new Date(m.periodStart).toLocaleTimeString()}
-                    </td>
-                    <td className="py-2.5 text-right tabular-nums text-[#8b9cba]">{m.valueScaled}</td>
-                    <td className="py-2.5 text-center text-white">{m.scale}</td>
-                    <td className="py-2.5 text-right font-bold tabular-nums text-[#7ff0bd]">
+                  <TableRow key={m.id}>
+                    <TableCell className="font-mono">{m.metricKey}</TableCell>
+                    <TableCell className="whitespace-nowrap text-muted-foreground">
+                      {new Date(m.periodStart).toLocaleDateString()}{' '}
+                      {new Date(m.periodStart).toLocaleTimeString()}
+                    </TableCell>
+                    <TableCell className="text-right font-mono font-medium tabular-nums">
                       {unscale(m.valueScaled, m.scale)}
-                    </td>
-                    <td className="py-2.5 text-center text-[#8b9cba]">
+                    </TableCell>
+                    <TableCell className="text-center text-muted-foreground">
                       {m.unit} {m.currency}
-                    </td>
-                    <td className="py-2.5 text-center">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[9px] uppercase ${
-                          m.isMock ? 'bg-[#a56bff]/20 text-[#caa0ff]' : 'bg-[#2fd48a]/20 text-[#7ff0bd]'
-                        }`}
-                      >
-                        {String(m.isMock)}
-                      </span>
-                    </td>
-                  </tr>
+                    </TableCell>
+                    <TableCell className="hidden text-muted-foreground sm:table-cell">
+                      {m.granularity}
+                    </TableCell>
+                    <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
+                      {m.valueScaled}
+                    </TableCell>
+                    <TableCell className="hidden text-center font-mono tabular-nums text-muted-foreground md:table-cell">
+                      {m.scale}
+                    </TableCell>
+                    <TableCell className="hidden font-mono text-muted-foreground lg:table-cell">
+                      {m.sourceKey}
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <Badge variant={m.isMock ? 'warning' : 'secondary'}>
+                        {m.isMock ? 'Mock' : 'Live'}
+                      </Badge>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

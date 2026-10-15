@@ -1,9 +1,17 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
+import { ChevronDown, RefreshCw, Sparkles } from 'lucide-react';
 import { GET_CLIENTS, GET_INTEGRATIONS, GET_SHOPIFY_ORDERS, SYNC_SHOPIFY_ORDERS } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import type { Client, Integration, ShopifyOrder, ShopifyOrderSync } from '../../types';
-import { IconShopify, IconRefresh, IconSparkles } from '../Icons';
+import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ShopifyInventoryCard } from '../ShopifyInventoryCard';
 
 function formatMoney(amount: string, currency: string) {
@@ -17,9 +25,8 @@ export function ShopifyView() {
   const [clientId, setClientId] = useState('');
   const [integrationId, setIntegrationId] = useState('');
   const [syncDays, setSyncDays] = useState(30);
-  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
-  // Queries
   const { data: clientsData } = useQuery<{ clients: Client[] }>(GET_CLIENTS);
   const clients = clientsData?.clients ?? [];
 
@@ -27,7 +34,6 @@ export function ShopifyView() {
     variables: { clientId },
     skip: !clientId,
   });
-
   const stores = intData?.integrations.filter((i) => i.platform === 'shopify') ?? [];
 
   const {
@@ -45,243 +51,250 @@ export function ShopifyView() {
   );
 
   const orders = ordersData?.shopifyOrders ?? [];
+  const selectedStore = stores.find((s) => s.id === integrationId);
 
   const handleSync = async () => {
     if (!integrationId) return;
     try {
-      setSyncStatus(`Syncing last ${syncDays} days of orders from Shopify...`);
+      setSyncStatus(null);
       const res = await syncOrders({ variables: { integrationId, days: syncDays } });
       const data = res.data?.syncShopifyOrders;
-      setSyncStatus(
-        `✓ Sync completed: ${data?.ordersSynced ?? 0} orders processed, ${data?.metricsImported ?? 0} metric observations imported into SQLite!`
-      );
+      setSyncStatus({
+        tone: 'success',
+        text: `${data?.ordersSynced ?? 0} orders processed, ${data?.metricsImported ?? 0} metric observations imported.`,
+      });
       refetchOrders();
       setTimeout(() => setSyncStatus(null), 6000);
     } catch (err: any) {
-      setSyncStatus(`Sync failed: ${err.message}`);
+      setSyncStatus({ tone: 'error', text: `Sync failed: ${err.message}` });
     }
   };
 
-  const selectedStore = stores.find((s) => s.id === integrationId);
-
   return (
     <div className="space-y-6">
-      {/* Banner */}
-      <div className="rounded-xl border border-[#2fd48a]/30 bg-gradient-to-br from-[#0c1a17] to-[#0e1421] p-5 shadow-lg">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#2fd48a]/20 text-[#2fd48a]">
-              <IconShopify className="h-6 w-6" />
+      {/* Store selector */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Store</CardTitle>
+          <CardDescription>Pick the client and the connected Shopify store to work with.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="shopify-client">Client</Label>
+              <Select
+                id="shopify-client"
+                value={clientId}
+                onChange={(e) => {
+                  setClientId(e.target.value);
+                  setIntegrationId('');
+                }}
+              >
+                <option value="">Select a client…</option>
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
             </div>
-            <div>
-              <h2 className="text-lg font-bold text-white">Shopify Connector Hub</h2>
-              <p className="text-xs text-[#8b9cba]">
-                OAuth 2.0 per-store custom distribution · Live orders query &amp; metric synchronization
+            <div className="space-y-1.5">
+              <Label htmlFor="shopify-store">Connected store</Label>
+              <Select
+                id="shopify-store"
+                value={integrationId}
+                disabled={!clientId || stores.length === 0}
+                onChange={(e) => setIntegrationId(e.target.value)}
+              >
+                <option value="">
+                  {clientId && stores.length === 0
+                    ? 'No Shopify stores found'
+                    : 'Select store integration…'}
+                </option>
+                {stores.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.sourceAccountId} ({s.enabled ? 'Active' : 'Disabled'})
+                  </option>
+                ))}
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                Stores are connected per client on the Clients page.
               </p>
             </div>
           </div>
+        </CardContent>
+      </Card>
 
-          <div className="flex items-center gap-2">
-            {integrationId && (
-              <button
-                onClick={() => refetchOrders()}
-                className="flex items-center gap-1.5 rounded-lg border border-[#23304a] bg-[#111827] px-3 py-1.5 text-xs font-semibold text-[#cfe0ff] hover:bg-[#151d2e]"
-              >
-                <IconRefresh className="h-3.5 w-3.5" />
-                <span>Fetch Live Orders</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {syncStatus && (
-          <div className="mt-4 rounded-lg border border-[#2fd48a]/40 bg-[#2fd48a]/10 p-3 text-xs text-[#7ff0bd]">
-            {syncStatus}
-          </div>
-        )}
-      </div>
-
-      {/* Selectors & Sync Trigger Card */}
-      <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {/* Client Selector */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">1. Choose Client</label>
-            <select
-              value={clientId}
-              onChange={(e) => {
-                setClientId(e.target.value);
-                setIntegrationId('');
-              }}
-              className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            >
-              <option value="">Select a client...</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Store Selector */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">2. Connected Store</label>
-            <select
-              value={integrationId}
-              disabled={!clientId || stores.length === 0}
-              onChange={(e) => setIntegrationId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none disabled:opacity-40"
-            >
-              <option value="">
-                {clientId && stores.length === 0 ? 'No Shopify stores found' : 'Select store integration...'}
-              </option>
-              {stores.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.sourceAccountId} ({s.enabled ? 'Active' : 'Disabled'})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Sync Days Slider */}
-          <div>
-            <label className="block text-xs font-semibold text-[#cfe0ff]">
-              3. Sync Range ({syncDays} Days)
-            </label>
-            <input
-              type="range"
-              min="7"
-              max="60"
-              step="7"
-              value={syncDays}
-              onChange={(e) => setSyncDays(Number(e.target.value))}
-              className="mt-2 w-full accent-[#2fd48a]"
-            />
-            <span className="text-[10px] text-[#5d6d8a]">read_orders scope max 60 days</span>
-          </div>
-
-          {/* Sync Action Button */}
-          <div className="flex items-end">
-            <button
+      {/* Sync orders */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Sync orders</CardTitle>
+          <CardDescription>
+            Pull recent orders into normalized metrics so rules and trends can use them.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
+            <div className="flex-1 space-y-1.5">
+              <Label htmlFor="shopify-days">Days to sync ({syncDays})</Label>
+              <input
+                id="shopify-days"
+                type="range"
+                min="7"
+                max="60"
+                step="7"
+                value={syncDays}
+                onChange={(e) => setSyncDays(Number(e.target.value))}
+                className="threshold-range"
+                style={{ '--range-pct': `${((syncDays - 7) / 53) * 100}%` } as CSSProperties}
+              />
+              <p className="text-xs text-muted-foreground">Up to 60 days (Shopify read_orders limit).</p>
+            </div>
+            <Button
               onClick={handleSync}
               disabled={!integrationId || !isAdmin || syncing}
-              className="flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#2fd48a] to-[#20b26f] py-2.5 text-xs font-bold text-[#080b12] shadow-md transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
-              title={isAdmin ? 'Sync orders into normalized Metric table' : 'Admin role required to trigger sync'}
+              title={isAdmin ? undefined : 'Admin role required to trigger sync'}
+              className="sm:w-auto"
             >
-              <IconSparkles className="h-4 w-4" />
-              <span>{syncing ? 'Syncing...' : 'Sync Orders to DB'}</span>
-            </button>
+              <Sparkles className="size-4" />
+              {syncing ? 'Syncing…' : 'Sync orders'}
+            </Button>
           </div>
-        </div>
 
-        {ordersError && (
-          <div className="mt-4 rounded-lg border border-[#ff5d6c]/30 bg-[#ff5d6c]/10 p-3 text-xs text-[#ff9aa4]">
-            {ordersError.message}
-          </div>
-        )}
-      </div>
-
-      {/* Live Orders Table */}
-      <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-        <div className="mb-4 flex items-center justify-between border-b border-[#1a2438] pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Live Orders Query (query shopifyOrders)</h3>
-            <p className="text-xs text-[#8b9cba]">
-              {selectedStore ? `Store: ${selectedStore.sourceAccountId}` : 'Select a store above to query live orders'}
+          {syncStatus && (
+            <p
+              className={cn(
+                'rounded-lg border p-3 text-sm',
+                syncStatus.tone === 'success'
+                  ? 'border-success/40 bg-success/10 text-success'
+                  : 'border-destructive/40 bg-destructive/10 text-destructive',
+              )}
+            >
+              {syncStatus.text}
             </p>
-          </div>
-          {orders.length > 0 && (
-            <span className="rounded bg-[#2fd48a]/15 px-2.5 py-0.5 text-xs font-semibold text-[#7ff0bd]">
-              {orders.length} orders retrieved
-            </span>
           )}
-        </div>
+        </CardContent>
+      </Card>
 
-        {!integrationId ? (
-          <div className="py-12 text-center text-xs text-[#5d6d8a]">
-            Choose a client and store above to query live orders from Shopify.
+      {/* Recent orders */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <CardTitle>Recent orders</CardTitle>
+                {orders.length > 0 && <Badge variant="secondary">{orders.length}</Badge>}
+              </div>
+              <CardDescription>
+                {selectedStore ? selectedStore.sourceAccountId : 'Select a store above to load orders'}
+              </CardDescription>
+              <p className="font-mono text-xs text-muted-foreground">query shopifyOrders</p>
+            </div>
+            {integrationId && (
+              <Button variant="outline" size="sm" onClick={() => refetchOrders()}>
+                <RefreshCw className="size-4" />
+                Refresh
+              </Button>
+            )}
           </div>
-        ) : ordersLoading ? (
-          <div className="py-12 text-center text-xs text-[#8b9cba]">
-            Querying Shopify GraphQL Admin API…
-          </div>
-        ) : orders.length === 0 ? (
-          <div className="py-12 text-center text-xs text-[#8b9cba]">
-            No orders found in the last 60 days for this store.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#23304a] text-[#8b9cba]">
-                <tr>
-                  <th className="py-2.5 font-medium">Order</th>
-                  <th className="py-2.5 font-medium">Created At</th>
-                  <th className="py-2.5 font-medium">Financial Status</th>
-                  <th className="py-2.5 text-right font-medium">Discounts</th>
-                  <th className="py-2.5 text-right font-medium">Total Revenue</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#1a2438]">
+        </CardHeader>
+        <CardContent>
+          {ordersError ? (
+            <p className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+              {ordersError.message}
+            </p>
+          ) : !integrationId ? (
+            <p className="py-10 text-center text-sm text-muted-foreground">
+              Choose a client and store above to load orders.
+            </p>
+          ) : ordersLoading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : orders.length === 0 ? (
+            <p className="py-10 text-center text-sm text-muted-foreground">
+              No orders found in the last 60 days for this store.
+            </p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Order</TableHead>
+                  <TableHead className="hidden sm:table-cell">Date</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="hidden text-right md:table-cell">Discounts</TableHead>
+                  <TableHead className="text-right">Total</TableHead>
+                  <TableHead className="hidden lg:table-cell">Currency</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {orders.map((ord) => (
-                  <tr key={ord.id} className="hover:bg-[#151d2e]/50">
-                    <td className="py-2.5 font-bold text-white">{ord.name}</td>
-                    <td className="py-2.5 text-[#8b9cba]">
-                      {new Date(ord.createdAt).toLocaleString()}
-                    </td>
-                    <td className="py-2.5">
-                      <span
-                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
-                          ord.financialStatus === 'PAID'
-                            ? 'bg-[#2fd48a]/15 text-[#7ff0bd]'
-                            : 'bg-[#ffb547]/15 text-[#ffd08a]'
-                        }`}
-                      >
+                  <TableRow key={ord.id}>
+                    <TableCell className="font-mono font-medium">{ord.name}</TableCell>
+                    <TableCell className="hidden whitespace-nowrap text-muted-foreground sm:table-cell">
+                      {new Date(ord.createdAt).toLocaleDateString()}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={ord.financialStatus === 'PAID' ? 'success' : 'warning'}>
                         {ord.financialStatus ?? 'UNPAID'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 text-right tabular-nums text-[#8b9cba]">
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="hidden text-right tabular-nums text-muted-foreground md:table-cell">
                       {formatMoney(ord.totalDiscounts, ord.currency)}
-                    </td>
-                    <td className="py-2.5 text-right font-semibold tabular-nums text-[#7ff0bd]">
+                    </TableCell>
+                    <TableCell className="text-right font-medium tabular-nums">
                       {formatMoney(ord.totalPrice, ord.currency)}
-                    </td>
-                  </tr>
+                    </TableCell>
+                    <TableCell className="hidden text-muted-foreground lg:table-cell">
+                      {ord.currency}
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
 
       <ShopifyInventoryCard integrationId={integrationId} storeName={selectedStore?.sourceAccountId} />
 
-      {/* OAuth Connection Reference Card */}
-      <div className="rounded-xl border border-[#23304a] bg-[#101725] p-5">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-[#cfe0ff]">
-          Shopify Custom App OAuth Installation Flow
-        </h4>
-        <div className="mt-2 grid grid-cols-1 gap-4 text-xs text-[#8b9cba] md:grid-cols-3">
-          <div className="rounded-lg bg-[#0c1120] p-3">
-            <strong className="text-white">1. Custom Distribution</strong>
-            <p className="mt-1 text-[11px] leading-relaxed">
-              Create an app in the Shopify Dev Dashboard with custom distribution for the merchant&apos;s myshopify domain.
+      {/* Setup guide */}
+      <details className="group rounded-xl border bg-card text-card-foreground shadow-xs">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4 sm:p-6 [&::-webkit-details-marker]:hidden">
+          <span>
+            <span className="block text-base font-semibold">Setup guide</span>
+            <span className="block text-sm text-muted-foreground">
+              How to install the custom Shopify app
+            </span>
+          </span>
+          <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="grid grid-cols-1 gap-4 px-4 pb-4 sm:px-6 sm:pb-6 md:grid-cols-3">
+          <div className="rounded-lg border bg-muted/40 p-3">
+            <p className="text-sm font-medium">1. Custom distribution</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Create an app in the Shopify Dev Dashboard with custom distribution for the merchant&apos;s
+              myshopify domain.
             </p>
           </div>
-          <div className="rounded-lg bg-[#0c1120] p-3">
-            <strong className="text-white">2. Register Credentials</strong>
-            <p className="mt-1 text-[11px] leading-relaxed">
-              Register the app client ID and secret via <code className="text-[#cfe0ff]">npm run shopify:register</code>.
+          <div className="rounded-lg border bg-muted/40 p-3">
+            <p className="text-sm font-medium">2. Register credentials</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Register the app client ID and secret via{' '}
+              <code className="font-mono">npm run shopify:register</code>.
             </p>
           </div>
-          <div className="rounded-lg bg-[#0c1120] p-3">
-            <strong className="text-white">3. Merchant Authorization</strong>
-            <p className="mt-1 text-[11px] leading-relaxed">
-              Merchant authorizes via <code className="text-[#cfe0ff]">/shopify/install</code>. Offline access token is stored AES-256-GCM encrypted.
+          <div className="rounded-lg border bg-muted/40 p-3">
+            <p className="text-sm font-medium">3. Merchant authorization</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              The merchant authorizes via <code className="font-mono">/shopify/install</code>. The offline
+              access token is stored AES-256-GCM encrypted.
             </p>
           </div>
         </div>
-      </div>
+      </details>
     </div>
   );
 }
