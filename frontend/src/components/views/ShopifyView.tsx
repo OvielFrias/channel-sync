@@ -4,7 +4,7 @@ import { ChevronDown, RefreshCw, Sparkles } from 'lucide-react';
 import { GET_CLIENTS, GET_INTEGRATIONS, GET_SHOPIFY_ORDERS, SYNC_SHOPIFY_ORDERS } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import type { Client, Integration, ShopifyOrder, ShopifyOrderSync } from '../../types';
-import { cn } from '@/lib/utils';
+import { cn, formatCurrency } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -17,6 +17,7 @@ import { ShopifyInventoryCard } from '../ShopifyInventoryCard';
 function formatMoney(amount: string, currency: string) {
   const num = Number(amount);
   if (isNaN(num)) return amount;
+  if (currency === 'USD') return formatCurrency(num, 2);
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(num);
 }
 

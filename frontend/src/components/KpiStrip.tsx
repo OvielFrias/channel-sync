@@ -1,4 +1,5 @@
 import { CircleAlert, ShoppingBag, TrendingUp, Wallet } from 'lucide-react';
+import { formatCurrency } from '@/lib/utils';
 import { Stat } from '@/components/ui/stat';
 
 interface KpiStripProps {
@@ -7,14 +8,6 @@ interface KpiStripProps {
   blendedRoas: number;
   attentionCount: number;
   totalClients: number;
-}
-
-function formatCurrency(n: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  }).format(n);
 }
 
 export function KpiStrip({
@@ -54,7 +47,7 @@ export function KpiStrip({
       />
       <Stat
         label="Needs attention"
-        value={`${attentionCount} / ${totalClients}`}
+        value={`${attentionCount}/${totalClients}`}
         delta={attentionCount > 0 ? 'Action needed' : 'All healthy'}
         trend={attentionCount > 0 ? 'down' : 'up'}
         hint="Rules-based alerts"

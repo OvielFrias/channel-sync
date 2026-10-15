@@ -113,10 +113,10 @@ export function MathLabView() {
   return (
     <div className="space-y-6">
       <Tabs defaultValue="regression">
-        <TabsList className="w-full sm:w-auto">
-          <TabsTrigger value="regression">Regression</TabsTrigger>
-          <TabsTrigger value="statistics">Statistics</TabsTrigger>
-          <TabsTrigger value="markov">Markov chain</TabsTrigger>
+        <TabsList className="grid w-full grid-cols-3">
+          <TabsTrigger value="regression" className="text-xs sm:text-sm">Regression</TabsTrigger>
+          <TabsTrigger value="statistics" className="text-xs sm:text-sm">Statistics</TabsTrigger>
+          <TabsTrigger value="markov" className="text-xs sm:text-sm">Markov chain</TabsTrigger>
         </TabsList>
 
         {/* Regression */}

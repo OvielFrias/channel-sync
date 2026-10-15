@@ -4,7 +4,7 @@ import { Sparkles, RefreshCw } from 'lucide-react';
 import { GET_META_INSIGHTS, SYNC_META_INSIGHTS } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import type { MetaAdsInsight } from '../../types';
-import { cn } from '@/lib/utils';
+import { cn, formatCurrency } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -62,15 +62,30 @@ export function MetaAdsView() {
 
       {/* KPI summary */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Spend" value={`$${totalSpend.toFixed(2)}`} />
-        <Stat label="Conversions" value={totalConv.toLocaleString()} />
-        <Stat label="Conversion value" value={`$${totalVal.toFixed(2)}`} />
+        <Stat label="Spend" value={formatCurrency(totalSpend)} />
+        <Stat label="Conversion value" value={formatCurrency(totalVal)} />
         <Stat label="ROAS" value={`${blendedRoas.toFixed(2)}x`} />
-        <Stat label="CPA" value={`$${avgCpa.toFixed(2)}`} />
-        <Stat label="Impressions" value={totalImpr.toLocaleString()} />
-        <Stat label="Clicks" value={totalClicks.toLocaleString()} />
-        <Stat label="CTR" value={`${ctr.toFixed(2)}%`} />
+        <Stat label="CPA" value={formatCurrency(avgCpa, 2)} />
       </div>
+
+      {/* Secondary metrics */}
+      <Card>
+        <CardContent className="grid grid-cols-2 gap-3 pt-4 sm:grid-cols-4 sm:pt-6">
+          {(
+            [
+              ['Impressions', totalImpr.toLocaleString()],
+              ['Clicks', totalClicks.toLocaleString()],
+              ['CTR', `${ctr.toFixed(2)}%`],
+              ['Conversions', totalConv.toLocaleString()],
+            ] as const
+          ).map(([label, value]) => (
+            <div key={label}>
+              <div className="text-xs text-muted-foreground">{label}</div>
+              <div className="mt-0.5 font-mono text-sm tabular-nums">{value}</div>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
 
       {/* Daily totals */}
       <Card>
@@ -149,35 +164,34 @@ export function MetaAdsView() {
                   <TableHead className="text-right">Spend</TableHead>
                   <TableHead className="hidden text-right md:table-cell">Impressions</TableHead>
                   <TableHead className="hidden text-right md:table-cell">Clicks</TableHead>
-                  <TableHead className="text-right">Conversions</TableHead>
+                  <TableHead className="hidden text-right sm:table-cell">Conversions</TableHead>
                   <TableHead className="hidden text-right sm:table-cell">Conv. value</TableHead>
                   <TableHead className="text-right">ROAS</TableHead>
-                  <TableHead className="hidden text-right lg:table-cell">CPA</TableHead>
+                  <TableHead className="text-right">CPA</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {insights.map((row) => (
                   <TableRow key={row.date}>
-                    <TableCell className="whitespace-nowrap font-medium">
-                      <span className="flex items-center gap-2">
-                        {row.date}
-                        {row.isMock && <Badge variant="outline">Sample</Badge>}
-                      </span>
+                    <TableCell className="whitespace-nowrap font-medium">{row.date}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {formatCurrency(row.spend, 2)}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">${row.spend.toFixed(2)}</TableCell>
                     <TableCell className="hidden text-right tabular-nums text-muted-foreground md:table-cell">
                       {row.impressions.toLocaleString()}
                     </TableCell>
                     <TableCell className="hidden text-right tabular-nums text-muted-foreground md:table-cell">
                       {row.clicks.toLocaleString()}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">{row.conversions}</TableCell>
                     <TableCell className="hidden text-right tabular-nums sm:table-cell">
-                      ${row.conversionValue.toFixed(2)}
+                      {row.conversions}
+                    </TableCell>
+                    <TableCell className="hidden text-right tabular-nums sm:table-cell">
+                      {formatCurrency(row.conversionValue, 2)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{row.roas.toFixed(2)}x</TableCell>
-                    <TableCell className="hidden text-right tabular-nums lg:table-cell">
-                      ${row.cpa.toFixed(2)}
+                    <TableCell className="text-right tabular-nums">
+                      {formatCurrency(row.cpa, 2)}
                     </TableCell>
                   </TableRow>
                 ))}

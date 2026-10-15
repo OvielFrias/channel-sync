@@ -3,9 +3,10 @@ import { useQuery } from '@apollo/client/react';
 import { ArrowRight, Users } from 'lucide-react';
 import { GET_CLIENTS, GET_META_INSIGHTS } from '@/lib/graphql';
 import type { ActiveTab, AlertItem, Client, MetaAdsInsight, ThresholdRules } from '@/types';
-import { cn } from '@/lib/utils';
+import { cn, formatCurrency } from '@/lib/utils';
+import { evaluateClients, type ClientHealth } from '@/lib/client-health';
 import { KpiStrip } from '@/components/KpiStrip';
-import { ClientHealthGrid, type ClientDataCard } from '@/components/ClientHealthGrid';
+import { ClientHealthGrid } from '@/components/ClientHealthGrid';
 import { TrendOverlayChart, type DailyPoint } from '@/components/TrendOverlayChart';
 import { AlertsFeed } from '@/components/AlertsFeed';
 import { Button } from '@/components/ui/button';
@@ -30,7 +31,7 @@ interface OverviewViewProps {
 function ActiveRulesCard({ rules, onAdjust }: { rules: ThresholdRules; onAdjust: () => void }) {
   const rows: [string, string][] = [
     ['ROAS drop', `${rules.roasDrop}%`],
-    ['CPA ceiling', `$${rules.cpaCeiling}`],
+    ['CPA ceiling', formatCurrency(rules.cpaCeiling)],
     ['Stock warning', `${rules.stockDays}d`],
   ];
 
@@ -82,7 +83,7 @@ export function OverviewView({ onSelectTab, rules, onAddClient }: OverviewViewPr
         const totalSpend = insight.spend * (multiplier * 0.9);
         const totalRev = insight.conversionValue * (multiplier * 1.1);
         const d = new Date(insight.date + 'T00:00:00Z');
-        const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
         return {
           date: insight.date,
           label,
@@ -104,46 +105,8 @@ export function OverviewView({ onSelectTab, rules, onAddClient }: OverviewViewPr
     ];
   }, [metaInsights, clients.length]);
 
-  const clientCards: ClientDataCard[] = useMemo(() => {
-    if (clients.length === 0) return [];
-
-    return clients.map((client, idx) => {
-      let baseSpend = 3100;
-      let baseRev = 10700;
-      let cpa = 21.5;
-      let note = 'Strong blended performance. ROAS stable across Facebook & Instagram.';
-
-      if (client.name.includes('Move Fwd') || idx === 0) {
-        baseSpend = 4200;
-        baseRev = 7644; // ROAS 1.82x
-        cpa = 42.1;
-        note = 'CPA elevated. Meta ad fatigue detected in conversion campaigns.';
-      } else if (client.name.includes('Keto') || idx === 2) {
-        baseSpend = 5200;
-        baseRev = 15080; // ROAS 2.90x
-        cpa = 18.2;
-        note = 'High catalog sales return. Top SKU low stock (6 days runway).';
-      }
-
-      const roas = baseSpend > 0 ? Number((baseRev / baseSpend).toFixed(2)) : 0;
-
-      let status: 'stable' | 'warn' | 'bad' = 'stable';
-      if (cpa > rules.cpaCeiling || roas < 2.0) {
-        status = 'bad';
-      } else if ((client.name.includes('Keto') || idx === 2) && rules.stockDays > 5) {
-        status = 'warn';
-      }
-
-      return {
-        client,
-        status,
-        roas,
-        cpa,
-        spend: baseSpend,
-        revenue: baseRev,
-        note,
-      };
-    });
+  const clientCards: ClientHealth[] = useMemo(() => {
+    return evaluateClients(clients, rules);
   }, [clients, rules]);
 
   const selectedClient = clients.find((c) => c.id === selectedClientId) ?? null;
@@ -163,7 +126,7 @@ export function OverviewView({ onSelectTab, rules, onAddClient }: OverviewViewPr
           clientName: c.client.name,
           time: '12m ago',
           severity: 'bad',
-          message: `ROAS dropped to ${c.roas}x (CPA: $${c.cpa}). Breached ceiling of $${rules.cpaCeiling}.`,
+          message: `ROAS dropped to ${c.roas}x (CPA: ${formatCurrency(c.cpa, 2)}). Breached ceiling of ${formatCurrency(rules.cpaCeiling)}.`,
         });
       } else if (c.status === 'warn') {
         list.push({

@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { ThresholdRules } from '@/types';
+import { formatCurrency } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
@@ -37,7 +38,7 @@ const RULES: RuleDefinition[] = [
     min: 15,
     max: 90,
     step: 5,
-    format: (value) => `$${value}`,
+    format: (value) => formatCurrency(value),
     help: 'Triggers a critical alert when a client CPA breaches this ceiling.',
   },
   {

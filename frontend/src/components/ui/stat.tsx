@@ -24,9 +24,9 @@ export function Stat({ label, value, hint, delta, trend = "flat", icon, classNam
         <span className="text-xs text-muted-foreground">{label}</span>
         {icon && <span className="text-muted-foreground [&_svg]:size-4">{icon}</span>}
       </div>
-      <div className="mt-2 flex items-baseline gap-2">
-        <span className="text-2xl font-semibold tabular-nums">{value}</span>
-        {delta && <span className={cn("text-xs font-medium", trendClass[trend])}>{delta}</span>}
+      <div className="mt-2 flex flex-wrap items-baseline gap-x-2">
+        <span className="whitespace-nowrap text-lg font-semibold tabular-nums sm:text-2xl">{value}</span>
+        {delta && <span className={cn("whitespace-nowrap text-xs font-medium", trendClass[trend])}>{delta}</span>}
       </div>
       {hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
     </div>

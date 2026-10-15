@@ -15,6 +15,7 @@ import {
 } from 'recharts';
 import { GET_CLIENTS, GET_META_INSIGHTS } from '../../lib/graphql';
 import type { Client, MetaAdsInsight } from '../../types';
+import { formatCurrency } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
@@ -101,7 +102,7 @@ export function TrendsView() {
 
     return metaInsights.map((d) => {
       const dt = new Date(d.date + 'T00:00:00Z');
-      const label = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const label = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
       let multiplier = selectedClientId === 'all' ? 3 : 1;
       if (selectedClientId && selectedClientId !== 'all') {
@@ -193,9 +194,9 @@ export function TrendsView() {
       </Card>
 
       {/* Summary */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <Stat label="Total spend" value={`$${totals.totalSpend.toLocaleString()}`} />
-        <Stat label="Total revenue" value={`$${totals.totalRev.toLocaleString()}`} />
+      <div className="grid grid-cols-3 gap-3">
+        <Stat label="Total spend" value={formatCurrency(totals.totalSpend)} />
+        <Stat label="Total revenue" value={formatCurrency(totals.totalRev)} />
         <Stat label="Avg ROAS" value={`${totals.avgRoas.toFixed(2)}x`} />
       </div>
 
@@ -308,16 +309,19 @@ export function TrendsView() {
               <TableBody>
                 {trendData.map((d) => (
                   <TableRow key={d.date}>
-                    <TableCell className="font-medium whitespace-nowrap">{d.date}</TableCell>
+                    <TableCell className="font-medium whitespace-nowrap">
+                      <span className="sm:hidden">{d.label}</span>
+                      <span className="hidden sm:inline">{d.date}</span>
+                    </TableCell>
                     <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                      ${d.spend.toFixed(2)}
+                      {formatCurrency(d.spend, 2)}
                     </TableCell>
                     <TableCell className="text-right font-mono tabular-nums">
-                      ${d.revenue.toFixed(2)}
+                      {formatCurrency(d.revenue, 2)}
                     </TableCell>
                     <TableCell className="text-right font-mono tabular-nums">{d.roas}x</TableCell>
                     <TableCell className="hidden text-right font-mono tabular-nums sm:table-cell">
-                      ${d.cpa.toFixed(2)}
+                      {formatCurrency(d.cpa, 2)}
                     </TableCell>
                     <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
                       {d.clicks.toLocaleString()}

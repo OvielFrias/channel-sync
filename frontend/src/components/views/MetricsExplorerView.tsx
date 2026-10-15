@@ -3,6 +3,7 @@ import { useQuery } from '@apollo/client/react';
 import { Play, RotateCcw } from 'lucide-react';
 import { GET_CLIENTS, GET_INTEGRATIONS, GET_METRICS } from '../../lib/graphql';
 import type { Client, Integration, Metric } from '../../types';
+import { formatCurrency } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -300,7 +301,9 @@ export function MetricsExplorerView() {
                       {new Date(m.periodStart).toLocaleTimeString()}
                     </TableCell>
                     <TableCell className="text-right font-mono font-medium tabular-nums">
-                      {unscale(m.valueScaled, m.scale)}
+                      {m.unit === 'money'
+                        ? formatCurrency(Number(unscale(m.valueScaled, m.scale)), 2)
+                        : unscale(m.valueScaled, m.scale)}
                     </TableCell>
                     <TableCell className="text-center text-muted-foreground">
                       {m.unit} {m.currency}

@@ -1,33 +1,16 @@
-import { cn } from '@/lib/utils';
-import type { Client, HealthStatus } from '@/types';
+import { cn, formatCurrency } from '@/lib/utils';
+import type { HealthStatus } from '@/types';
+import type { ClientHealth } from '@/lib/client-health';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatusBadge } from '@/components/ui/status-badge';
 
-export interface ClientDataCard {
-  client: Client;
-  status: HealthStatus;
-  roas: number;
-  cpa: number;
-  spend: number;
-  revenue: number;
-  note: string;
-}
-
 interface ClientHealthGridProps {
-  clients: ClientDataCard[];
+  clients: ClientHealth[];
   selectedClientId: string | null;
   onSelectClient: (clientId: string) => void;
 }
 
 const STATUS_ORDER: Record<HealthStatus, number> = { bad: 0, warn: 1, stable: 2 };
-
-function formatCurrency(n: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  }).format(n);
-}
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
@@ -80,7 +63,7 @@ export function ClientHealthGrid({
                   {note && <p className="mt-1 text-xs text-muted-foreground">{note}</p>}
                   <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
                     <Metric label="ROAS" value={roas > 0 ? `${roas.toFixed(2)}x` : '—'} />
-                    <Metric label="CPA" value={cpa > 0 ? `$${cpa.toFixed(2)}` : '—'} />
+                    <Metric label="CPA" value={cpa > 0 ? formatCurrency(cpa, 2) : '—'} />
                     <Metric label="Spend" value={formatCurrency(spend)} />
                     <Metric label="Revenue" value={formatCurrency(revenue)} />
                   </dl>

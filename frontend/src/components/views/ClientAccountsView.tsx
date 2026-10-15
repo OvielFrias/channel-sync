@@ -662,14 +662,13 @@ export function ClientAccountsView() {
                               {intg.enabled ? 'Active' : 'Disabled'}
                             </Badge>
                           </div>
-                          <div className="flex items-center justify-between gap-2 border-t pt-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
                             <span className="text-xs text-muted-foreground">{intg.sourceTimezone}</span>
                             <div className="flex items-center gap-3">
                               {isAdmin && intg.platform === 'meta_ads' && intg.enabled && (
                                 <Button
-                                  variant="link"
+                                  variant="outline"
                                   size="sm"
-                                  className="h-auto p-0"
                                   disabled={syncingId === intg.id}
                                   onClick={() => handleSyncMeta(intg.id)}
                                 >
@@ -677,11 +676,14 @@ export function ClientAccountsView() {
                                 </Button>
                               )}
                               {isAdmin && (
-                                <Switch
-                                  checked={intg.enabled}
-                                  onCheckedChange={() => handleToggleIntegration(intg.id, intg.enabled)}
-                                  label={intg.enabled ? 'Disable integration' : 'Enable integration'}
-                                />
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs text-muted-foreground">Enabled</span>
+                                  <Switch
+                                    checked={intg.enabled}
+                                    onCheckedChange={() => handleToggleIntegration(intg.id, intg.enabled)}
+                                    label={intg.enabled ? 'Disable integration' : 'Enable integration'}
+                                  />
+                                </div>
                               )}
                             </div>
                           </div>

@@ -1,6 +1,8 @@
 import { useQuery } from '@apollo/client/react';
 import { GET_CLIENTS } from '@/lib/graphql';
-import type { Client, HealthStatus, ThresholdRules } from '@/types';
+import type { Client, ThresholdRules } from '@/types';
+import { formatCurrency } from '@/lib/utils';
+import { evaluateClients } from '@/lib/client-health';
 import { ThresholdRulesCard } from '@/components/ThresholdRulesCard';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -36,7 +38,7 @@ function RuleValue({
 
 export function RulesView({ rules, onChangeRules }: RulesViewProps) {
   const { data } = useQuery<{ clients: Client[] }>(GET_CLIENTS);
-  const clients = data?.clients ?? [];
+  const evaluated = evaluateClients(data?.clients ?? [], rules);
 
   return (
     <div className="space-y-6">
@@ -53,54 +55,38 @@ export function RulesView({ rules, onChangeRules }: RulesViewProps) {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {clients.length === 0 ? (
+            {evaluated.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">
                 No connected clients to evaluate yet.
               </p>
             ) : (
               <ul className="divide-y divide-border">
-                {clients.map((client, index) => {
-                  const isKeto = client.name.includes('Keto') || index === 2;
-                  const isUrban = client.name.includes('Urban') || index === 1;
-
-                  const roasVal = isKeto ? 1.82 : isUrban ? 3.45 : 3.32;
-                  const cpaVal = isKeto ? 42.1 : isUrban ? 21.5 : 24.5;
-                  const stockDaysVal = isUrban ? 6 : 22;
-
-                  const roasBreached = roasVal < 2.0;
-                  const cpaBreached = cpaVal > rules.cpaCeiling;
-                  const stockBreached = stockDaysVal < rules.stockDays;
-
-                  const status: HealthStatus =
-                    roasBreached || cpaBreached ? 'bad' : stockBreached ? 'warn' : 'stable';
-
-                  return (
-                    <li key={client.id} className="py-3 first:pt-0 last:pb-0">
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="truncate text-sm font-medium">{client.name}</span>
-                        <StatusBadge status={status} />
-                      </div>
-                      <dl className="mt-3 grid grid-cols-3 gap-2">
-                        <RuleValue
-                          label="ROAS"
-                          value={`${roasVal}x`}
-                          breached={roasBreached}
-                        />
-                        <RuleValue
-                          label="CPA"
-                          value={`$${cpaVal.toFixed(2)}`}
-                          breached={cpaBreached}
-                        />
-                        <RuleValue
-                          label="Stock runway"
-                          value={`${stockDaysVal}d`}
-                          breached={stockBreached}
-                          variant="warning"
-                        />
-                      </dl>
-                    </li>
-                  );
-                })}
+                {evaluated.map(({ client, status, roas, cpa, stockDays, breaches }) => (
+                  <li key={client.id} className="py-3 first:pt-0 last:pb-0">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="truncate text-sm font-medium">{client.name}</span>
+                      <StatusBadge status={status} />
+                    </div>
+                    <dl className="mt-3 grid grid-cols-3 gap-2">
+                      <RuleValue
+                        label="ROAS"
+                        value={`${roas.toFixed(2)}x`}
+                        breached={breaches.roas}
+                      />
+                      <RuleValue
+                        label="CPA"
+                        value={formatCurrency(cpa, 2)}
+                        breached={breaches.cpa}
+                      />
+                      <RuleValue
+                        label="Stock runway"
+                        value={`${stockDays}d`}
+                        breached={breaches.stock}
+                        variant="warning"
+                      />
+                    </dl>
+                  </li>
+                ))}
               </ul>
             )}
           </CardContent>

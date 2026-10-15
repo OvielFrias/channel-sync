@@ -12,6 +12,7 @@ import {
   Legend,
 } from 'recharts';
 import { Lightbulb } from 'lucide-react';
+import { formatCurrency } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
@@ -32,8 +33,7 @@ interface TrendOverlayChartProps {
 
 type ViewMode = 'dollars' | 'percent';
 
-const money = (n: number) =>
-  `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const money = (n: number) => formatCurrency(n, 2);
 
 function TooltipRow({ color, label, value }: { color: string; label: string; value: string }) {
   return (

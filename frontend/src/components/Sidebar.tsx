@@ -234,7 +234,7 @@ function SidebarFooter({ onOpenAuth, onRefreshData }: Pick<SidebarProps, 'onOpen
 export function Sidebar(props: SidebarProps) {
   return (
     <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar p-3 text-sidebar-foreground lg:flex">
-      <div className="px-2 py-2">
+      <div className="mb-4 px-2 py-2">
         <BrandMark />
       </div>
       <NavList activeTab={props.activeTab} onSelectTab={props.onSelectTab} />
@@ -263,7 +263,9 @@ export function MobileNav(props: SidebarProps) {
         <SheetContent side="left" className="w-72">
           <SheetTitle className="sr-only">Navigation</SheetTitle>
           <SheetDescription className="sr-only">ChannelSync sections</SheetDescription>
-          <BrandMark />
+          <div className="mb-4 px-2 py-2">
+            <BrandMark />
+          </div>
           <NavList activeTab={props.activeTab} onSelectTab={handleSelect} />
           <SidebarFooter onOpenAuth={props.onOpenAuth} onRefreshData={props.onRefreshData} />
         </SheetContent>
