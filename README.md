@@ -41,6 +41,23 @@ features as the stretch goal.
 
 ## Quick Start
 
+### Backend session API
+
+`login` and `signup` return a short-lived access JWT and an opaque refresh token.
+`refresh(refreshToken: String!)` consumes that refresh token and returns a new
+pair atomically. Invalid, expired, rotated, or revoked tokens all return
+`UNAUTHENTICATED` with the message `Invalid refresh token`.
+
+`logout(refreshToken: String): Boolean!` revokes only the presented refresh
+token. It does not require a valid access JWT; possession of the refresh token
+authorizes revocation. Missing, unknown, expired, and already-revoked tokens
+return `true`, so callers can always clear local session state. Other sessions
+remain active. Existing access JWTs remain valid until their normal expiry
+(`JWT_ACCESS_TTL`, default 15 minutes).
+
+Frontend session orchestration and wiring the logout mutation into the UI are
+tracked separately in #47.
+
 ### 1. Run both Backend and Frontend
 
 From the project root:

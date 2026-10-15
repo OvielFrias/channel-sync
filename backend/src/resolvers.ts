@@ -26,19 +26,18 @@ function toUser(u: { id: string; email: string; createdAt: Date; role: string })
   return { id: u.id, email: u.email, role: u.role, createdAt: u.createdAt.toISOString() };
 }
 
-async function issueAuth(userId: string, email: string) {
+async function issueAuth(userId: string, db: Pick<typeof prisma, 'refreshToken' | 'user'> = prisma) {
   const accessToken = signAccessToken(userId);
   const { token, tokenHash } = newRefreshToken();
   const days = Number(process.env.JWT_REFRESH_TTL_DAYS ?? 7);
-  await prisma.refreshToken.create({
+  await db.refreshToken.create({
     data: {
       tokenHash,
       userId,
       expiresAt: new Date(Date.now() + days * 86400_000),
     },
   });
-  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
-  void email;
+  const user = await db.user.findUniqueOrThrow({ where: { id: userId } });
   return { accessToken, refreshToken: token, user: toUser(user) };
 }
 
@@ -83,23 +82,35 @@ export const resolvers = {
       const user = await prisma.user.create({
         data: { role: 'USER', email: args.email, passwordHash: await hashPassword(args.password) },
       });
-      return issueAuth(user.id, user.email);
+      return issueAuth(user.id);
     },
     login: async (_: unknown, args: { email: string; password: string }) => {
       const user = await prisma.user.findUnique({ where: { email: args.email } });
       if (!user || !(await verifyPassword(args.password, user.passwordHash))) {
         throw new GraphQLError('Invalid credentials', { extensions: { code: 'UNAUTHENTICATED' } });
       }
-      return issueAuth(user.id, user.email);
+      return issueAuth(user.id);
     },
     refresh: async (_: unknown, args: { refreshToken: string }) => {
-      const row = await prisma.refreshToken.findUnique({
-        where: { tokenHash: hashToken(args.refreshToken) },
-        include: { user: true },
+      return prisma.$transaction(async tx => {
+        const tokenHash = hashToken(args.refreshToken);
+        const row = await tx.refreshToken.findUnique({ where: { tokenHash } });
+        // Conditional consumption ensures only one request can rotate a token.
+        const consumed = await tx.refreshToken.deleteMany({
+          where: { tokenHash, expiresAt: { gt: new Date() } },
+        });
+        if (!row || consumed.count !== 1) {
+          throw new GraphQLError('Invalid refresh token', { extensions: { code: 'UNAUTHENTICATED' } });
+        }
+        return issueAuth(row.userId, tx);
       });
-      if (!row || row.expiresAt < new Date()) throw new GraphQLError('Invalid refresh token');
-      await prisma.refreshToken.delete({ where: { id: row.id } });
-      return issueAuth(row.userId, row.user.email);
+    },
+    logout: async (_: unknown, args: { refreshToken?: string | null }) => {
+      // Possession authorizes revoking this session even after access-token expiry.
+      if (args.refreshToken) {
+        await prisma.refreshToken.deleteMany({ where: { tokenHash: hashToken(args.refreshToken) } });
+      }
+      return true;
     },
     createDataset: async (_: unknown, args: { name: string; dataJson: string }, ctx: Context) => {
       const uid = needAuth(ctx);

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PrismaClient } from '../generated/client.js';
 import { PrismaLibSQL } from '@prisma/adapter-libsql';
 
@@ -14,7 +15,7 @@ function resolveDbUrl(raw: string | undefined): string {
     // Prisma CLI resolves SQLite file: URLs relative to the schema directory.
     p = path.resolve(import.meta.dirname, '../prisma', p);
   }
-  return `file://${p}`;
+  return pathToFileURL(p).href;
 }
 
 const adapter = new PrismaLibSQL({
