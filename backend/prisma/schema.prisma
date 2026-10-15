@@ -25,10 +25,14 @@ model User {
 model RefreshToken {
   id        String   @id @default(cuid())
   tokenHash String   @unique
+  sessionId String   @default(cuid())
+  usedAt    DateTime?
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
   createdAt DateTime @default(now())
+
+  @@index([sessionId])
 }
 
 model Dataset {

@@ -26,13 +26,14 @@ function toUser(u: { id: string; email: string; createdAt: Date; role: string })
   return { id: u.id, email: u.email, role: u.role, createdAt: u.createdAt.toISOString() };
 }
 
-async function issueAuth(userId: string, db: Pick<typeof prisma, 'refreshToken' | 'user'> = prisma) {
+async function issueAuth(userId: string, db: Pick<typeof prisma, 'refreshToken' | 'user'> = prisma, sessionId?: string) {
   const accessToken = signAccessToken(userId);
   const { token, tokenHash } = newRefreshToken();
   const days = Number(process.env.JWT_REFRESH_TTL_DAYS ?? 7);
   await db.refreshToken.create({
     data: {
       tokenHash,
+      sessionId,
       userId,
       expiresAt: new Date(Date.now() + days * 86400_000),
     },
@@ -42,6 +43,7 @@ async function issueAuth(userId: string, db: Pick<typeof prisma, 'refreshToken' 
 }
 
 const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const REPLAY_GRACE_MS = 60_000;
 
 export const resolvers = {
   Query: {
@@ -92,23 +94,37 @@ export const resolvers = {
       return issueAuth(user.id);
     },
     refresh: async (_: unknown, args: { refreshToken: string }) => {
-      return prisma.$transaction(async tx => {
-        const tokenHash = hashToken(args.refreshToken);
-        const row = await tx.refreshToken.findUnique({ where: { tokenHash } });
-        // Conditional consumption ensures only one request can rotate a token.
-        const consumed = await tx.refreshToken.deleteMany({
-          where: { tokenHash, expiresAt: { gt: new Date() } },
-        });
-        if (!row || consumed.count !== 1) {
-          throw new GraphQLError('Invalid refresh token', { extensions: { code: 'UNAUTHENTICATED' } });
+      const result = await prisma.$transaction(async tx => {
+        // Use tx for every query here: the libsql adapter serializes transactions.
+        const now = new Date();
+        const row = await tx.refreshToken.findUnique({ where: { tokenHash: hashToken(args.refreshToken) } });
+        if (!row) return null;
+        if (row.usedAt) {
+          // Concurrent tabs lose quietly; a later replay revokes the session.
+          // Return instead of throwing so replay revocation is committed.
+          if (now.getTime() - row.usedAt.getTime() > REPLAY_GRACE_MS) {
+            await tx.refreshToken.deleteMany({ where: { sessionId: row.sessionId } });
+          }
+          return null;
         }
-        return issueAuth(row.userId, tx);
+        const consumed = await tx.refreshToken.updateMany({
+          where: { id: row.id, usedAt: null, expiresAt: { gt: now } },
+          data: { usedAt: now },
+        });
+        if (consumed.count !== 1) return null;
+        await tx.refreshToken.deleteMany({ where: { sessionId: row.sessionId, expiresAt: { lte: now } } });
+        return issueAuth(row.userId, tx, row.sessionId);
       });
+      if (!result) throw new GraphQLError('Invalid refresh token', { extensions: { code: 'UNAUTHENTICATED' } });
+      return result;
     },
     logout: async (_: unknown, args: { refreshToken?: string | null }) => {
       // Possession authorizes revoking this session even after access-token expiry.
       if (args.refreshToken) {
-        await prisma.refreshToken.deleteMany({ where: { tokenHash: hashToken(args.refreshToken) } });
+        await prisma.$transaction(async tx => {
+          const row = await tx.refreshToken.findUnique({ where: { tokenHash: hashToken(args.refreshToken!) } });
+          if (row) await tx.refreshToken.deleteMany({ where: { sessionId: row.sessionId } });
+        });
       }
       return true;
     },
