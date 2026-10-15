@@ -109,7 +109,10 @@ export const metaMutations = {
     return { connected: true, name: connection.name, updatedAt: connection.updatedAt.toISOString() };
   },
 
+  // The agency token reads every account it can see, so only a platform admin may point it at a client.
+  // Owning the client is not enough: any signed-up user can own an organization.
   linkMetaAdAccount: async (_: unknown, args: { clientId: string; adAccountId: string }, ctx: Context) => {
+    await admin(ctx);
     await managedClient(ctx, args.clientId);
     const integration = await linkMetaAdAccount(args.clientId, args.adAccountId);
     return prisma.integration.findUniqueOrThrow({ where: { id: integration.id }, select: safeIntegration });

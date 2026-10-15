@@ -104,6 +104,22 @@ test('signup defaults to unassigned USER and rejects role injection', async () =
   denied(await request('mutation { signup(email:"bad@example.test",password:"test-password",role:ADMIN) { accessToken } }'));
 });
 
+test('production signup is closed once any account exists unless ALLOW_PUBLIC_SIGNUP=true', async () => {
+  const saved = { node: process.env.NODE_ENV, allow: process.env.ALLOW_PUBLIC_SIGNUP };
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.ALLOW_PUBLIC_SIGNUP;
+    const closed = await request('mutation { signup(email:"stranger@example.test",password:"test-password") { accessToken } }');
+    assert.equal(closed.errors?.[0].extensions?.code, 'FORBIDDEN');
+    assert.equal(await prisma.user.count({ where: { email: 'stranger@example.test' } }), 0);
+    process.env.ALLOW_PUBLIC_SIGNUP = 'true';
+    noErrors(await request('mutation { signup(email:"opted-in@example.test",password:"test-password") { accessToken } }'));
+  } finally {
+    if (saved.node === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = saved.node;
+    if (saved.allow === undefined) delete process.env.ALLOW_PUBLIC_SIGNUP; else process.env.ALLOW_PUBLIC_SIGNUP = saved.allow;
+  }
+});
+
 test('anonymous, nonexistent users, and foreign clients cannot read client data', async () => {
   denied(await request('{ clients { id } }'));
   denied(await request('{ clients { id } }', 'deleted-user'));
