@@ -1,5 +1,7 @@
-import { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
-import { useQuery, useMutation } from '@apollo/client/react';
+import { createContext, useContext, useState, useEffect, useRef, type ReactNode } from 'react';
+import { useQuery, useMutation, useApolloClient } from '@apollo/client/react';
+import { uri } from '../lib/apollo';
+import { SESSION_EXPIRED_EVENT, clearTokens, getAccessToken, hasRefreshToken, refreshSession, saveTokens } from '../lib/session';
 import { ME, LOGIN, SIGNUP } from '../lib/graphql';
 import type { User, AuthPayload } from '../types';
 
@@ -32,9 +34,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isAdmin = user?.role === 'ADMIN';
   const isLoggedIn = !!user;
 
+  const client = useApolloClient();
   const saveAuth = (auth: AuthPayload) => {
-    localStorage.setItem('accessToken', auth.accessToken);
-    localStorage.setItem('refreshToken', auth.refreshToken);
+    saveTokens(auth.accessToken, auth.refreshToken);
     setError(null);
   };
 
@@ -79,20 +81,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('refreshToken');
+    clearTokens();
     setError(null);
-    refetch();
+    // Drop every cached query so the next account never sees this one's data.
+    client.clearStore().then(() => refetch());
   };
 
   const refetchUser = async () => {
     await refetch();
   };
 
-  // If no token exists on first load, try logging in as admin@example.com automatically so the app is immediately ready!
+  // `me` answers null for an expired access token, so renew once on load before showing login.
+  const triedStartupRefresh = useRef(false);
   useEffect(() => {
-    const token = localStorage.getItem('accessToken');
-    if (!token) {
+    if (loading || user || triedStartupRefresh.current || !getAccessToken() || !hasRefreshToken()) return;
+    triedStartupRefresh.current = true;
+    refreshSession(uri).then(ok => { if (ok) refetch(); });
+  }, [loading, user, refetch]);
+
+  // A failed renewal elsewhere ends the session: clear cached data and show login.
+  useEffect(() => {
+    const onExpired = () => { client.clearStore().then(() => refetch()); };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, [client, refetch]);
+
+  // Development convenience only: production builds never sign in as the demo admin.
+  useEffect(() => {
+    if (import.meta.env.DEV && !getAccessToken()) {
       loginDemo('admin').catch(() => {
         // Ignore if dev database not seeded yet
       });
