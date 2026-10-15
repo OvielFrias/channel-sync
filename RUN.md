@@ -137,45 +137,24 @@ Open http://localhost:5173 in your browser:
 
 ## 7. Production Docker (Single VPS)
 
-Use Docker Engine/Desktop with Compose v2.24+. These operator procedures use a
-Linux shell on the VPS; run them from the repository root:
+First-time setup (domain, TLS, secrets, Meta app, optional Vercel frontend) is in
+[SELF_HOSTING.md](SELF_HOSTING.md); `scripts/install.sh` writes the env files and
+starts the stack. This section covers the operator commands that apply afterwards.
+Use Docker Engine/Desktop with Compose v2.24+ and run them from the repository
+root on a Linux shell.
 
-```bash
-cp .env.production.example .env.production
-```
-
-Provision JWT_SECRET (at least 32 random bytes) and CREDENTIAL_ENCRYPTION_KEY
-(32 random bytes, base64 encoded) through your secret workflow. Populate the local
-file; never commit it or use development defaults. On Linux, `chmod 600 .env.production`.
 Keep the encryption key stable and retain it with your secured backups. Changing
-it makes existing Shopify credentials unreadable.
+it makes existing stored credentials unreadable. With your own TLS proxy instead
+of the bundled Caddy profile, the frontend binds to loopback only, on
+`CHANNELSYNC_HTTP_PORT` (set it in Compose's root `.env`; do not publish it
+externally), and the proxy's `/graphql` read/send timeouts must be at least 900s.
+Longer jobs need an asynchronous job flow; a proxy timeout does not cancel an
+import already running.
 
-HTTP binds to loopback only. For a same-host TLS proxy, persist
-`CHANNELSYNC_HTTP_PORT=8080` in Compose's root `.env` interpolation file or your
-service environment, and route the public HTTPS site to `http://127.0.0.1:8080`.
-The default port 80 is for local checks. Backend `env_file` does not configure the
-host port. Set API_PUBLIC_URL to the public HTTPS origin of the API (no path); Shopify
-and Meta redirect URIs are `<API_PUBLIC_URL>/shopify/callback` and
-`<API_PUBLIC_URL>/meta/callback`. Leave it empty when neither is used.
-`SHOPIFY_OAUTH_PUBLIC_URL` is the older name for the same setting. Set FRONTEND_ORIGIN
-to the origin of the web app; it is the only origin allowed to call the API from a
-browser, and OAuth callbacks send the browser back to it. On a single domain both
-values are that domain. Do not publish the HTTP port externally.
-
-Configure the outer TLS proxy's `/graphql` read/send timeouts to at least 900s,
-matching the inner nginx proxy. For nginx, use these directives in its existing
-HTTPS server's GraphQL location:
-
-```nginx
-location = /graphql {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_read_timeout 900s;
-    proxy_send_timeout 900s;
-}
-```
-
-Ensure any other load balancer has compatible timeouts. Longer jobs need an
-asynchronous job flow; a proxy timeout does not cancel an import already running.
+Set `API_PUBLIC_URL` to the API origin; OAuth redirect URIs are
+`<API_PUBLIC_URL>/shopify/callback` and `<API_PUBLIC_URL>/meta/callback`. Set
+`FRONTEND_ORIGIN` to the web app origin allowed to call the API. See
+[SELF_HOSTING.md](SELF_HOSTING.md).
 
 ### Use the production command wrapper
 
