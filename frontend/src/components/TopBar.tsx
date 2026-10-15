@@ -1,6 +1,7 @@
 import type { TimeRange } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { IconRefresh } from './Icons';
+import { NotificationCenter } from './NotificationCenter';
 
 interface TopBarProps {
   title: string;
@@ -33,6 +34,8 @@ export function TopBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-2.5">
+        <NotificationCenter />
+
         {/* Mock vs Live Data Toggle */}
         <button
           onClick={onToggleMockData}

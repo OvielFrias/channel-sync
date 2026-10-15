@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { AuthModal } from './components/AuthModal';
@@ -13,9 +13,11 @@ import { MetricsExplorerView } from './components/views/MetricsExplorerView';
 import { RulesView } from './components/views/RulesView';
 import { MathLabView } from './components/views/MathLabView';
 import { AdminView } from './components/views/AdminView';
+import { LoginPage } from './components/LoginPage';
 import type { ActiveTab, TimeRange, ThresholdRules } from './types';
 
 function ChannelSyncApp() {
+  const { isLoggedIn, loading } = useAuth();
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     window.location.pathname === '/shopify' ? 'shopify' : 'overview',
   );
@@ -86,6 +88,16 @@ function ChannelSyncApp() {
   };
 
   const { title, subtitle } = getTabMeta();
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#080b12] text-sm text-[#8b9cba]">
+        Loading your workspace…
+      </div>
+    );
+  }
+
+  if (!isLoggedIn) return <LoginPage />;
 
   return (
     <div className="flex min-h-screen bg-[#080b12] text-[#e8eefb]">
