@@ -1,40 +1,39 @@
-import { useState } from 'react';
-import type { AlertItem } from '../types';
-import { IconAlerts, IconCheck } from './Icons';
+import { useMemo, useState } from 'react';
+import { useQuery } from '@apollo/client/react';
+import { Bell, Check } from 'lucide-react';
+import { GET_CLIENTS } from '@/lib/graphql';
+import { useAuth } from '@/context/AuthContext';
+import { useRules } from '@/context/RulesContext';
+import { evaluateClients } from '@/lib/client-health';
+import { cn } from '@/lib/utils';
+import { buildAlerts } from '@/components/AlertsFeed';
+import { Link } from '@/components/ui/link';
+import { StatusDot } from '@/components/ui/status-dot';
+import type { AlertItem, Client, HealthStatus } from '@/types';
 
-const demoNotifications: AlertItem[] = [
-  {
-    id: 'notification-roas',
-    title: 'ROAS needs attention',
-    clientName: 'Move Fwd',
-    time: '12m ago',
-    severity: 'bad',
-    message: 'ROAS dropped to 1.82x and CPA is above the configured ceiling.',
-  },
-  {
-    id: 'notification-inventory',
-    title: 'Inventory runway warning',
-    clientName: 'Keto Kitchen',
-    time: '45m ago',
-    severity: 'warn',
-    message: 'Top Shopify SKUs are below the configured stock-day threshold.',
-  },
-  {
-    id: 'notification-sync',
-    title: 'Shopify sync completed',
-    clientName: 'Integration',
-    time: '2h ago',
-    severity: 'good',
-    message: 'Orders and revenue metrics were verified across connected stores.',
-  },
-];
+const SEVERITY_STATUS: Record<AlertItem['severity'], HealthStatus> = {
+  bad: 'bad',
+  warn: 'warn',
+  good: 'stable',
+};
 
+/** Bell + panel mirroring the Alerts feed, derived from the same rules evaluation. */
 export function NotificationCenter() {
   const [open, setOpen] = useState(false);
   const [readIds, setReadIds] = useState<string[]>([]);
-  const unreadCount = demoNotifications.filter((notification) => !readIds.includes(notification.id)).length;
+  const { isLoggedIn } = useAuth();
+  const { rules } = useRules();
+  const { data } = useQuery<{ clients: Client[] }>(GET_CLIENTS, { skip: !isLoggedIn });
 
-  const markAllRead = () => setReadIds(demoNotifications.map((notification) => notification.id));
+  const notifications = useMemo(
+    () => buildAlerts(evaluateClients(data?.clients ?? [], rules), rules),
+    [data?.clients, rules],
+  );
+  const unreadCount = notifications.filter((n) => !readIds.includes(n.id)).length;
+
+  const markRead = (id: string) =>
+    setReadIds((current) => (current.includes(id) ? current : [...current, id]));
+  const markAllRead = () => setReadIds(notifications.map((n) => n.id));
 
   return (
     <div className="relative">
@@ -42,57 +41,84 @@ export function NotificationCenter() {
         type="button"
         onClick={() => setOpen((current) => !current)}
         aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ''}`}
-        className="relative rounded-lg border border-[#23304a] bg-[#111827] p-2 text-[#8b9cba] hover:bg-[#151d2e] hover:text-white"
+        aria-expanded={open}
+        className="relative flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
       >
-        <IconAlerts className="h-4 w-4" />
+        <Bell className="size-4" />
         {unreadCount > 0 && (
-          <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#ff5d6c] px-1 text-[9px] font-bold text-white">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 text-[9px] font-medium tabular-nums text-background">
             {unreadCount}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="absolute right-0 top-11 z-40 w-80 rounded-xl border border-[#23304a] bg-[#111827] p-3 shadow-2xl">
-          <div className="mb-2 flex items-center justify-between border-b border-[#1a2438] pb-2">
-            <div>
-              <h2 className="text-sm font-bold text-white">Notifications</h2>
-              <p className="text-[11px] text-[#8b9cba]">{unreadCount} unread updates</p>
+        <>
+          <button
+            type="button"
+            aria-hidden
+            tabIndex={-1}
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 z-40 cursor-default"
+          />
+          {/* Mobile: right-aligned to the top-bar bell. lg+: open to the RIGHT of the
+              sidebar bell, over the main content, so it doesn't overflow the viewport. */}
+          <div className="absolute right-0 top-9 z-50 w-80 max-w-[min(20rem,calc(100vw-2rem))] rounded-md border bg-popover p-3 lg:right-auto lg:left-0">
+            <div className="flex items-center justify-between pb-2">
+              <h2 className="text-sm font-medium">
+                Notifications
+                {unreadCount > 0 && (
+                  <span className="text-xs font-normal text-muted-foreground"> · {unreadCount} unread</span>
+                )}
+              </h2>
+              <button
+                type="button"
+                onClick={markAllRead}
+                className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <Check className="size-3.5" /> Mark all read
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={markAllRead}
-              className="flex items-center gap-1 text-[11px] font-semibold text-[#8bb5ff] hover:text-white"
-            >
-              <IconCheck className="h-3 w-3" /> Mark all read
-            </button>
+            <ul className="-mx-3 divide-y">
+              {notifications.map((notification) => {
+                const isRead = readIds.includes(notification.id);
+                return (
+                  <li key={notification.id}>
+                    <button
+                      type="button"
+                      onClick={() => markRead(notification.id)}
+                      className={cn(
+                        'flex w-full items-start justify-between gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/50',
+                        isRead && 'opacity-50',
+                      )}
+                    >
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <StatusDot status={SEVERITY_STATUS[notification.severity]} dotOnly className="mt-0.5 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{notification.title}</p>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            <span className="font-medium text-foreground">{notification.clientName}</span> ·{' '}
+                            {notification.message}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-xs text-muted-foreground">{notification.time}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="border-t pt-2">
+              <Link
+                href="/alerts"
+                onClick={() => setOpen(false)}
+                className="text-xs text-accent-blue underline-offset-4 hover:underline"
+              >
+                View all alerts
+              </Link>
+            </div>
           </div>
-          <div className="space-y-2">
-            {demoNotifications.map((notification) => {
-              const isRead = readIds.includes(notification.id);
-              const color = notification.severity === 'bad' ? '#ff5d6c' : notification.severity === 'warn' ? '#ffb547' : '#2fd48a';
-              return (
-                <button
-                  type="button"
-                  key={notification.id}
-                  onClick={() => setReadIds((current) => current.includes(notification.id) ? current : [...current, notification.id])}
-                  className={`w-full rounded-lg border-l-2 p-3 text-left transition-colors hover:bg-[#1a2438] ${isRead ? 'border-[#23304a] opacity-60' : 'border-[#23304a]'}`}
-                  style={{ borderLeftColor: color }}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-xs font-bold text-white">{notification.title}</span>
-                    <span className="text-[10px] text-[#5d6d8a]">{notification.time}</span>
-                  </div>
-                  <span className="mt-1 block text-[10px] font-bold uppercase tracking-wider text-[#8b9cba]">{notification.clientName}</span>
-                  <p className="mt-1 text-xs leading-relaxed text-[#b0bed6]">{notification.message}</p>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-3 border-t border-[#1a2438] pt-2 text-[10px] text-[#5d6d8a]">
-            Demo notifications are currently generated from dashboard alert fixtures.
-          </p>
-        </div>
+        </>
       )}
     </div>
   );

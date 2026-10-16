@@ -1,510 +1,275 @@
-import { useState } from 'react';
-import { useQuery, useMutation } from '@apollo/client/react';
+import { useMemo, useState, type FormEvent } from 'react';
+import { useMutation, useQuery } from '@apollo/client/react';
+import { ChevronRight, Plus } from 'lucide-react';
+import { CREATE_CLIENT, GET_CLIENTS, GET_INTEGRATIONS } from '@/lib/graphql';
+import { useAuth } from '@/context/AuthContext';
+import { useRules } from '@/context/RulesContext';
+import { evaluateClients } from '@/lib/client-health';
+import { navigate } from '@/lib/router';
+import { formatCurrency } from '@/lib/utils';
+import type { Client, Integration } from '@/types';
+import { Button } from '@/components/ui/button';
 import {
-  GET_CLIENTS,
-  GET_INTEGRATIONS,
-  CREATE_CLIENT,
-  UPDATE_CLIENT,
-  CREATE_INTEGRATION,
-  SET_INTEGRATION_ENABLED,
-  GET_META_AD_ACCOUNTS,
-  LINK_META_AD_ACCOUNT,
-  SYNC_META_INSIGHTS,
-} from '../../lib/graphql';
-import { useAuth } from '../../context/AuthContext';
-import type { Client, Integration, MetaAdAccount } from '../../types';
-import { IconShopify, IconMeta } from '../Icons';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/ui/page-header';
+import { Select } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { StatusDot } from '@/components/ui/status-dot';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Link } from '@/components/ui/link';
+
+const TIMEZONES = [
+  { value: 'America/Denver', label: 'America/Denver (Mountain)' },
+  { value: 'America/New_York', label: 'America/New_York (Eastern)' },
+  { value: 'America/Chicago', label: 'America/Chicago (Central)' },
+  { value: 'America/Los_Angeles', label: 'America/Los_Angeles (Pacific)' },
+  { value: 'UTC', label: 'UTC' },
+];
+
+const NO_CLIENTS: Client[] = [];
+
+function Notice({ text }: { text: string }) {
+  return (
+    <p role="status" className="text-sm text-success">
+      {text}
+    </p>
+  );
+}
+
+function NewClientDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (message: string) => void }) {
+  const [name, setName] = useState('');
+  const [timezone, setTimezone] = useState('America/Denver');
+  const [error, setError] = useState<string | null>(null);
+  const [createClient, { loading }] = useMutation(CREATE_CLIENT);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    try {
+      await createClient({ variables: { name: name.trim(), reportingTimezone: timezone } });
+      onSaved('Client created.');
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(next) => !next && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>New client account</DialogTitle>
+          <DialogDescription>
+            Add a brand to ChannelSync to track cross-platform marketing metrics.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {error && <p className="text-sm text-destructive">Error: {error}</p>}
+          <div className="space-y-1.5">
+            <Label htmlFor="client-name">Client name</Label>
+            <Input
+              id="client-name"
+              placeholder="e.g. Acme Apparel Co"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="client-new-tz">Reporting timezone</Label>
+            <Select id="client-new-tz" value={timezone} onChange={(e) => setTimezone(e.target.value)}>
+              {TIMEZONES.map((tz) => (
+                <option key={tz.value} value={tz.value}>
+                  {tz.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={loading}>
+              {loading ? 'Creating…' : 'Create client'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Connected platforms for a client row — kept as its own query so the list stays a single query. */
+function PlatformNames({ clientId }: { clientId: string }) {
+  const { data } = useQuery<{ integrations: Integration[] }>(GET_INTEGRATIONS, {
+    variables: { clientId },
+  });
+  const platforms = Array.from(new Set((data?.integrations ?? []).map((i) => i.platform)));
+  if (platforms.length === 0) return <span className="text-muted-foreground">—</span>;
+  return (
+    <span className="whitespace-nowrap text-xs text-muted-foreground">
+      {platforms.map((platform) => platform.replace('_', ' ')).join(', ')}
+    </span>
+  );
+}
 
 export function ClientAccountsView() {
   const { isAdmin } = useAuth();
-  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const { rules } = useRules();
+  const [notice, setNotice] = useState<string | null>(null);
+  const [showNewClient, setShowNewClient] = useState(false);
 
-  // Form states for creating/editing
-  const [showAddClient, setShowAddClient] = useState(false);
-  const [clientName, setClientName] = useState('');
-  const [clientTz, setClientTz] = useState('America/Denver');
-
-  const [showAddIntegration, setShowAddIntegration] = useState(false);
-  const [intPlatform, setIntPlatform] = useState('shopify');
-  const [intAccount, setIntAccount] = useState('');
-  const [intTimezone, setIntTimezone] = useState('UTC');
-  const [metaAccountId, setMetaAccountId] = useState('');
-  const [editTz, setEditTz] = useState('');
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-
-  // Queries
-  const { data: clientsData, refetch: refetchClients } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
+  const { data, loading, refetch } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
     variables: { limit: 100 },
   });
+  const clients = data?.clients ?? NO_CLIENTS;
+  const health = useMemo(() => evaluateClients(clients, rules), [clients, rules]);
 
-  const clients = clientsData?.clients ?? [];
-  const activeClientId = selectedClientId || (clients.length > 0 ? clients[0].id : null);
-  const activeClient = clients.find((c) => c.id === activeClientId) ?? null;
-
-  const { data: intData, refetch: refetchInts } = useQuery<{ integrations: Integration[] }>(
-    GET_INTEGRATIONS,
-    {
-      variables: { clientId: activeClientId },
-      skip: !activeClientId,
-    },
-  );
-
-  const integrations = intData?.integrations ?? [];
-
-  // Meta ad accounts come from the agency token, so the admin picks one instead of typing IDs.
-  const isMetaForm = showAddIntegration && intPlatform === 'meta_ads';
-  const { data: metaData, error: metaError } = useQuery<{ metaAdAccounts: MetaAdAccount[] }>(
-    GET_META_AD_ACCOUNTS,
-    { skip: !isAdmin || !isMetaForm, fetchPolicy: 'network-only' },
-  );
-  const metaAccounts = metaData?.metaAdAccounts ?? [];
-
-  // Mutations
-  const [createClient] = useMutation(CREATE_CLIENT);
-  const [updateClient] = useMutation(UPDATE_CLIENT);
-  const [createIntegration] = useMutation(CREATE_INTEGRATION);
-  const [setIntegrationEnabled] = useMutation(SET_INTEGRATION_ENABLED);
-  const [linkMetaAdAccount] = useMutation(LINK_META_AD_ACCOUNT);
-  const [syncMeta] = useMutation<{ syncMetaInsights: number }>(SYNC_META_INSIGHTS);
-  const [syncingId, setSyncingId] = useState<string | null>(null);
-
-  const handleCreateClient = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!clientName.trim()) return;
-    try {
-      await createClient({ variables: { name: clientName, reportingTimezone: clientTz } });
-      setClientName('');
-      setShowAddClient(false);
-      setStatusMsg('Client created successfully');
-      await refetchClients();
-      setTimeout(() => setStatusMsg(null), 3000);
-    } catch (err: any) {
-      setStatusMsg(`Error: ${err.message}`);
-    }
-  };
-
-  const handleUpdateClient = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeClient) return;
-    try {
-      await updateClient({
-        variables: { id: activeClient.id, name: activeClient.name, reportingTimezone: editTz || activeClient.reportingTimezone },
-      });
-      setStatusMsg('Client updated successfully');
-      setEditTz('');
-      await refetchClients();
-      setTimeout(() => setStatusMsg(null), 3000);
-    } catch (err: any) {
-      setStatusMsg(`Error: ${err.message}`);
-    }
-  };
-
-  const handleCreateIntegration = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeClientId) return;
-    if (intPlatform === 'meta_ads') {
-      if (!metaAccountId) return;
-      try {
-        await linkMetaAdAccount({ variables: { clientId: activeClientId, adAccountId: metaAccountId } });
-        setMetaAccountId('');
-        setShowAddIntegration(false);
-        setStatusMsg('Meta ad account linked. Use "Sync last 7 days" on its card to pull data.');
-        await refetchInts();
-      } catch (err: any) {
-        setStatusMsg(`Error: ${err.message}`);
-      }
-      return;
-    }
-    if (!intAccount.trim()) return;
-    try {
-      await createIntegration({
-        variables: {
-          clientId: activeClientId,
-          platform: intPlatform,
-          sourceAccountId: intAccount,
-          sourceTimezone: intTimezone,
-        },
-      });
-      setIntAccount('');
-      setShowAddIntegration(false);
-      setStatusMsg('Integration created successfully');
-      await refetchInts();
-      setTimeout(() => setStatusMsg(null), 3000);
-    } catch (err: any) {
-      setStatusMsg(`Error: ${err.message}`);
-    }
-  };
-
-  const handleSyncMeta = async (id: string) => {
-    try {
-      setSyncingId(id);
-      setStatusMsg('Pulling the last 7 days from Meta...');
-      const res = await syncMeta({ variables: { integrationId: id, isMock: false } });
-      setStatusMsg(`Stored ${res.data?.syncMetaInsights ?? 0} daily Meta metrics.`);
-    } catch (err: any) {
-      setStatusMsg(`Error: ${err.message}`);
-    } finally {
-      setSyncingId(null);
-    }
-  };
-
-  const handleToggleIntegration = async (id: string, currentEnabled: boolean) => {
-    try {
-      await setIntegrationEnabled({ variables: { id, enabled: !currentEnabled } });
-      await refetchInts();
-    } catch (err: any) {
-      setStatusMsg(`Error: ${err.message}`);
+  const handleNewClientDialogClosed = async (message?: string) => {
+    setShowNewClient(false);
+    if (message) {
+      setNotice(message);
+      await refetch();
     }
   };
 
   return (
     <div className="space-y-6">
-      {statusMsg && (
-        <div className="rounded-lg border border-[#4f8cff]/40 bg-[#4f8cff]/10 p-3 text-xs text-[#cfe0ff]">
-          {statusMsg}
-        </div>
+      {showNewClient && (
+        <NewClientDialog
+          onClose={() => setShowNewClient(false)}
+          onSaved={handleNewClientDialogClosed}
+        />
       )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left Column: Client List (4 cols) */}
-        <div className="space-y-4 lg:col-span-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-[#8b9cba]">
-              Clients ({clients.length})
-            </h2>
-            {isAdmin && (
-              <button
-                onClick={() => setShowAddClient(true)}
-                className="rounded-md bg-[#4f8cff]/20 px-2.5 py-1 text-xs font-semibold text-[#cfe0ff] hover:bg-[#4f8cff]/30"
-              >
-                + New Client
-              </button>
-            )}
-          </div>
+      <PageHeader
+        title="Clients"
+        description="Every account, checked against your alert rules."
+        actions={
+          isAdmin ? (
+            <Button size="sm" onClick={() => setShowNewClient(true)}>
+              <Plus className="size-4" />
+              New client
+            </Button>
+          ) : undefined
+        }
+      />
 
-          <div className="flex flex-col gap-2">
-            {clients.map((c) => {
-              const isSelected = c.id === activeClientId;
+      {notice && <Notice text={notice} />}
+
+      {loading ? (
+        <div className="space-y-2">
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+        </div>
+      ) : clients.length === 0 ? (
+        <EmptyState
+          title="No clients yet"
+          description={isAdmin ? 'Add your first client to start tracking metrics.' : 'No clients are shared with you.'}
+          action={
+            isAdmin ? (
+              <Button size="sm" onClick={() => setShowNewClient(true)}>
+                <Plus className="size-4" />
+                New client
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <>
+          <ul className="divide-y sm:hidden">
+            {health.map((entry) => {
+              const href = `/clients/${entry.client.id}`;
               return (
-                <div
-                  key={c.id}
-                  onClick={() => setSelectedClientId(c.id)}
-                  className={`cursor-pointer rounded-xl border p-3.5 transition-all ${
-                    isSelected
-                      ? 'border-[#4f8cff] bg-[#151d2e] shadow-md shadow-[#4f8cff]/10'
-                      : 'border-[#1a2438] bg-[#111827] hover:border-[#23304a]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-white">{c.name}</span>
-                    <span className="text-[10px] text-[#5d6d8a]">{c.id.slice(-6)}</span>
-                  </div>
-                  <div className="mt-1 text-xs text-[#8b9cba]">
-                    Timezone: {c.reportingTimezone}
-                  </div>
-                </div>
+                <li key={entry.client.id}>
+                  <Link
+                    href={href}
+                    className="flex items-center gap-3 py-3 transition-colors hover:bg-muted/50"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-foreground">{entry.client.name}</div>
+                      <StatusDot status={entry.status} className="mt-1" />
+                      <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                        ROAS {entry.roas.toFixed(2)}x · CPA {formatCurrency(entry.cpa, 2)}
+                      </p>
+                    </div>
+                    <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  </Link>
+                </li>
               );
             })}
-          </div>
-        </div>
-
-        {/* Right Column: Selected Client Drilldown (8 cols) */}
-        <div className="space-y-6 lg:col-span-8">
-          {activeClient ? (
-            <>
-              {/* Client Info Header */}
-              <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#1a2438] pb-4">
-                  <div>
-                    <h2 className="text-xl font-bold text-white">{activeClient.name}</h2>
-                    <p className="text-xs text-[#8b9cba]">
-                      Client ID: <code className="text-[#cfe0ff]">{activeClient.id}</code> · Timezone: {activeClient.reportingTimezone}
-                    </p>
-                  </div>
-                  {isAdmin && (
-                    <span className="rounded bg-[#a56bff]/15 px-2.5 py-1 text-xs font-semibold text-[#caa0ff]">
-                      Admin Managed
-                    </span>
-                  )}
-                </div>
-
-                {/* Edit Form for Admin */}
-                {isAdmin && (
-                  <form onSubmit={handleUpdateClient} className="mt-4 flex flex-wrap items-center gap-3">
-                    <div className="flex-1 min-w-[200px]">
-                      <label className="block text-[11px] uppercase tracking-wider text-[#8b9cba]">
-                        Reporting Timezone
-                      </label>
-                      <input
-                        type="text"
-                        value={editTz !== '' ? editTz : activeClient.reportingTimezone}
-                        onChange={(e) => setEditTz(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] px-3 py-1.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-                      />
-                    </div>
-                    <div className="mt-5">
-                      <button
-                        type="submit"
-                        className="rounded-lg bg-[#23304a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2c3d5e]"
-                      >
-                        Save Settings
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-
-              {/* Integrations Section */}
-              <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-                <div className="mb-4 flex items-center justify-between border-b border-[#1a2438] pb-3">
-                  <div>
-                    <h3 className="text-sm font-semibold text-white">Connected Platforms &amp; APIs</h3>
-                    <p className="text-xs text-[#8b9cba]">Shopify stores and Meta Ads accounts scoped to this client</p>
-                  </div>
-                  {isAdmin && (
-                    <button
-                      onClick={() => setShowAddIntegration(true)}
-                      className="rounded-lg bg-[#4f8cff]/20 px-3 py-1.5 text-xs font-semibold text-[#cfe0ff] hover:bg-[#4f8cff]/30"
+          </ul>
+          <div className="hidden sm:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="text-right">ROAS</TableHead>
+                  <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
+                  <TableHead className="hidden text-right sm:table-cell">Spend</TableHead>
+                  <TableHead className="hidden text-right sm:table-cell">Revenue</TableHead>
+                  <TableHead className="hidden lg:table-cell">Platforms</TableHead>
+                  <TableHead className="w-8">
+                    <span className="sr-only">Open</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {health.map((entry) => {
+                  const href = `/clients/${entry.client.id}`;
+                  return (
+                    <TableRow
+                      key={entry.client.id}
+                      className="cursor-pointer"
+                      onClick={() => navigate(href)}
                     >
-                      + Add Integration
-                    </button>
-                  )}
-                </div>
-
-                {integrations.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-[#5d6d8a]">
-                    No integrations connected yet. Click &ldquo;+ Add Integration&rdquo; to connect Shopify or Meta Ads.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {integrations.map((intg) => {
-                      const isShopify = intg.platform === 'shopify';
-                      return (
-                        <div
-                          key={intg.id}
-                          className="rounded-xl border border-[#1a2438] bg-[#101725] p-4 transition-all"
-                        >
-                          <div className="flex items-start justify-between">
-                            <div className="flex items-center gap-2">
-                              {isShopify ? (
-                                <IconShopify className="h-5 w-5 text-[#2fd48a]" />
-                              ) : (
-                                <IconMeta className="h-5 w-5 text-[#4f8cff]" />
-                              )}
-                              <div>
-                                <span className="font-semibold text-white capitalize">
-                                  {intg.platform.replace('_', ' ')}
-                                </span>
-                                <div className="text-[11px] text-[#8b9cba] truncate max-w-[200px]" title={intg.sourceAccountId}>
-                                  {intg.sourceAccountId}
-                                </div>
-                              </div>
-                            </div>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider ${
-                                intg.enabled
-                                  ? 'bg-[#2fd48a]/15 text-[#7ff0bd]'
-                                  : 'bg-[#ff5d6c]/15 text-[#ff9aa4]'
-                              }`}
-                            >
-                              {intg.enabled ? 'Active' : 'Disabled'}
-                            </span>
-                          </div>
-
-                          <div className="mt-3 flex items-center justify-between border-t border-[#1a2438] pt-3 text-xs">
-                            <span className="text-[#5d6d8a]">TZ: {intg.sourceTimezone}</span>
-                            {isAdmin && intg.platform === 'meta_ads' && intg.enabled && (
-                              <button
-                                onClick={() => handleSyncMeta(intg.id)}
-                                disabled={syncingId === intg.id}
-                                className="font-medium text-[#4f8cff] hover:underline disabled:opacity-50"
-                              >
-                                {syncingId === intg.id ? 'Syncing...' : 'Sync last 7 days'}
-                              </button>
-                            )}
-                            {isAdmin && (
-                              <button
-                                onClick={() => handleToggleIntegration(intg.id, intg.enabled)}
-                                className="font-medium text-[#4f8cff] hover:underline"
-                              >
-                                {intg.enabled ? 'Disable' : 'Enable'}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </>
-          ) : (
-            <div className="flex h-64 items-center justify-center rounded-xl border border-[#1a2438] text-sm text-[#8b9cba]">
-              Select a client account to view details
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Modal: Add Client */}
-      {showAddClient && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-[#23304a] bg-[#111827] p-6 shadow-2xl">
-            <h3 className="text-lg font-bold text-white">Create New Client Account</h3>
-            <p className="mt-1 text-xs text-[#8b9cba]">
-              Add a brand to ChannelSync to track cross-platform marketing metrics.
-            </p>
-
-            <form onSubmit={handleCreateClient} className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#cfe0ff]">Client Name</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Acme Apparel Co"
-                  value={clientName}
-                  onChange={(e) => setClientName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#cfe0ff]">Reporting Timezone</label>
-                <select
-                  value={clientTz}
-                  onChange={(e) => setClientTz(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-                >
-                  <option value="America/Denver">America/Denver (Mountain)</option>
-                  <option value="America/New_York">America/New_York (Eastern)</option>
-                  <option value="America/Chicago">America/Chicago (Central)</option>
-                  <option value="America/Los_Angeles">America/Los_Angeles (Pacific)</option>
-                  <option value="UTC">UTC</option>
-                </select>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddClient(false)}
-                  className="rounded-lg px-4 py-2 text-xs font-medium text-[#8b9cba] hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-[#4f8cff] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3b79ee]"
-                >
-                  Create Client
-                </button>
-              </div>
-            </form>
+                      <TableCell className="max-w-[10rem] p-3 font-medium text-foreground sm:max-w-none">
+                        {entry.client.name}
+                      </TableCell>
+                      <TableCell className="px-3">
+                        <StatusDot status={entry.status} />
+                      </TableCell>
+                      <TableCell className="p-3 text-right font-mono tabular-nums">{entry.roas}x</TableCell>
+                      <TableCell className="hidden p-3 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
+                        {formatCurrency(entry.cpa, 2)}
+                      </TableCell>
+                      <TableCell className="hidden p-3 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
+                        {formatCurrency(entry.spend)}
+                      </TableCell>
+                      <TableCell className="hidden p-3 text-right font-mono tabular-nums sm:table-cell">
+                        {formatCurrency(entry.revenue)}
+                      </TableCell>
+                      <TableCell className="hidden p-3 lg:table-cell">
+                        <PlatformNames clientId={entry.client.id} />
+                      </TableCell>
+                      <TableCell className="p-3 text-right">
+                        <ChevronRight aria-hidden className="ml-auto size-4 text-muted-foreground" />
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
           </div>
-        </div>
-      )}
-
-      {/* Modal: Add Integration */}
-      {showAddIntegration && activeClientId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-[#23304a] bg-[#111827] p-6 shadow-2xl">
-            <h3 className="text-lg font-bold text-white">Connect Platform Integration</h3>
-            <p className="mt-1 text-xs text-[#8b9cba]">
-              Register an external data source for {activeClient?.name}.
-            </p>
-
-            <form onSubmit={handleCreateIntegration} className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#cfe0ff]">Platform</label>
-                <select
-                  value={intPlatform}
-                  onChange={(e) => setIntPlatform(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-                >
-                  <option value="shopify">Shopify Store</option>
-                  <option value="meta_ads">Meta Ads (Facebook / Instagram)</option>
-                </select>
-              </div>
-
-              {intPlatform === 'meta_ads' ? (
-                <div>
-                  <label className="block text-xs font-semibold text-[#cfe0ff]">Meta Ad Account</label>
-                  {metaError ? (
-                    <p className="mt-1 text-xs text-[#ff9aa4]">
-                      {metaError.message.includes('not connected')
-                        ? 'Meta is not connected yet. Add the agency token on the Meta Ads page first.'
-                        : metaError.message}
-                    </p>
-                  ) : (
-                    <select
-                      value={metaAccountId}
-                      onChange={(e) => setMetaAccountId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-                      required
-                    >
-                      <option value="">{metaData ? 'Choose an ad account' : 'Loading ad accounts...'}</option>
-                      {metaAccounts.map((account) => {
-                        const takenElsewhere = !!account.linkedClientId && account.linkedClientId !== activeClientId;
-                        return (
-                          <option key={account.id} value={account.id} disabled={takenElsewhere}>
-                            {account.name} ({account.id}) · {account.currency}
-                            {takenElsewhere ? ' · linked to another client' : account.linkedClientId ? ' · already linked' : ''}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  )}
-                  <p className="mt-1 text-[11px] text-[#5d6d8a]">
-                    Timezone and currency come from Meta. Missing an account? The client has to share it with the agency's Business portfolio.
-                  </p>
-                </div>
-              ) : (
-                <>
-              <div>
-                <label className="block text-xs font-semibold text-[#cfe0ff]">
-                  Store Domain (.myshopify.com)
-                </label>
-                <input
-                  type="text"
-                  placeholder="my-brand.myshopify.com"
-                  value={intAccount}
-                  onChange={(e) => setIntAccount(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#cfe0ff]">Source Timezone</label>
-                <input
-                  type="text"
-                  value={intTimezone}
-                  onChange={(e) => setIntTimezone(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-                  required
-                />
-              </div>
-
-                </>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddIntegration(false)}
-                  className="rounded-lg px-4 py-2 text-xs font-medium text-[#8b9cba] hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-[#4f8cff] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3b79ee]"
-                >
-                  Save Integration
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        </>
       )}
     </div>
   );

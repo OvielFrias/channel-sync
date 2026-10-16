@@ -1,15 +1,14 @@
-import { useState } from 'react';
 import {
-  ResponsiveContainer,
   ComposedChart,
-  Area,
   Bar,
+  Line,
   XAxis,
   YAxis,
   Tooltip,
   CartesianGrid,
-  Legend,
+  ResponsiveContainer,
 } from 'recharts';
+import { formatCurrency } from '@/lib/utils';
 
 export interface DailyPoint {
   date: string;
@@ -23,178 +22,167 @@ export interface DailyPoint {
 
 interface TrendOverlayChartProps {
   data: DailyPoint[];
-  clientName?: string;
 }
 
-function CustomTooltip({ active, payload }: any) {
-  if (active && payload && payload.length) {
-    const item = payload[0].payload as DailyPoint;
-    return (
-      <div className="rounded-lg border border-[#23304a] bg-[#0f1524] p-3 text-xs shadow-xl">
-        <div className="mb-2 font-semibold text-white">{item.date}</div>
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-4">
-            <span className="flex items-center gap-1.5 text-[#4f8cff]">
-              <span className="h-2 w-2 rounded-full bg-[#4f8cff]" />
-              Meta Ad Spend:
-            </span>
-            <span className="font-bold text-white tabular-nums">
-              ${item.spend.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span className="flex items-center gap-1.5 text-[#2fd48a]">
-              <span className="h-2 w-2 rounded-full bg-[#2fd48a]" />
-              Shopify Revenue:
-            </span>
-            <span className="font-bold text-white tabular-nums">
-              ${item.revenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-4 border-t border-[#1a2438] pt-1">
-            <span className="text-[#8b9cba]">Daily ROAS:</span>
-            <span className="font-bold text-[#ffd08a] tabular-nums">
-              {item.spend > 0 ? (item.revenue / item.spend).toFixed(2) : '0.00'}x
-            </span>
-          </div>
+const axisTick = { fill: 'var(--muted-foreground)', fontSize: 12 };
+const axisLine = { stroke: 'var(--border)' };
+
+function moneyTick(value: number) {
+  return value >= 1000
+    ? `$${(value / 1000).toFixed(1).replace(/\.0$/, '')}k`
+    : `$${value}`;
+}
+
+function money(value: number) {
+  return formatCurrency(value, 2);
+}
+
+function LegendSwatch({ series }: { series: 'spend' | 'revenue' | 'roas' }) {
+  if (series === 'spend') {
+    return <span aria-hidden className="size-2 shrink-0 rounded-sm bg-chart-muted" />;
+  }
+  if (series === 'revenue') {
+    return <span aria-hidden className="h-0.5 w-4 shrink-0 rounded-full bg-accent-blue" />;
+  }
+  return (
+    <span
+      aria-hidden
+      className="h-0 w-4 shrink-0 border-t border-dashed border-foreground"
+    />
+  );
+}
+
+function ChartTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: Array<{ payload?: DailyPoint }>;
+}) {
+  if (!active || !payload?.length) return null;
+  const item = payload[0].payload;
+  if (!item) return null;
+  const roas = item.spend > 0 ? (item.revenue / item.spend).toFixed(2) : '0.00';
+  return (
+    <div className="rounded-md border bg-popover p-2.5 text-xs text-popover-foreground">
+      <p className="mb-1.5 font-medium">{item.date}</p>
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-4">
+          <span className="flex items-center gap-1.5 text-muted-foreground">
+            <LegendSwatch series="spend" />
+            Meta ad spend
+          </span>
+          <span className="font-mono tabular-nums">{money(item.spend)}</span>
         </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="flex items-center gap-1.5 text-muted-foreground">
+            <LegendSwatch series="revenue" />
+            Shopify revenue
+          </span>
+          <span className="font-mono tabular-nums">{money(item.revenue)}</span>
+        </div>
+        {item.roas > 0 && (
+          <div className="flex items-center justify-between gap-4">
+            <span className="flex items-center gap-1.5 text-muted-foreground">
+              <LegendSwatch series="roas" />
+              ROAS
+            </span>
+            <span className="font-mono tabular-nums">{roas}x</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Spend bars (grey) + revenue line (accent blue) + dashed ROAS line on a right
+ * axis. Bare chart — no card or border; callers place it inside a Section.
+ */
+export function TrendOverlayChart({ data }: TrendOverlayChartProps) {
+  const hasRoas = data.some((d) => d.roas > 0);
+
+  if (data.length === 0) {
+    return (
+      <div className="flex h-60 items-center justify-center text-sm text-muted-foreground sm:h-72">
+        No performance data available for this range.
       </div>
     );
   }
-  return null;
-}
-
-export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) {
-  const [viewMode, setViewMode] = useState<'dollars' | 'percent'>('dollars');
-
-  // Calculate max values for percentage view
-  const maxSpend = Math.max(...data.map((d) => d.spend), 1);
-  const maxRevenue = Math.max(...data.map((d) => d.revenue), 1);
-
-  const formattedData = data.map((d) => ({
-    ...d,
-    spendPct: Math.round((d.spend / maxSpend) * 100),
-    revPct: Math.round((d.revenue / maxRevenue) * 100),
-  }));
 
   return (
-    <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-4 shadow-lg">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#1a2438] pb-3">
-        <div>
-          <h2 className="text-sm font-semibold text-white">
-            Cross-Platform Performance Overlay
-            {clientName ? ` — ${clientName}` : ' — All Clients'}
-          </h2>
-          <p className="text-xs text-[#8b9cba]">
-            Meta Ad Spend plotted alongside Shopify Store Revenue
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex items-center rounded-lg border border-[#23304a] bg-[#111827] p-1">
-            <button
-              onClick={() => setViewMode('dollars')}
-              className={`rounded px-2.5 py-0.5 text-xs font-medium transition-all ${
-                viewMode === 'dollars'
-                  ? 'bg-[#4f8cff]/20 text-[#cfe0ff]'
-                  : 'text-[#8b9cba] hover:text-white'
-              }`}
-            >
-              $ Values
-            </button>
-            <button
-              onClick={() => setViewMode('percent')}
-              className={`rounded px-2.5 py-0.5 text-xs font-medium transition-all ${
-                viewMode === 'percent'
-                  ? 'bg-[#4f8cff]/20 text-[#cfe0ff]'
-                  : 'text-[#8b9cba] hover:text-white'
-              }`}
-            >
-              % of Max
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {formattedData.length === 0 ? (
-        <div className="flex h-64 items-center justify-center text-xs text-[#5d6d8a]">
-          No performance data available for this range.
-        </div>
-      ) : (
-        <div className="h-72 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart
-              data={formattedData}
-              margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
-              barCategoryGap="20%"
-            >
-              <defs>
-                <linearGradient id="colorRev" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#2fd48a" stopOpacity={0.35} />
-                  <stop offset="95%" stopColor="#2fd48a" stopOpacity={0.0} />
-                </linearGradient>
-                <linearGradient id="colorSpend" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#4f8cff" stopOpacity={0.8} />
-                  <stop offset="95%" stopColor="#4f8cff" stopOpacity={0.3} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1f2a40" vertical={false} />
-              <XAxis
-                dataKey="label"
-                stroke="#5d6d8a"
-                tick={{ fill: '#8b9cba', fontSize: 11 }}
-                axisLine={{ stroke: '#23304a' }}
-                tickLine={false}
-              />
+    <div>
+      <div className="h-60 w-full sm:h-72">
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={data} margin={{ top: 8, right: 2, left: 0, bottom: 0 }}>
+            <CartesianGrid stroke="var(--border)" vertical={false} />
+            <XAxis dataKey="label" tick={axisTick} axisLine={axisLine} tickLine={false} />
+            <YAxis
+              yAxisId="amount"
+              width={44}
+              tick={axisTick}
+              axisLine={false}
+              tickLine={false}
+              tickFormatter={moneyTick}
+            />
+            {hasRoas && (
               <YAxis
-                stroke="#5d6d8a"
-                tick={{ fill: '#8b9cba', fontSize: 11 }}
-                axisLine={{ stroke: '#23304a' }}
+                yAxisId="roas"
+                orientation="right"
+                width={40}
+                tick={axisTick}
+                axisLine={false}
                 tickLine={false}
-                tickFormatter={(val) =>
-                  viewMode === 'percent' ? `${val}%` : `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`
-                }
+                tickFormatter={(value: number) => `${value.toFixed(1)}x`}
               />
-              <Tooltip content={<CustomTooltip />} />
-              <Legend
-                wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }}
-                formatter={(val) => (
-                  <span className="text-[#8b9cba]">
-                    {val === 'revenue' || val === 'revPct'
-                      ? 'Shopify Revenue'
-                      : 'Meta Ad Spend'}
-                  </span>
-                )}
-              />
-              {/* Area for Revenue */}
-              <Area
+            )}
+            <Tooltip content={<ChartTooltip />} cursor={{ stroke: 'var(--border)' }} />
+            <Bar
+              yAxisId="amount"
+              dataKey="spend"
+              name="Meta ad spend"
+              fill="var(--chart-muted)"
+              maxBarSize={28}
+            />
+            <Line
+              yAxisId="amount"
+              type="monotone"
+              dataKey="revenue"
+              name="Shopify revenue"
+              stroke="var(--accent-blue)"
+              strokeWidth={2}
+              dot={false}
+            />
+            {hasRoas && (
+              <Line
+                yAxisId="roas"
                 type="monotone"
-                dataKey={viewMode === 'dollars' ? 'revenue' : 'revPct'}
-                name={viewMode === 'dollars' ? 'revenue' : 'revPct'}
-                stroke="#2fd48a"
-                strokeWidth={2}
-                fillOpacity={1}
-                fill="url(#colorRev)"
+                dataKey="roas"
+                name="ROAS"
+                stroke="var(--foreground)"
+                strokeWidth={1.5}
+                strokeDasharray="4 3"
+                dot={false}
               />
-              {/* Bar for Ad Spend — width is derived from the category band so it
-                  always fits its slot and never overlaps its neighbours */}
-              <Bar
-                dataKey={viewMode === 'dollars' ? 'spend' : 'spendPct'}
-                name={viewMode === 'dollars' ? 'spend' : 'spendPct'}
-                fill="url(#colorSpend)"
-                radius={[4, 4, 0, 0]}
-                maxBarSize={56}
-              />
-            </ComposedChart>
-          </ResponsiveContainer>
-        </div>
-      )}
-
-      {/* Cross-Platform Anomaly & Correlation Callout */}
-      <div className="mt-3 flex items-center justify-between rounded-lg border border-[#2fd48a]/20 bg-[#2fd48a]/5 px-3 py-2 text-xs text-[#a9f0cd]">
-        <span>
-          💡 <strong>Cross-Platform Signal:</strong> Ad spend and revenue track in sync across the period. Revenue efficiency peaked at 3.6x ROAS.
+            )}
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+        <span className="flex items-center gap-1.5">
+          <LegendSwatch series="spend" />
+          Meta ad spend
         </span>
+        <span className="flex items-center gap-1.5">
+          <LegendSwatch series="revenue" />
+          Shopify revenue
+        </span>
+        {hasRoas && (
+          <span className="flex items-center gap-1.5">
+            <LegendSwatch series="roas" />
+            ROAS
+          </span>
+        )}
       </div>
     </div>
   );

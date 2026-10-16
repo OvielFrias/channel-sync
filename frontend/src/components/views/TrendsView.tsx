@@ -1,28 +1,120 @@
-import { useState, useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
-import { GET_CLIENTS, GET_META_INSIGHTS } from '../../lib/graphql';
-import type { Client, MetaAdsInsight, TimeRange } from '../../types';
 import {
-  ResponsiveContainer,
+  CartesianGrid,
   ComposedChart,
-  Area,
   Bar,
   Line,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  Tooltip,
-  CartesianGrid,
-  Legend,
 } from 'recharts';
+import { GET_CLIENTS, GET_META_INSIGHTS } from '../../lib/graphql';
+import type { Client, MetaAdsInsight } from '../../types';
+import { cn, formatCurrency } from '@/lib/utils';
+import { PageHeader } from '@/components/ui/page-header';
+import { Section } from '@/components/ui/section';
+import { StatStrip } from '@/components/ui/stat-strip';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
-interface TrendsViewProps {
-  timeRange: TimeRange;
+type LineMetric = 'revenue' | 'conversionValue';
+type BarMetric = 'spend' | 'clicks' | 'cpa';
+
+const LINE_LABEL: Record<LineMetric, string> = {
+  revenue: 'Shopify revenue',
+  conversionValue: 'Conversion value',
+};
+
+const BAR_LABEL: Record<BarMetric, string> = {
+  spend: 'Meta ad spend',
+  clicks: 'Ad clicks',
+  cpa: 'Cost per acquisition',
+};
+
+// Spend-like metrics plot as grey bars; there are no coloured duplications between axes.
+// ROAS is always the dashed foreground line on the right axis.
+function compactNumber(n: number) {
+  return n >= 1000 ? `${Math.round((n / 1000) * 10) / 10}k` : `${n}`;
 }
 
-export function TrendsView({ timeRange: _timeRange }: TrendsViewProps) {
+function formatValue(key: string, value: number) {
+  if (key === 'roas') return `${value}x`;
+  if (key === 'clicks') return value.toLocaleString();
+  return formatCurrency(value, 2);
+}
+
+function Swatch({ kind, color }: { kind: 'bar' | 'line' | 'dashed'; color: string }) {
+  if (kind === 'bar') {
+    return <span aria-hidden className="size-2 shrink-0 rounded-sm" style={{ background: color }} />;
+  }
+  if (kind === 'dashed') {
+    return <span aria-hidden className="inline-block w-3 shrink-0 border-t border-dashed" style={{ borderColor: color }} />;
+  }
+  return <span aria-hidden className="h-0.5 w-3 shrink-0 rounded-full" style={{ background: color }} />;
+}
+
+function ChartTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="rounded-md border bg-popover px-2.5 py-2 text-xs text-popover-foreground">
+      <p className="mb-1.5 font-medium">{label}</p>
+      <div className="space-y-1">
+        {payload.map((entry: any) => (
+          <div key={entry.dataKey} className="flex items-center gap-2">
+            <Swatch
+              kind={entry.dataKey === 'roas' ? 'dashed' : 'line'}
+              color={entry.color}
+            />
+            <span className="text-muted-foreground">{entry.name}</span>
+            <span className="ml-auto pl-3 font-mono tabular-nums">{formatValue(entry.dataKey, entry.value)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Minimal segmented toggle group (Swiss style: no pill borders, muted until selected). */
+function Segmented<T extends string>({
+  value,
+  onChange,
+  options,
+}: {
+  value: T;
+  onChange: (value: T) => void;
+  options: { value: T; label: string }[];
+}) {
+  return (
+    <div role="group" className="inline-flex h-9 items-center rounded-md border p-1">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+          className={cn(
+            'h-7 rounded-sm px-2.5 text-sm transition-colors hover:text-foreground',
+            value === option.value ? 'font-medium text-foreground' : 'text-muted-foreground',
+            option.value === value && 'bg-muted',
+          )}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const axisTick = { fill: 'var(--muted-foreground)', fontSize: 12 };
+
+export function TrendsView() {
   const [selectedClientId, setSelectedClientId] = useState<string>('all');
-  const [primaryMetric, setPrimaryMetric] = useState<'revenue' | 'conversionValue' | 'roas'>('revenue');
-  const [secondaryMetric, setSecondaryMetric] = useState<'spend' | 'clicks' | 'cpa'>('spend');
+  const [lineMetric, setLineMetric] = useState<LineMetric>('revenue');
+  const [barMetric, setBarMetric] = useState<BarMetric>('spend');
 
   const { data: clientsData } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
     variables: { limit: 100 },
@@ -38,9 +130,8 @@ export function TrendsView({ timeRange: _timeRange }: TrendsViewProps) {
 
     return metaInsights.map((d) => {
       const dt = new Date(d.date + 'T00:00:00Z');
-      const label = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const label = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
-      // Simulated client multiplier or specific client
       let multiplier = selectedClientId === 'all' ? 3 : 1;
       if (selectedClientId && selectedClientId !== 'all') {
         const idx = clients.findIndex((c) => c.id === selectedClientId);
@@ -59,7 +150,6 @@ export function TrendsView({ timeRange: _timeRange }: TrendsViewProps) {
         revenue,
         conversionValue: Number((d.conversionValue * multiplier).toFixed(2)),
         clicks: Math.round(d.clicks * multiplier),
-        impressions: Math.round(d.impressions * multiplier),
         conversions: Number((d.conversions * multiplier).toFixed(1)),
         roas,
         cpa,
@@ -67,200 +157,203 @@ export function TrendsView({ timeRange: _timeRange }: TrendsViewProps) {
     });
   }, [metaInsights, selectedClientId, clients]);
 
-  // Aggregate summary
   const totals = useMemo(() => {
     const totalSpend = trendData.reduce((acc, d) => acc + d.spend, 0);
     const totalRev = trendData.reduce((acc, d) => acc + d.revenue, 0);
     const avgRoas = totalSpend > 0 ? totalRev / totalSpend : 0;
-    const totalConversions = trendData.reduce((acc, d) => acc + d.conversions, 0);
-    const avgCpa = totalConversions > 0 ? totalSpend / totalConversions : 0;
-    return { totalSpend, totalRev, avgRoas, totalConversions, avgCpa };
+    return { totalSpend, totalRev, avgRoas };
   }, [trendData]);
 
+  const legend = [
+    { key: barMetric, label: BAR_LABEL[barMetric], kind: 'bar' as const, color: 'var(--chart-muted)' },
+    { key: lineMetric, label: LINE_LABEL[lineMetric], kind: 'line' as const, color: 'var(--accent-blue)' },
+    { key: 'roas', label: 'ROAS (right axis)', kind: 'dashed' as const, color: 'var(--foreground)' },
+  ];
+
   return (
-    <div className="space-y-6">
-      {/* Header Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-4 shadow-md">
-        <div className="flex flex-wrap items-center gap-3">
-          <div>
-            <label className="block text-[10.5px] font-bold uppercase tracking-wider text-[#8b9cba]">
-              Select Client Scope
-            </label>
-            <select
-              value={selectedClientId}
-              onChange={(e) => setSelectedClientId(e.target.value)}
-              className="mt-1 rounded-lg border border-[#23304a] bg-[#0c1120] px-3 py-1.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            >
-              <option value="all">All Clients (Blended Total)</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
+    <div className="space-y-8">
+      <PageHeader title="Trends" description="Day-by-day performance for a client or the whole portfolio." />
+
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="trends-scope">Scope</Label>
+          <Select
+            id="trends-scope"
+            className="w-56"
+            value={selectedClientId}
+            onChange={(e) => setSelectedClientId(e.target.value)}
+          >
+            <option value="all">Portfolio total (all clients)</option>
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="space-y-1.5">
+          <Label>Line</Label>
+          <Segmented
+            value={lineMetric}
+            onChange={setLineMetric}
+            options={[
+              { value: 'revenue', label: 'Revenue' },
+              { value: 'conversionValue', label: 'Conversion value' },
+            ]}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label>Bars</Label>
+          <Segmented
+            value={barMetric}
+            onChange={setBarMetric}
+            options={[
+              { value: 'spend', label: 'Spend' },
+              { value: 'cpa', label: 'CPA' },
+              { value: 'clicks', label: 'Clicks' },
+            ]}
+          />
+        </div>
+      </div>
+
+      <Section title="Summary">
+        <StatStrip
+          items={[
+            { label: 'Ad spend', value: formatCurrency(totals.totalSpend) },
+            { label: 'Shopify revenue', value: formatCurrency(totals.totalRev) },
+            { label: 'Blended ROAS', value: `${totals.avgRoas.toFixed(2)}x` },
+          ]}
+        />
+      </Section>
+
+      <Section title={`${LINE_LABEL[lineMetric]} vs ${BAR_LABEL[barMetric]}`}>
+        {trendData.length === 0 ? (
+          <EmptyState
+            title="No trend data"
+            description="Sync Meta Ads insights to see day-by-day trends here."
+          />
+        ) : (
+          <div className="space-y-3">
+            <div className="h-[260px] w-full sm:h-[340px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart
+                  data={trendData}
+                  margin={{ top: 10, right: 0, left: 0, bottom: 0 }}
+                  barCategoryGap="25%"
+                >
+                  <CartesianGrid stroke="var(--border)" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    tick={axisTick}
+                    tickLine={false}
+                    axisLine={false}
+                    tickMargin={8}
+                  />
+                  <YAxis
+                    yAxisId="left"
+                    tick={axisTick}
+                    tickLine={false}
+                    axisLine={false}
+                    width={44}
+                    tickFormatter={(v) => (barMetric === 'clicks' ? compactNumber(Number(v)) : `$${compactNumber(Number(v))}`)}
+                  />
+                  <YAxis
+                    yAxisId="right"
+                    orientation="right"
+                    tick={axisTick}
+                    tickLine={false}
+                    axisLine={false}
+                    width={34}
+                    tickFormatter={(v) => `${compactNumber(Number(v))}x`}
+                  />
+                  <Tooltip content={<ChartTooltip />} cursor={{ fill: 'var(--muted)', fillOpacity: 0.4 }} />
+                  <Bar
+                    yAxisId="left"
+                    dataKey={barMetric}
+                    name={BAR_LABEL[barMetric]}
+                    fill="var(--chart-muted)"
+                    radius={[2, 2, 0, 0]}
+                    maxBarSize={40}
+                  />
+                  <Line
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey={lineMetric}
+                    name={LINE_LABEL[lineMetric]}
+                    stroke="var(--accent-blue)"
+                    strokeWidth={2}
+                    dot={false}
+                    activeDot={{ r: 3 }}
+                  />
+                  <Line
+                    yAxisId="right"
+                    type="monotone"
+                    dataKey="roas"
+                    name="ROAS (right axis)"
+                    stroke="var(--foreground)"
+                    strokeWidth={1.5}
+                    strokeDasharray="4 3"
+                    dot={false}
+                    activeDot={{ r: 3 }}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              {legend.map((item) => (
+                <span key={item.key} className="inline-flex items-center gap-1.5">
+                  <Swatch kind={item.kind} color={item.color} />
+                  {item.label}
+                </span>
               ))}
-            </select>
+            </div>
           </div>
+        )}
+      </Section>
 
-          <div>
-            <label className="block text-[10.5px] font-bold uppercase tracking-wider text-[#8b9cba]">
-              Primary Metric
-            </label>
-            <select
-              value={primaryMetric}
-              onChange={(e) => setPrimaryMetric(e.target.value as any)}
-              className="mt-1 rounded-lg border border-[#23304a] bg-[#0c1120] px-3 py-1.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            >
-              <option value="revenue">Shopify Revenue ($)</option>
-              <option value="conversionValue">Meta Conversion Value ($)</option>
-              <option value="roas">Blended ROAS (x)</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[10.5px] font-bold uppercase tracking-wider text-[#8b9cba]">
-              Secondary Metric
-            </label>
-            <select
-              value={secondaryMetric}
-              onChange={(e) => setSecondaryMetric(e.target.value as any)}
-              className="mt-1 rounded-lg border border-[#23304a] bg-[#0c1120] px-3 py-1.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-            >
-              <option value="spend">Meta Ad Spend ($)</option>
-              <option value="clicks">Ad Clicks</option>
-              <option value="cpa">Cost Per Acquisition ($)</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Summary Chips */}
-        <div className="flex items-center gap-4 text-xs">
-          <div>
-            <span className="text-[#8b9cba]">Total Spend: </span>
-            <strong className="text-white">${totals.totalSpend.toLocaleString()}</strong>
-          </div>
-          <div>
-            <span className="text-[#8b9cba]">Total Revenue: </span>
-            <strong className="text-[#7ff0bd]">${totals.totalRev.toLocaleString()}</strong>
-          </div>
-          <div>
-            <span className="text-[#8b9cba]">Avg ROAS: </span>
-            <strong className="text-[#ffd08a]">{totals.avgRoas.toFixed(2)}x</strong>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Chart */}
-      <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-        <h2 className="mb-4 text-sm font-semibold text-white">
-          Historical Cross-Platform Timeline Analysis
-        </h2>
-
-        <div className="h-80 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart
-              data={trendData}
-              margin={{ top: 10, right: 20, left: 0, bottom: 0 }}
-              barCategoryGap="20%"
-            >
-              <defs>
-                <linearGradient id="trendRevGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#2fd48a" stopOpacity={0.4} />
-                  <stop offset="95%" stopColor="#2fd48a" stopOpacity={0.0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1f2a40" vertical={false} />
-              <XAxis dataKey="label" stroke="#5d6d8a" tick={{ fill: '#8b9cba', fontSize: 11 }} />
-              <YAxis
-                yAxisId="left"
-                stroke="#5d6d8a"
-                tick={{ fill: '#8b9cba', fontSize: 11 }}
-                tickFormatter={(v) => (v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`)}
-              />
-              <YAxis
-                yAxisId="right"
-                orientation="right"
-                stroke="#5d6d8a"
-                tick={{ fill: '#8b9cba', fontSize: 11 }}
-              />
-              <Tooltip
-                contentStyle={{ backgroundColor: '#0f1524', borderColor: '#23304a', borderRadius: '8px', fontSize: '12px' }}
-              />
-              <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
-
-              <Area
-                yAxisId="left"
-                type="monotone"
-                dataKey={primaryMetric}
-                name={primaryMetric.toUpperCase()}
-                stroke="#2fd48a"
-                strokeWidth={2}
-                fill="url(#trendRevGrad)"
-              />
-              <Bar
-                yAxisId="left"
-                dataKey={secondaryMetric}
-                name={secondaryMetric.toUpperCase()}
-                fill="#4f8cff"
-                radius={[4, 4, 0, 0]}
-                maxBarSize={56}
-              />
-              <Line
-                yAxisId="right"
-                type="monotone"
-                dataKey="roas"
-                name="ROAS (x)"
-                stroke="#ffd08a"
-                strokeWidth={2}
-                dot={{ r: 3 }}
-              />
-            </ComposedChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* Tabular Data View */}
-      <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
-        <h3 className="mb-3 text-sm font-semibold text-white">Granular Daily Observations</h3>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-[#23304a] text-[#8b9cba]">
-              <tr>
-                <th className="py-2.5 font-medium">Date</th>
-                <th className="py-2.5 text-right font-medium">Meta Spend</th>
-                <th className="py-2.5 text-right font-medium">Shopify Rev</th>
-                <th className="py-2.5 text-right font-medium">ROAS</th>
-                <th className="py-2.5 text-right font-medium">CPA</th>
-                <th className="py-2.5 text-right font-medium">Clicks</th>
-                <th className="py-2.5 text-right font-medium">Conversions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#1a2438]">
+      <Section title="Daily" description="Granular day-by-day metrics for the selected scope.">
+        {trendData.length === 0 ? (
+          <EmptyState title="No observations" description="There is no daily data for this selection yet." />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead className="text-right">Meta spend</TableHead>
+                <TableHead className="text-right">Shopify rev</TableHead>
+                <TableHead className="text-right">ROAS</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
+                <TableHead className="hidden text-right md:table-cell">Clicks</TableHead>
+                <TableHead className="hidden text-right md:table-cell">Conversions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {trendData.map((d) => (
-                <tr key={d.date} className="hover:bg-[#151d2e]/50">
-                  <td className="py-2 font-medium text-white">{d.date}</td>
-                  <td className="py-2 text-right tabular-nums text-[#8b9cba]">
-                    ${d.spend.toFixed(2)}
-                  </td>
-                  <td className="py-2 text-right font-semibold tabular-nums text-[#7ff0bd]">
-                    ${d.revenue.toFixed(2)}
-                  </td>
-                  <td className="py-2 text-right font-bold tabular-nums text-[#ffd08a]">
-                    {d.roas}x
-                  </td>
-                  <td className="py-2 text-right tabular-nums text-white">
-                    ${d.cpa.toFixed(2)}
-                  </td>
-                  <td className="py-2 text-right tabular-nums text-[#8b9cba]">
+                <TableRow key={d.date}>
+                  <TableCell className="whitespace-nowrap font-medium">
+                    <span className="sm:hidden">{d.label}</span>
+                    <span className="hidden sm:inline">{d.date}</span>
+                  </TableCell>
+                  <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                    {formatCurrency(d.spend, 2)}
+                  </TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">{formatCurrency(d.revenue, 2)}</TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">{d.roas}x</TableCell>
+                  <TableCell className="hidden text-right font-mono tabular-nums sm:table-cell">
+                    {formatCurrency(d.cpa, 2)}
+                  </TableCell>
+                  <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
                     {d.clicks.toLocaleString()}
-                  </td>
-                  <td className="py-2 text-right tabular-nums text-[#8b9cba]">
+                  </TableCell>
+                  <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
                     {d.conversions}
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </TableBody>
+          </Table>
+        )}
+      </Section>
     </div>
   );
 }
