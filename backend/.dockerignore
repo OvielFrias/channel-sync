@@ -1,0 +1,13 @@
+node_modules
+dist
+generated
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.env*
+**/.env*
+*.sqlite*
+**/*.db*
+**/*.sqlite*
+npm-debug.log

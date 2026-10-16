@@ -1,0 +1,305 @@
+import assert from 'node:assert/strict';
+import { after, beforeEach, test } from 'node:test';
+import { createHmac, randomBytes } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { createClient } from '@libsql/client';
+import { ApolloServer } from '@apollo/server';
+
+// Own database file: node --test runs each test file in its own process.
+const folder = process.env.CHANNELSYNC_TEST_DIR; if (!folder) throw new Error('Use npm test for an isolated database');
+process.env.DATABASE_URL = 'file:' + path.join(folder, 'shopify.db').replaceAll('\\', '/');
+process.env.CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+process.env.SHOPIFY_OAUTH_PUBLIC_URL = 'https://oauth.example.test';
+const sql = createClient({ url: process.env.DATABASE_URL, intMode: 'bigint' });
+for (const migration of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort()) {
+  await sql.executeMultiple(await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
+}
+sql.close();
+
+const { prisma } = await import('../prisma.js');
+const { typeDefs } = await import('../schema.js');
+const { resolvers } = await import('../resolvers.js');
+const { signAccessToken } = await import('../auth.js');
+const { userIdFromAuthHeader } = await import('../context.js');
+const { encryptSecret, decryptSecret } = await import('./secret-box.js');
+const { SHOPIFY_SCOPES, completeInstall, isValidShopifyHmac, registerShopifyApp } = await import('./shopify-oauth.js');
+const { closedDayRange, localMidnightInstant, storeDate } = await import('./shopify-daily.js');
+const { scaledDecimal } = await import('./metric-import.js');
+const { createShopifyOAuthServer } = await import('../shopify-oauth-server.js');
+
+const SHOP = 'test-store.myshopify.com';
+const APP_SECRET = 'shpss_test_secret';
+const server = new ApolloServer({ typeDefs, resolvers });
+await server.start();
+const realFetch = globalThis.fetch;
+after(async () => { globalThis.fetch = realFetch; await server.stop(); await prisma.$disconnect(); });
+
+await prisma.user.createMany({ data: [
+  { id: 'admin', email: 'admin@example.test', passwordHash: 'x', role: 'ADMIN' },
+  { id: 'member', email: 'member@example.test', passwordHash: 'x' },
+  { id: 'outsider', email: 'outsider@example.test', passwordHash: 'x' },
+] });
+await prisma.organizationMembership.createMany({ data: [
+  { userId: 'admin', organizationId: 'org-move-fwd', role: 'OWNER' },
+  { userId: 'member', organizationId: 'org-move-fwd', role: 'ANALYST' },
+] });
+await prisma.client.create({ data: { id: 'client-a', name: 'A', reportingTimezone: 'UTC', organizationId: 'org-move-fwd' } });
+await prisma.clientMembership.create({ data: { userId: 'member', clientId: 'client-a' } });
+const integrationId = await registerShopifyApp({
+  clientId: 'client-a', shop: SHOP, sourceTimezone: 'UTC', appClientId: 'app-client-id', appClientSecret: APP_SECRET,
+});
+
+async function request(query: string, userId: string | null, variables: Record<string, unknown> = {}) {
+  const response = await server.executeOperation({ query, variables }, {
+    contextValue: { userId: userId ? userIdFromAuthHeader('Bearer ' + signAccessToken(userId)) : null },
+  });
+  if (response.body.kind !== 'single') throw new Error('Expected single response');
+  return JSON.parse(JSON.stringify(response.body.singleResult));
+}
+
+function signedCallback(params: Record<string, string>, secret = APP_SECRET): URLSearchParams {
+  const query = new URLSearchParams(params);
+  const message = [...query].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, value]) => `${key}=${value}`).join('&');
+  query.set('hmac', createHmac('sha256', secret).update(message).digest('hex'));
+  return query;
+}
+
+// Stub Shopify: the token endpoint and one page of two orders.
+const shopifyOrders = [
+  { id: 'gid://shopify/Order/1001', name: '#1001', createdAt: '2026-09-30T15:00:00Z', displayFinancialStatus: 'PAID',
+    totalPriceSet: { shopMoney: { amount: '120.50', currencyCode: 'USD' } }, totalDiscountsSet: { shopMoney: { amount: '10.00' } } },
+  { id: 'gid://shopify/Order/1002', name: '#1002', createdAt: '2026-09-30T16:00:00Z', displayFinancialStatus: 'PAID',
+    totalPriceSet: { shopMoney: { amount: '45.00', currencyCode: 'USD' } }, totalDiscountsSet: { shopMoney: { amount: '0.0' } } },
+];
+// ShopifyQL days: yesterday and the day before are closed; today is still open and must not be stored.
+const today = storeDate(Date.now(), 'UTC');
+const dayOffset = (days: number) => new Date(Date.parse(today + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10);
+let salesRows: Array<Record<string, unknown>> = [];
+let trafficRows: Array<Record<string, unknown>> = [];
+let refundOrders: unknown[] = [];
+const variant = (id: string, quantity: number | null, tracked = true) =>
+  ({ id: 'gid://shopify/ProductVariant/' + id, title: 'V' + id, sku: id === '2' ? '' : 'SKU-' + id, inventoryQuantity: quantity, inventoryItem: { tracked } });
+let inventoryProducts: unknown[] = [];
+let inventoryHasNextPage = false;
+let shopifyRequests: string[] = [];
+let scopeGranted = SHOPIFY_SCOPES;
+beforeEach(() => {
+  shopifyRequests = [];
+  scopeGranted = SHOPIFY_SCOPES;
+  salesRows = [
+    { day: dayOffset(-2), gross_sales: '200.00', discounts: '-20.00', net_returns: '-10.00', net_sales: '170.00', orders: '4', net_items_sold: '9' },
+    { day: dayOffset(-1), gross_sales: '30.00', discounts: '0.00', net_returns: '-80.00', net_sales: '-50.00', orders: '1', net_items_sold: '0' },
+    { day: today, gross_sales: '999.00', discounts: '0.00', net_returns: '0.00', net_sales: '999.00', orders: '9', net_items_sold: '9' },
+  ];
+  trafficRows = [{ day: dayOffset(-2), sessions: '100' }, { day: dayOffset(-1), sessions: null }, { day: today, sessions: '50' }];
+  inventoryHasNextPage = false;
+  inventoryProducts = [
+    { id: 'gid://shopify/Product/1', title: 'Tee', variants: { nodes: [variant('1', 3), variant('2', -2)], pageInfo: { hasNextPage: false } } },
+    { id: 'gid://shopify/Product/2', title: 'Gift card', variants: { nodes: [variant('3', 99, false)], pageInfo: { hasNextPage: false } } },
+  ];
+  refundOrders = [{ refunds: [
+    { id: 'gid://shopify/Refund/77', createdAt: new Date(Date.now() - 3_600_000).toISOString(), totalRefundedSet: { shopMoney: { amount: '80.00', currencyCode: 'USD' } } },
+    { id: 'gid://shopify/Refund/1', createdAt: '2020-01-01T00:00:00Z', totalRefundedSet: { shopMoney: { amount: '5.00', currencyCode: 'USD' } } },
+  ] }];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    shopifyRequests.push(url);
+    if (url.endsWith('/admin/oauth/access_token')) return Response.json({ access_token: 'shpat_live_token', scope: scopeGranted });
+    if (url.includes('/graphql.json')) {
+      const { query } = JSON.parse(String(init?.body)) as { query: string };
+      if (query.includes('DailyStats')) {
+        return Response.json({ data: { shop: { currencyCode: 'USD' },
+          sales: { tableData: { rows: salesRows }, parseErrors: [] }, traffic: { tableData: { rows: trafficRows }, parseErrors: [] } } });
+      }
+      if (query.includes('Inventory')) {
+        return Response.json({ data: { products: { nodes: inventoryProducts, pageInfo: { hasNextPage: inventoryHasNextPage, endCursor: 'cursor-1' } } } });
+      }
+      if (query.includes('Refunds')) {
+        return Response.json({ data: { orders: { nodes: refundOrders, pageInfo: { hasNextPage: false, endCursor: null } } } });
+      }
+      return Response.json({ data: { orders: { nodes: shopifyOrders, pageInfo: { hasNextPage: false, endCursor: null } } } });
+    }
+    throw new Error('Unexpected fetch ' + url);
+  }) as typeof fetch;
+});
+
+test('secrets round-trip and reject tampering', () => {
+  const stored = encryptSecret('shpat_secret');
+  assert.notEqual(stored, 'shpat_secret');
+  assert.equal(decryptSecret(stored), 'shpat_secret');
+  const tampered = Buffer.from(stored, 'base64'); tampered[tampered.length - 1] ^= 1;
+  assert.throws(() => decryptSecret(tampered.toString('base64')));
+});
+
+test('callback HMAC must be signed with the store app secret', () => {
+  const query = signedCallback({ code: 'abc', shop: SHOP, state: 'n', timestamp: '1' });
+  assert.equal(isValidShopifyHmac(query, APP_SECRET), true);
+  assert.equal(isValidShopifyHmac(query, 'wrong-secret'), false);
+  query.set('shop', 'evil.myshopify.com');
+  assert.equal(isValidShopifyHmac(query, APP_SECRET), false);
+  assert.equal(isValidShopifyHmac(new URLSearchParams({ shop: SHOP }), APP_SECRET), false);
+});
+
+test('install redirects to Shopify and the callback rejects a missing state cookie', async () => {
+  const oauthServer = createShopifyOAuthServer().listen(0);
+  await new Promise(resolve => oauthServer.once('listening', resolve));
+  try {
+    const base = `http://localhost:${(oauthServer.address() as AddressInfo).port}`;
+    const install = await realFetch(`${base}/shopify/install?shop=${SHOP}`, { redirect: 'manual' });
+    assert.equal(install.status, 302);
+    const authorize = new URL(install.headers.get('location') ?? '');
+    assert.equal(authorize.origin, `https://${SHOP}`);
+    assert.equal(authorize.searchParams.get('client_id'), 'app-client-id');
+    assert.equal(authorize.searchParams.get('redirect_uri'), 'https://oauth.example.test/shopify/callback');
+    assert.match(install.headers.get('set-cookie') ?? '', new RegExp(`shopify_oauth_state=${authorize.searchParams.get('state')};`));
+
+    const callback = signedCallback({ code: 'abc', shop: SHOP, state: authorize.searchParams.get('state') ?? '', timestamp: '1' });
+    assert.equal((await realFetch(`${base}/shopify/callback?${callback}`)).status, 403);
+    assert.equal((await realFetch(`${base}/shopify/install?shop=not-a-shop.com`)).status, 400);
+    const unregistered = await realFetch(`${base}/shopify/install?shop=unknown-store.myshopify.com`);
+    assert.equal(unregistered.status, 404);
+    assert.match(await unregistered.text(), /isn't registered yet/);
+  } finally {
+    oauthServer.close();
+  }
+});
+
+test('install is rejected when the store did not grant every scope', async () => {
+  scopeGranted = 'read_orders';
+  await assert.rejects(completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' })), /read_products, read_inventory, read_reports/);
+  scopeGranted = SHOPIFY_SCOPES;
+});
+
+test('completed install stores the access token encrypted', async () => {
+  await assert.rejects(completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' }, 'wrong-secret')), /signature/);
+  assert.equal(await completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' })), SHOP);
+  const credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } });
+  assert.notEqual(credential.encryptedAccessToken, 'shpat_live_token');
+  assert.equal(decryptSecret(credential.encryptedAccessToken ?? ''), 'shpat_live_token');
+  assert.equal(credential.grantedScopes, SHOPIFY_SCOPES);
+});
+
+const ORDERS_QUERY = `query ($id: ID!) { shopifyOrders(integrationId: $id) { id name totalPrice totalDiscounts currency } }`;
+
+test('shopifyOrders returns live orders to client members only', async () => {
+  const result = await request(ORDERS_QUERY, 'member', { id: integrationId });
+  assert.equal(result.errors, undefined);
+  assert.deepEqual(result.data.shopifyOrders[0],
+    { id: 'gid://shopify/Order/1001', name: '#1001', totalPrice: '120.50', totalDiscounts: '10.00', currency: 'USD' });
+  assert.ok(shopifyRequests[0].startsWith(`https://${SHOP}/admin/api/`));
+  assert.equal((await request(ORDERS_QUERY, 'outsider', { id: integrationId })).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await request(ORDERS_QUERY, null, { id: integrationId })).errors[0].extensions.code, 'UNAUTHENTICATED');
+});
+
+const INVENTORY_QUERY = `query ($id: ID!, $first: Int) { shopifyInventory(integrationId: $id, first: $first) {
+  nextCursor items { productTitle variantId sku tracked quantity } } }`;
+
+test('shopifyInventory returns live stock, keeps oversold counts, and hides quantity for untracked variants', async () => {
+  const result = await request(INVENTORY_QUERY, 'member', { id: integrationId });
+  assert.equal(result.errors, undefined);
+  assert.deepEqual(result.data.shopifyInventory, { nextCursor: null, items: [
+    { productTitle: 'Tee', variantId: 'gid://shopify/ProductVariant/1', sku: 'SKU-1', tracked: true, quantity: 3 },
+    { productTitle: 'Tee', variantId: 'gid://shopify/ProductVariant/2', sku: null, tracked: true, quantity: -2 },
+    { productTitle: 'Gift card', variantId: 'gid://shopify/ProductVariant/3', sku: 'SKU-3', tracked: false, quantity: null },
+  ] });
+  inventoryHasNextPage = true;
+  assert.equal((await request(INVENTORY_QUERY, 'member', { id: integrationId })).data.shopifyInventory.nextCursor, 'cursor-1');
+  // Nothing is stored: inventory never touches the Metric table.
+  assert.equal(await prisma.metric.count({ where: { metricKey: { contains: 'inventory' } } }), 0);
+});
+
+test('shopifyInventory is scoped to client members and bounds the page size', async () => {
+  assert.equal((await request(INVENTORY_QUERY, 'outsider', { id: integrationId })).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await request(INVENTORY_QUERY, null, { id: integrationId })).errors[0].extensions.code, 'UNAUTHENTICATED');
+  assert.equal((await request(INVENTORY_QUERY, 'member', { id: integrationId, first: 500 })).errors[0].extensions.code, 'BAD_USER_INPUT');
+});
+
+test('shopifyInventory fails loudly when a product has more variants than one page', async () => {
+  (inventoryProducts[0] as { variants: { pageInfo: { hasNextPage: boolean } } }).variants.pageInfo.hasNextPage = true;
+  const result = await request(INVENTORY_QUERY, 'member', { id: integrationId });
+  assert.match(result.errors[0].message, /more than 100 variants/);
+});
+
+test('syncShopifyOrders imports order metrics that the metrics query reads back', async () => {
+  const sync = `mutation ($id: ID!) { syncShopifyOrders(integrationId: $id, days: 7) { ordersSynced metricsImported } }`;
+  assert.equal((await request(sync, 'member', { id: integrationId })).errors[0].extensions.code, 'FORBIDDEN');
+  const result = await request(sync, 'admin', { id: integrationId });
+  assert.equal(result.errors, undefined);
+  assert.deepEqual(result.data.syncShopifyOrders, { ordersSynced: 2, metricsImported: 6 });
+  // A second sync updates the same rows instead of duplicating them.
+  await request(sync, 'admin', { id: integrationId });
+
+  const metrics = await request(`query ($id: ID!) { metrics(integrationId: $id, metricKey: "order_revenue", granularity: "event",
+    attributionKey: "none", currency: "USD", from: "2026-09-30T00:00:00Z", to: "2026-10-01T00:00:00Z") { sourceKey valueScaled scale } }`,
+  'member', { id: integrationId });
+  assert.equal(metrics.errors, undefined);
+  assert.deepEqual(metrics.data.metrics.map((row: { sourceKey: string; valueScaled: string }) => [row.sourceKey, row.valueScaled]).sort(),
+    [['order:1001', '120500000'], ['order:1002', '45000000']]);
+});
+
+const DAILY_SYNC = `mutation ($id: ID!) { syncShopifyDailyMetrics(integrationId: $id, days: 7) { daysSynced metricsImported refundsImported } }`;
+const dailyRows = (metricKey: string) => prisma.metric.findMany({ where: { integrationId, metricKey, granularity: 'day' }, orderBy: { sourceKey: 'asc' } });
+
+test('daily sync stores closed days only, signed net sales, and omits values Shopify did not report', async () => {
+  assert.equal((await request(DAILY_SYNC, 'member', { id: integrationId })).errors[0].extensions.code, 'FORBIDDEN');
+  const result = await request(DAILY_SYNC, 'admin', { id: integrationId });
+  assert.equal(result.errors, undefined);
+  // Two closed days: 6 sales metrics each, plus sessions for one of them. Today's row is dropped.
+  assert.deepEqual(result.data.syncShopifyDailyMetrics, { daysSynced: 2, metricsImported: 13, refundsImported: 1 });
+
+  const net = await dailyRows('net_sales');
+  assert.deepEqual(net.map(row => [row.sourceKey, row.valueScaled.toString()]),
+    [['day:' + dayOffset(-2), '170000000'], ['day:' + dayOffset(-1), '-50000000']]);
+  assert.equal((await dailyRows('discounts'))[0].valueScaled, 20_000_000n); // reported as -20.00, stored as the amount taken off
+  assert.equal((await dailyRows('returns'))[1].valueScaled, 80_000_000n);
+  assert.deepEqual((await dailyRows('sessions')).map(row => row.sourceKey), ['day:' + dayOffset(-2)]);
+  assert.equal((await dailyRows('net_sales'))[0].periodStart.toISOString(), dayOffset(-2) + 'T00:00:00.000Z');
+});
+
+test('re-running the daily sync changes nothing', async () => {
+  const count = () => prisma.metric.count({ where: { integrationId } });
+  const before = await count();
+  const result = await request(DAILY_SYNC, 'admin', { id: integrationId });
+  assert.equal(result.errors, undefined);
+  assert.equal(await count(), before);
+  // A restated day replaces the stored value instead of adding to it.
+  salesRows[0].net_sales = '175.00';
+  await request(DAILY_SYNC, 'admin', { id: integrationId });
+  assert.equal(await count(), before);
+  assert.equal((await dailyRows('net_sales'))[0].valueScaled, 175_000_000n);
+});
+
+test('refunds are separate dated events and only recent ones are imported', async () => {
+  const refunds = await prisma.metric.findMany({ where: { integrationId, metricKey: 'refund_amount' } });
+  assert.deepEqual(refunds.map(row => [row.sourceKey, row.granularity, row.valueScaled]), [['refund:77', 'event', 80_000_000n]]);
+});
+
+test('shopifyDailyStats calculates AOV and CVR from stored rows and respects client scope', async () => {
+  const query = `query ($id: ID!, $from: String!, $to: String!) { shopifyDailyStats(integrationId: $id, from: $from, to: $to) {
+    day currency grossSales discounts returns netSales orders unitsSold sessions aov cvr } }`;
+  const variables = { id: integrationId, from: dayOffset(-2), to: dayOffset(-1) };
+  const result = await request(query, 'member', variables);
+  assert.equal(result.errors, undefined);
+  assert.deepEqual(result.data.shopifyDailyStats, [
+    { day: dayOffset(-2), currency: 'USD', grossSales: '200', discounts: '20', returns: '10', netSales: '175', orders: 4, unitsSold: 9, sessions: 100, aov: 43.75, cvr: 0.04 },
+    { day: dayOffset(-1), currency: 'USD', grossSales: '30', discounts: '0', returns: '80', netSales: '-50', orders: 1, unitsSold: 0, sessions: null, aov: -50, cvr: null },
+  ]);
+  assert.equal((await request(query, 'outsider', variables)).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await request(query, 'member', { ...variables, from: 'yesterday' })).errors[0].extensions.code, 'BAD_USER_INPUT');
+});
+
+test('store-day helpers follow the store timezone, including DST', () => {
+  // US DST began 2026-03-08: Denver midnight is UTC-7 on the 7th and UTC-6 on the 8th... then back to UTC-6 after.
+  assert.equal(localMidnightInstant('2026-03-07', 'America/Denver'), '2026-03-07T07:00:00.000Z');
+  assert.equal(localMidnightInstant('2026-03-09', 'America/Denver'), '2026-03-09T06:00:00.000Z');
+  // 02:00 UTC on Oct 6 is still Oct 5 evening in Denver, so Oct 5 has not closed.
+  assert.deepEqual(closedDayRange(Date.parse('2026-10-06T02:00:00Z'), 'America/Denver', 3), { since: '2026-10-02', until: '2026-10-04' });
+  assert.deepEqual(closedDayRange(Date.parse('2026-10-06T02:00:00Z'), 'UTC', 3), { since: '2026-10-03', until: '2026-10-05' });
+});
+
+test('only net_sales may be negative', () => {
+  assert.equal(scaledDecimal('-1.5', 6, true), -1_500_000n);
+  assert.throws(() => scaledDecimal('-1.5', 6), /nonnegative/);
+});

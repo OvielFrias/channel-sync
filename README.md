@@ -1,0 +1,195 @@
+# ChannelSync Prototype
+
+**ChannelSync: Unified Marketing Analytics and Multi-Client Intelligence Platform**
+
+This is the prototype deliverable for ChannelSync, connecting external e-commerce data sources (Shopify, Meta Ads) into a unified agency dashboard with dynamic threshold rules and anomaly detection.
+
+```
+ ██████╗ ██╗  ██╗ █████╗ ███╗   ██╗███╗   ██╗███████╗██╗     ███████╗██╗   ██╗███╗   ██╗ ██████╗
+██╔════╝ ██║  ██║██╔══██╗████╗  ██║████╗  ██║██╔════╝██║     ██╔════╝╚██╗ ██╔╝████╗  ██║██╔════╝
+██║      ███████║███████║██╔██╗ ██║██╔██╗ ██║█████╗  ██║     ███████╗ ╚████╔╝ ██╔██╗ ██║██║
+██║      ██╔══██║██╔══██║██║╚██╗██║██║╚██╗██║██╔══╝  ██║     ╚════██║  ╚██╔╝  ██║╚██╗██║██║
+╚██████╗ ██║  ██║██║  ██║██║ ╚████║██║ ╚████║███████╗███████╗███████║   ██║   ██║ ╚████║╚██████╗
+ ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝  ╚═══╝╚══════╝╚══════╝╚══════╝   ╚═╝   ╚═╝  ╚═══╝ ╚═════╝
+                unified marketing analytics · multi-client intelligence platform
+```
+
+## Why this project exists
+
+E-commerce agencies run every one of their clients across Shopify, Meta
+Ads, Meta Business Suite, Google Ads, and Klaviyo/Omnisend — each platform
+has its own dashboard and its own definition of the same metric. There's no
+single place that answers the question an account manager actually asks in
+the morning: **which of my client accounts needs attention right now?**
+
+Existing tools each solve one slice (Triple Whale for attribution, Looker
+Studio for reporting, AdManage.ai for controls) but none combine:
+
+- standardized cross-platform data behind one schema,
+- a multi-client agency view instead of single-brand dashboards,
+- user-configurable alert rules (ROAS drops, CPA spikes, stock-outs).
+
+## What we're building
+
+One dashboard that pulls each client's storefront and ad data into
+normalized metrics, evaluates it against rules the user controls, and
+surfaces only the accounts that need attention. Built as a five-person
+university capstone: 8 weeks, 4 two-week sprints, agile — covering
+frontend & dashboard design, backend, database design & standardization
+(+ security/auth), external API integrations, and data analysis / AI
+features as the stretch goal.
+
+## Quick Start
+
+### Backend session API
+
+`login` and `signup` return a short-lived access JWT and an opaque refresh token.
+`refresh(refreshToken: String!)` consumes that refresh token and returns a new
+pair atomically within the same login session. Invalid, expired, rotated, or revoked tokens all return
+`UNAUTHENTICATED` with the message `Invalid refresh token`.
+
+`logout(refreshToken: String): Boolean!` revokes the whole login session,
+including tokens rotated from the presented token. It does not require a valid
+access JWT; possession of any retained refresh token from that session authorizes
+revocation. Missing, unknown, and already-revoked tokens return `true`, so callers
+can always clear local session state. Other logins by the same user and other
+users remain active. Existing access JWTs remain valid until their normal expiry
+(`JWT_ACCESS_TTL`, default 15 minutes).
+
+Reusing a rotated token within 60 seconds fails without revoking the session,
+allowing concurrent tabs to keep the winning refresh response. Reuse more than
+60 seconds after rotation revokes the session. Rotated token hashes are retained
+for logout/replay detection until their expiration; successful rotation prunes
+expired rows in that session. Logout using a pruned token cannot identify its
+former session. Inactive expired sessions are not globally swept by this change.
+This targets the current single-process backend; multi-process SQLite contention
+can still return a transient database error.
+
+Migration `20261015000000_refresh_sessions` gives each existing token its own
+session ID and preserves existing logins. Apply migrations before running this
+backend version. Downgrading requires restoring the pre-upgrade database backup.
+
+Frontend session orchestration and wiring the logout mutation into the UI are
+tracked separately in #47. The frontend should still coordinate in-flight
+refreshes, send the newest token on logout, and discard late refresh responses
+after logout. A retained older token from the same session can also revoke it.
+Read the latest token from shared `localStorage` immediately before each refresh
+and coordinate refreshes across tabs with Web Locks or `BroadcastChannel`:
+a tab refreshing a stale in-memory token after 60 seconds revokes every tab's session.
+
+### 1. Run both Backend and Frontend
+
+From the project root:
+
+```bash
+make run
+```
+
+Or run each service individually:
+
+- **Backend** (port 4000):
+  ```bash
+  cd backend && npm run dev
+  ```
+- **Frontend** (port 5173):
+  ```bash
+  cd frontend && npm run dev
+  ```
+
+Open [http://localhost:5173](http://localhost:5173) in your browser.
+
+### 2. Seed Demo Data (Optional / 1-Click)
+
+To populate sample clients (*Move Fwd Brand A*, *Urban Apparel Co*, *Keto Snacks Direct*), connected Shopify/Meta integrations, and realistic historical metrics:
+
+- Click **"Seed Demo Data"** in the UI sidebar footer, OR
+- Run via terminal:
+  ```bash
+  cd backend && npm run seed:demo
+  ```
+
+### 3. Demo Credentials
+
+- **Admin Account**: `admin@example.com` / `admin1234` (Full access to all clients, integrations, and sync actions)
+- **Restricted User**: `user@example.com` / `user1234` (Scoped read access to assigned client memberships)
+- Use the **Quick Presets** in the login modal to switch between identities with one click.
+
+---
+
+## Features & UI Testing Capabilities
+
+The prototype UI provides dedicated screens to verify all backend connectors, stubs, and models:
+
+1. **Multi-Client Overview (`/`)**
+   - KPI strip: Aggregate Ad Spend, Blended Store Revenue, Blended ROAS, Clients Requiring Attention.
+   - Client Portfolio Health grid: Live status pills (`STABLE`, `ACTION NEEDED`, `STOCK WARNING`).
+   - Cross-Platform Performance Overlay: Interactive Recharts chart comparing Meta ad spend against Shopify revenue.
+   - Alerts & Anomaly Feed: Rule-driven alerts flagging ROAS drops, CPA spikes, and stock runway limits.
+   - Dynamic Threshold Sliders: Live re-evaluation of client health when modifying ROAS Drop %, CPA Ceiling, or Stock Warning days.
+
+2. **Client Accounts (`clients`)**
+   - Manage multi-client boundaries and reporting timezones.
+   - Inspect connected Shopify stores and Meta Ads accounts per client.
+   - Enable / disable integration toggles.
+   - Add new client accounts or platform connections (Admin only).
+
+3. **Cross-Platform Trends (`trends`)**
+   - Deep-dive multi-metric overlay timeline (Shopify Revenue, Meta Ad Spend, Conversion Value, ROAS, CPA, Clicks).
+   - Scope by individual brand or blended portfolio total.
+   - Granular daily observation table.
+
+4. **Meta Ads Stub Tester (`meta-ads`)**
+   - Live query tester for `query metaAdsInsights`.
+   - Inspect daily synthetic records (Spend, Impressions, Clicks, Conversions, ROAS, CPA, `isMock`).
+   - "Sync to Metrics Table" button to import observations into SQLite via `metaDailyBatch`.
+   - Collapsible raw GraphQL JSON inspector.
+
+5. **Shopify Connector Hub (`shopify`)**
+   - Live order reader querying `query shopifyOrders`.
+   - Run `mutation syncShopifyOrders` with custom day ranges (7–60 days).
+   - Live feedback on orders processed and metrics imported.
+   - Shopify custom app OAuth setup and installation guide.
+
+6. **Raw Normalized Metrics Explorer (`metrics-explorer`)**
+   - Direct query tester for `query metrics(...)`.
+   - Filter by Client, Integration, Metric Key, Granularity (`day` / `event`), Attribution Key, Currency, Date Range, and `isMock`.
+   - Verifies exact BigInt `valueScaled` storage and precision scaling.
+
+7. **Threshold Rules & Anomaly Engine (`rules`)**
+   - Interactive sensitivity controls.
+   - Real-time client evaluation matrix showing exact rule breaches.
+
+8. **Mathematical Analysis Lab (`math-lab`)**
+   - Linear Regression: Meta spend vs Shopify revenue with slope, intercept, and R² fit.
+   - Descriptive Statistics: Mean, median, standard deviation, variance, min, max.
+   - Markov Chains: Transition matrix and next state prediction.
+   - Saved datasets and past analysis job inspector.
+
+9. **Access Control & Roles (`access`)**
+   - Test multi-tenant authorization boundaries between `ADMIN` and `USER`.
+   - Assign / revoke client memberships via `mutation setClientMembership`.
+
+10. **Client Notes**
+   - Record promos, site tests, and other client context with optional date ranges, URLs, status, and results.
+   - Query notes by client and chart window; notes overlap a window when they start before its end and have not ended before its start.
+   - Create, update, and delete notes through the GraphQL API, subject to the same client membership scope as metrics.
+
+The Wizard-of-Oz validation task is intentionally external to the application: collect reactions from one or two staff or survey participants, then file any findings as separate GitHub issues rather than changing behavior silently.
+
+---
+
+## Validation & Testing
+
+- **Backend Unit Tests**:
+  ```bash
+  cd backend && npm test
+  ```
+- **Typecheck & Build**:
+  ```bash
+  cd backend && npm run typecheck && npm run build
+  cd frontend && npm run build
+  ```
+- **Linting**:
+  ```bash
+  cd frontend && npm run lint
+  ```

@@ -9,6 +9,7 @@ build/
 coverage/
 generated/
 *.tsbuildinfo
+target/
 
 # Env & secrets
 .env
@@ -50,3 +51,10 @@ lerna-debug.log*
 # SQLite runtime sidecars
 *.db-wal
 *.db-shm
+
+# Local production restore selection
+compose.restore.yml
+.production-state/
+
+# Local-only notes/runbooks (not for the repo)
+tones-docs/

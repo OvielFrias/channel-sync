@@ -1,0 +1,161 @@
+import { prisma } from './prisma.js';
+import type { Context } from './context.js';
+import { actor, admin, badInput, clientScope, forbidden, managedClient, managedClientScope } from './access.js';
+import { importMetrics } from './services/metric-import.js';
+import { getMetaAdsInsights } from './services/meta-ads.js';
+import { fetchDailyInsights, linkMetaAdAccount, listMetaAdAccounts, saveMetaToken } from './services/meta-insights.js';
+import { safeIntegration } from './client-resolvers.js';
+import { META_METRICS, metaDailyBatch, type MetaDailyInput, type MetaDayValues } from './services/meta-metric-mapping.js';
+import { addDays, closedDayRange, localMidnightInstant, storeDate } from './services/shopify-daily.js';
+import { decimalText } from './shopify-resolvers.js';
+
+// Purchases credited up to 7 days after a click or 1 day after a view (Sept 28 decision).
+const ATTRIBUTION_KEY = 'purchase:7d-click:1d-view:impression-time';
+// Re-pulling the last 7 closed days lets late-credited conversions update the days they belong to.
+const DEFAULT_SYNC_DAYS = 7;
+const MAX_SYNC_DAYS = 60;
+// 45 days x 11 metrics stays under importMetrics' 500-observation batch cap.
+const DAYS_PER_BATCH = 45;
+// Today is read live on every dashboard load, so cache it briefly to keep Graph API use low.
+const TODAY_CACHE_MS = 5 * 60_000;
+
+const num = (text?: string) => (text == null || text === '' ? null : Number(text));
+const ratio = (top: number | null, bottom: number | null, times = 1) => (top != null && bottom ? (top / bottom) * times : null);
+
+/** One day's values as decimal text, plus ratios calculated here and never stored. Null when a divisor is missing or zero. */
+function dayStats(day: string, currency: string | null, values: MetaDayValues, isPartial: boolean) {
+  const spend = num(values.spend), impressions = num(values.impressions), linkClicks = num(values.linkClicks);
+  return {
+    day, currency, isPartial, ...values,
+    roas: ratio(num(values.conversionValue), spend), cpa: ratio(spend, num(values.conversions)),
+    ctr: ratio(linkClicks, impressions), cpc: ratio(spend, linkClicks), cpm: ratio(spend, impressions, 1000),
+    frequency: ratio(impressions, num(values.reach)),
+    costPerAddToCart: ratio(spend, num(values.addsToCart)), costPerCheckout: ratio(spend, num(values.checkoutsInitiated)),
+  };
+}
+const todayCache = new Map<string, { day: string; at: number; stats: ReturnType<typeof dayStats> }>();
+
+// Members of the integration's client, or admins, may read it.
+async function readableIntegration(ctx: Context, integrationId: string) {
+  const user = await actor(ctx);
+  const integration = await prisma.integration.findFirst({
+    where: { id: integrationId, platform: 'meta_ads', client: clientScope(user) },
+    select: { id: true, enabled: true, sourceTimezone: true, currency: true },
+  });
+  return integration ?? forbidden();
+}
+
+export const metaQueries = {
+  // Whether the agency token is set, and as whom. Never returns the token.
+  metaConnection: async (_: unknown, __: unknown, ctx: Context) => {
+    await admin(ctx);
+    const connection = await prisma.metaConnection.findUnique({ where: { id: 'agency' }, select: { name: true, updatedAt: true } });
+    return { connected: !!connection, name: connection?.name ?? null, updatedAt: connection?.updatedAt.toISOString() ?? null };
+  },
+
+  // Ad accounts the agency token can read, for linking to clients.
+  metaAdAccounts: async (_: unknown, __: unknown, ctx: Context) => {
+    await admin(ctx);
+    return listMetaAdAccounts();
+  },
+
+  // Stored closed days for a date range (account dates, inclusive).
+  metaDailyStats: async (_: unknown, args: { integrationId: string; from: string; to: string }, ctx: Context) => {
+    const integration = await readableIntegration(ctx, args.integrationId);
+    const isDate = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text);
+    if (!isDate(args.from) || !isDate(args.to) || args.from > args.to
+        || Date.parse(args.to) - Date.parse(args.from) > 366 * 86_400_000) {
+      return badInput('from and to must be YYYY-MM-DD dates, from <= to, at most 366 days apart');
+    }
+    const rows = await prisma.metric.findMany({
+      where: { integrationId: integration.id, granularity: 'day', isMock: false,
+        metricKey: { in: META_METRICS.map(([key]) => key) }, attributionKey: { in: [ATTRIBUTION_KEY, 'none'] },
+        currency: { in: ['', integration.currency ?? ''] }, sourceKey: { gte: 'day:' + args.from, lte: 'day:' + args.to } },
+      orderBy: { sourceKey: 'asc' }, take: META_METRICS.length * 367,
+    });
+    const fieldFor = new Map<string, keyof MetaDayValues>(META_METRICS);
+    const days = new Map<string, MetaDayValues>();
+    for (const row of rows) {
+      const day = row.sourceKey.slice('day:'.length);
+      days.set(day, { ...days.get(day), [fieldFor.get(row.metricKey)!]: decimalText(row.valueScaled, row.scale) });
+    }
+    return [...days].map(([day, values]) => dayStats(day, integration.currency, values, false));
+  },
+
+  // Today's numbers straight from Meta. Never written to the database: today keeps changing until it ends.
+  metaTodayInsights: async (_: unknown, args: { integrationId: string }, ctx: Context) => {
+    const integration = await readableIntegration(ctx, args.integrationId);
+    if (!integration.enabled) return forbidden();
+    const day = storeDate(Date.now(), integration.sourceTimezone);
+    const cached = todayCache.get(integration.id);
+    if (cached && cached.day === day && Date.now() - cached.at < TODAY_CACHE_MS) return cached.stats;
+    const live = (await fetchDailyInsights(integration.id, day, day)).find(row => row.date === day);
+    if (live && integration.currency && live.currency !== integration.currency) {
+      throw new Error(`Meta reported ${live.currency} but the integration is ${integration.currency}`);
+    }
+    const stats = dayStats(day, live?.currency ?? integration.currency, live?.values ?? {}, true);
+    todayCache.set(integration.id, { day, at: Date.now(), stats });
+    return stats;
+  },
+};
+
+export const metaMutations = {
+  // Write-only: the token is checked with Meta, stored encrypted, and never read back.
+  connectMeta: async (_: unknown, args: { accessToken: string }, ctx: Context) => {
+    await admin(ctx);
+    const token = args.accessToken.trim();
+    if (!token || token.length > 1000) return badInput('Paste the system user token');
+    const connection = await saveMetaToken(token);
+    return { connected: true, name: connection.name, updatedAt: connection.updatedAt.toISOString() };
+  },
+
+  linkMetaAdAccount: async (_: unknown, args: { clientId: string; adAccountId: string }, ctx: Context) => {
+    await managedClient(ctx, args.clientId);
+    const integration = await linkMetaAdAccount(args.clientId, args.adAccountId);
+    return prisma.integration.findUniqueOrThrow({ where: { id: integration.id }, select: safeIntegration });
+  },
+
+  // Stores the last N closed account days (today is never stored). Returns the number of metric rows written.
+  syncMetaInsights: async (_: unknown, args: { integrationId: string; isMock?: boolean; days?: number }, ctx: Context) => {
+    const user = await actor(ctx);
+    const integration = await prisma.integration.findFirst({
+      where: { id: args.integrationId, platform: 'meta_ads', enabled: true, client: managedClientScope(user) },
+      select: { id: true, sourceAccountId: true, sourceTimezone: true, currency: true },
+    });
+    if (!integration) return forbidden();
+    const days = args.days ?? DEFAULT_SYNC_DAYS;
+    if (!Number.isInteger(days) || days < 1 || days > MAX_SYNC_DAYS) return badInput(`days must be 1..${MAX_SYNC_DAYS}`);
+    const isMock = args.isMock ?? true;
+    const timeZone = integration.sourceTimezone;
+    const toInput = (date: string, values: MetaDayValues): MetaDailyInput => ({
+      date, periodStart: localMidnightInstant(date, timeZone), periodEnd: localMidnightInstant(addDays(date, 1), timeZone), ...values,
+    });
+
+    let currency: string, inputs: MetaDailyInput[];
+    if (isMock) {
+      currency = integration.currency ?? 'USD';
+      inputs = (await getMetaAdsInsights()).map(day => toInput(day.date, {
+        spend: day.spend.toFixed(2), impressions: String(day.impressions), clicks: String(day.clicks),
+        conversions: String(day.conversions), conversionValue: day.conversionValue.toFixed(2),
+      }));
+    } else {
+      if (!integration.currency) throw new Error('Meta integration has no currency: register it with meta:register');
+      currency = integration.currency;
+      const { since, until } = closedDayRange(Date.now(), timeZone, days);
+      // Do not rely on the requested range to exclude the still-open day.
+      const fetched = (await fetchDailyInsights(integration.id, since, until)).filter(day => day.date <= until);
+      const mismatch = fetched.find(day => day.currency !== currency);
+      if (mismatch) throw new Error(`Meta reported ${mismatch.currency} but the integration is ${currency}`);
+      inputs = fetched.map(day => toInput(day.date, day.values));
+    }
+
+    const context = { integrationId: integration.id, sourceAccountId: integration.sourceAccountId,
+      currency, attributionKey: ATTRIBUTION_KEY, isMock };
+    let imported = 0;
+    for (let i = 0; i < inputs.length; i += DAYS_PER_BATCH) {
+      const batch = metaDailyBatch(context, inputs.slice(i, i + DAYS_PER_BATCH));
+      if (batch.observations.length) imported += (await importMetrics(batch)).imported;
+    }
+    return imported;
+  },
+};

@@ -1,22 +1,23 @@
 services:
   backend:
     build:
-      context: ./proto/backend
+      context: ./backend
       dockerfile: Dockerfile.dev
     ports:
       - "4000:4000"
       - "4001:4001"
     # .env.example first so a fresh clone works; optional .env overrides for local dev.
     env_file:
-      - path: ./proto/backend/.env.example
-      - path: ./proto/backend/.env
+      - path: ./backend/.env.example
+      - path: ./backend/.env
         required: false
     environment:
       DATABASE_URL: file:/data/dev.db
       PORT: "4000"
+      ALLOW_DEMO_SEED: "true"
       SHOPIFY_OAUTH_PORT: "4001"
     volumes:
-      - ./proto/backend:/app
+      - ./backend:/app
       # Preserve image-installed deps and generated Prisma client over the bind mount.
       - /app/node_modules
       - /app/generated
@@ -24,14 +25,14 @@ services:
 
   frontend:
     build:
-      context: ./proto/frontend
+      context: ./frontend
       dockerfile: Dockerfile.dev
     ports:
       - "5173:5173"
     environment:
       VITE_GRAPHQL_URL: http://localhost:4000/
     volumes:
-      - ./proto/frontend:/app
+      - ./frontend:/app
       - /app/node_modules
     depends_on:
       - backend
