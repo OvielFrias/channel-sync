@@ -6,7 +6,6 @@
     "dev": "bun --watch src/index.ts",
     "build": "tsc",
     "start": "node dist/src/index.js",
-    "test": "node scripts/test.mjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "typecheck": "tsc --noEmit",

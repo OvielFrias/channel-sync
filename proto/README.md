@@ -1,22 +1,8 @@
-this tool is a mockup of sp tanstack 
-
-
-to run
-```
-make run
-```
-
-this will run the software and will error if you do not have
-
-js runtime
-> (bun, node, deno) + npm
-
-you will also need make https://man7.org/linux/man-pages/man1/make.1.html
-
 # ChannelSync Prototype
 
 **ChannelSync: Unified Marketing Analytics and Multi-Client Intelligence Platform**
-The prototype deliverable for ChannelSync, connecting external e-commerce data sources (Shopify, Meta Ads) into a unified agency dashboard with dynamic threshold rules and anomaly detection.
+
+This is the prototype deliverable for ChannelSync, connecting external e-commerce data sources (Shopify, Meta Ads) into a unified agency dashboard with dynamic threshold rules and anomaly detection.
 
 ## Quick Start
 

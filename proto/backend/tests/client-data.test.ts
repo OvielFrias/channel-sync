@@ -348,3 +348,80 @@ test('HTTP bearer-token path returns scoped data and rejects missing/invalid tok
     await httpServer.stop();
   }
 });
+
+test('PR9 Meta fixtures import through PR10 with scoped reads and mock isolation over HTTP', async () => {
+  const { getMetaAdsInsights } = await import('../src/services/meta-ads.js');
+  const days = await getMetaAdsInsights();
+  const batch = metaDailyBatch({ integrationId: 'meta-a', sourceAccountId: 'account-a',
+    currency: 'USD', attributionKey: 'purchase:7d-click:1d-view:impression-time', isMock: true },
+  days.map(day => ({
+    date: day.date, periodStart: day.date + 'T00:00:00Z',
+    periodEnd: new Date(Date.parse(day.date + 'T00:00:00Z') + 86400000).toISOString(),
+    // String conversion is safe for these synthetic fixtures only. Live Meta
+    // decimal text and account timezone must come from the provider contract.
+    spend: String(day.spend), impressions: String(day.impressions), clicks: String(day.clicks),
+    conversions: String(day.conversions), conversionValue: String(day.conversionValue),
+  })));
+  await importMetrics(batch);
+  await importMetrics(batch);
+  const stored = await prisma.metric.findMany({ where: { integrationId: 'meta-a', isMock: true } });
+  assert.equal(stored.length, days.length * 5);
+  assert.ok(stored.every(row => !['roas', 'cpa'].includes(row.metricKey)));
+  for (const day of days) {
+    const row = stored.find(row => row.sourceKey === 'day:' + day.date && row.metricKey === 'ad_spend');
+    assert.ok(row);
+    assert.equal(row.valueScaled, scaledDecimal(String(day.spend), row.scale));
+  }
+
+  const { startStandaloneServer } = await import('@apollo/server/standalone');
+  const httpServer = new ApolloServer({ typeDefs, resolvers });
+  const { url } = await startStandaloneServer(httpServer, {
+    listen: { host: '127.0.0.1', port: 0 },
+    context: async ({ req }) => ({ userId: userIdFromAuthHeader(req.headers.authorization) }),
+  });
+  const query = `{
+    metaAdsInsights { date spend roas cpa isMock }
+    clients { id }
+    mock: metrics(integrationId:"meta-a", metricKey:"ad_spend", granularity:"day",
+      attributionKey:"none", currency:"USD", from:"2026-09-24T00:00:00Z", to:"2026-10-01T00:00:00Z", isMock:true) {
+      sourceKey valueScaled scale isMock
+    }
+    real: metrics(integrationId:"meta-a", metricKey:"ad_spend", granularity:"day",
+      attributionKey:"none", currency:"USD", from:"2026-09-24T00:00:00Z", to:"2026-10-01T00:00:00Z") { isMock }
+  }`;
+  async function send(userId?: string) {
+    const response = await fetch(url, {
+      method: 'POST', headers: { 'content-type': 'application/json',
+        ...(userId ? { authorization: 'Bearer ' + signAccessToken(userId) } : {}) },
+      body: JSON.stringify({ query }),
+    });
+    return await response.json() as { errors?: unknown[]; data?: {
+      metaAdsInsights: { date: string; spend: number; roas: number; cpa: number; isMock: boolean }[];
+      clients: { id: string }[];
+      mock: { sourceKey: string; valueScaled: string; scale: number; isMock: boolean }[];
+      real: { isMock: boolean }[];
+    } };
+  }
+  try {
+    for (const user of ['viewer', 'admin']) {
+      const result = await send(user);
+      assert.equal(result.errors, undefined);
+      assert.ok(result.data);
+      assert.equal(result.data.metaAdsInsights.length, 7);
+      assert.equal(result.data.mock.length, 7);
+      assert.ok(result.data.mock.every(row => row.isMock));
+      assert.ok(result.data.real.every(row => !row.isMock));
+      for (const day of result.data.metaAdsInsights) {
+        const row = result.data.mock.find(row => row.sourceKey === 'day:' + day.date);
+        assert.ok(row);
+        assert.equal(row.valueScaled, scaledDecimal(String(day.spend), row.scale).toString());
+      }
+      assert.equal(result.data.clients.length, user === 'viewer' ? 1 : 3);
+    }
+    assert.ok((await send('other')).errors?.length);
+    assert.ok((await send()).errors?.length);
+    await prisma.clientMembership.delete({ where: { userId_clientId: { userId: 'viewer', clientId: 'client-a' } } });
+    try { assert.ok((await send('viewer')).errors?.length); }
+    finally { await prisma.clientMembership.create({ data: { userId: 'viewer', clientId: 'client-a' } }); }
+  } finally { await httpServer.stop(); }
+});

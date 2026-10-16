@@ -132,8 +132,8 @@ export const typeDefs = /* GraphQL */ `
     clients(limit: Int, after: ID): [Client!]!
     clientNotes(clientId: ID!, from: String!, to: String!): [ClientNote!]!
     integrations(clientId: ID!): [Integration!]!
-    metrics(integrationId: ID!, metricKey: String!,
-      granularity: String!, attributionKey: String!, currency: String!, from: String!, to: String!,
+    metrics(integrationId: ID!, metricKey: String!, granularity: String!,
+      attributionKey: String!, currency: String!, from: String!, to: String!,
       isMock: Boolean, limit: Int, after: ID): [Metric!]!
     me: User
     datasets: [Dataset!]!
@@ -164,7 +164,6 @@ type Mutation {
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
-    createMetaAdsInsight(date: String!, spend: Float!, impressions: Int!, clicks: Int!, conversions: Float!, conversionValue: Float!, roas: Float!, cpa: Float!, isMock: Boolean!): MetaAdsInsight!
     syncMetaInsights(integrationId: ID!, isMock: Boolean): Int!
     seedDemoData: Boolean!
   }
