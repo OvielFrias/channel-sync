@@ -125,37 +125,44 @@ export const metaMutations = {
     if (!integration) return forbidden();
     const days = args.days ?? DEFAULT_SYNC_DAYS;
     if (!Number.isInteger(days) || days < 1 || days > MAX_SYNC_DAYS) return badInput(`days must be 1..${MAX_SYNC_DAYS}`);
-    const isMock = args.isMock ?? true;
-    const timeZone = integration.sourceTimezone;
-    const toInput = (date: string, values: MetaDayValues): MetaDailyInput => ({
-      date, periodStart: localMidnightInstant(date, timeZone), periodEnd: localMidnightInstant(addDays(date, 1), timeZone), ...values,
-    });
-
-    let currency: string, inputs: MetaDailyInput[];
-    if (isMock) {
-      currency = integration.currency ?? 'USD';
-      inputs = (await getMetaAdsInsights()).map(day => toInput(day.date, {
-        spend: day.spend.toFixed(2), impressions: String(day.impressions), clicks: String(day.clicks),
-        conversions: String(day.conversions), conversionValue: day.conversionValue.toFixed(2),
-      }));
-    } else {
-      if (!integration.currency) throw new Error('Meta integration has no currency: register it with meta:register');
-      currency = integration.currency;
-      const { since, until } = closedDayRange(Date.now(), timeZone, days);
-      // Do not rely on the requested range to exclude the still-open day.
-      const fetched = (await fetchDailyInsights(integration.id, since, until)).filter(day => day.date <= until);
-      const mismatch = fetched.find(day => day.currency !== currency);
-      if (mismatch) throw new Error(`Meta reported ${mismatch.currency} but the integration is ${currency}`);
-      inputs = fetched.map(day => toInput(day.date, day.values));
-    }
-
-    const context = { integrationId: integration.id, sourceAccountId: integration.sourceAccountId,
-      currency, attributionKey: ATTRIBUTION_KEY, isMock };
-    let imported = 0;
-    for (let i = 0; i < inputs.length; i += DAYS_PER_BATCH) {
-      const batch = metaDailyBatch(context, inputs.slice(i, i + DAYS_PER_BATCH));
-      if (batch.observations.length) imported += (await importMetrics(batch)).imported;
-    }
-    return imported;
+    return syncMetaInsightsFor(integration, days, args.isMock ?? true);
   },
 };
+
+// Callers check access and bound `days`; the sync scheduler calls this without a user.
+export async function syncMetaInsightsFor(
+  integration: { id: string; sourceAccountId: string; sourceTimezone: string; currency: string | null },
+  days: number, isMock: boolean,
+) {
+  const timeZone = integration.sourceTimezone;
+  const toInput = (date: string, values: MetaDayValues): MetaDailyInput => ({
+    date, periodStart: localMidnightInstant(date, timeZone), periodEnd: localMidnightInstant(addDays(date, 1), timeZone), ...values,
+  });
+
+  let currency: string, inputs: MetaDailyInput[];
+  if (isMock) {
+    currency = integration.currency ?? 'USD';
+    inputs = (await getMetaAdsInsights()).map(day => toInput(day.date, {
+      spend: day.spend.toFixed(2), impressions: String(day.impressions), clicks: String(day.clicks),
+      conversions: String(day.conversions), conversionValue: day.conversionValue.toFixed(2),
+    }));
+  } else {
+    if (!integration.currency) throw new Error('Meta integration has no currency: register it with meta:register');
+    currency = integration.currency;
+    const { since, until } = closedDayRange(Date.now(), timeZone, days);
+    // Do not rely on the requested range to exclude the still-open day.
+    const fetched = (await fetchDailyInsights(integration.id, since, until)).filter(day => day.date <= until);
+    const mismatch = fetched.find(day => day.currency !== currency);
+    if (mismatch) throw new Error(`Meta reported ${mismatch.currency} but the integration is ${currency}`);
+    inputs = fetched.map(day => toInput(day.date, day.values));
+  }
+
+  const context = { integrationId: integration.id, sourceAccountId: integration.sourceAccountId,
+    currency, attributionKey: ATTRIBUTION_KEY, isMock };
+  let imported = 0;
+  for (let i = 0; i < inputs.length; i += DAYS_PER_BATCH) {
+    const batch = metaDailyBatch(context, inputs.slice(i, i + DAYS_PER_BATCH));
+    if (batch.observations.length) imported += (await importMetrics(batch)).imported;
+  }
+  return imported;
+}
