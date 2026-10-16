@@ -303,3 +303,17 @@ test('only net_sales may be negative', () => {
   assert.equal(scaledDecimal('-1.5', 6, true), -1_500_000n);
   assert.throws(() => scaledDecimal('-1.5', 6), /nonnegative/);
 });
+
+test('scheduled sync imports every connected store without a signed-in user', async () => {
+  const { syncAllIntegrations } = await import('../sync-scheduler.js');
+  // A store that never finished its install is skipped instead of failing the run.
+  await prisma.integration.create({ data: { id: 'shop-pending', clientId: 'client-a', platform: 'shopify',
+    sourceAccountId: 'pending-store.myshopify.com', sourceTimezone: 'UTC' } });
+  await prisma.metric.deleteMany({ where: { integrationId } });
+  await syncAllIntegrations();
+  assert.ok(shopifyRequests.every(url => url.startsWith('https://' + SHOP + '/')));
+  assert.equal(await prisma.metric.count({ where: { integrationId, metricKey: 'order_revenue' } }), 2);
+  assert.deepEqual((await dailyRows('net_sales')).map(row => row.sourceKey), ['day:' + dayOffset(-2), 'day:' + dayOffset(-1)]);
+  assert.equal(await prisma.metric.count({ where: { integrationId, metricKey: 'refund_amount' } }), 1);
+  await prisma.integration.delete({ where: { id: 'shop-pending' } });
+});

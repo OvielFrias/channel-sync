@@ -55,6 +55,7 @@ The frontend gets `VITE_GRAPHQL_URL=http://localhost:4000/` from Compose.
 - Docker and [Quick Start](#2-quick-start-one-command) both use ports 4000 and 5173 — stop one before starting the other.
 - The Docker DB (volume) and the non-Docker DB (`backend/prisma/dev.db`) are separate.
 - The Shopify OAuth server starts only when `SHOPIFY_OAUTH_PUBLIC_URL` is set in `.env`.
+- On startup and daily at 02:00 UTC the backend syncs every connected Shopify store and Meta ad account. Change the time with `SYNC_SCHEDULE` (cron syntax, UTC) or set it to `off`.
 - After changing `package.json` dependencies, rebuild: `docker compose -f compose.dev.yml up --build`.
 - **Windows:** keep the repo inside the WSL filesystem (not `/mnt/c`) or file watching may not trigger hot reload. macOS Docker Desktop generally works.
 

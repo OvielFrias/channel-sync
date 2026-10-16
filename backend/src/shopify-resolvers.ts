@@ -86,56 +86,61 @@ export const shopifyQueries = {
   },
 };
 
-export const shopifyMutations = {
-  // Pulls recent orders into the Metric table so they can be read back through `metrics`.
-  syncShopifyOrders: async (_: unknown, args: { integrationId: string; days?: number }, ctx: Context) => {
-    const user = await actor(ctx);
-    const integration = await prisma.integration.findFirst({
-      where: { id: args.integrationId, platform: 'shopify', enabled: true, client: managedClientScope(user) },
-      select: { id: true, sourceAccountId: true },
-    });
-    if (!integration) return forbidden();
-    const days = boundedInt(args.days ?? 30, 'days', MAX_SYNC_DAYS);
-    const createdSince = new Date(Date.now() - days * 86_400_000).toISOString();
+// Pulls recent orders into the Metric table so they can be read back through `metrics`.
+// Callers check access and bound `days`; the sync scheduler calls this without a user.
+export async function syncShopifyOrdersFor(integration: { id: string; sourceAccountId: string }, days: number) {
+  const createdSince = new Date(Date.now() - days * 86_400_000).toISOString();
+  let ordersSynced = 0, metricsImported = 0;
+  let cursor: string | null = null;
+  do {
+    const page = await fetchOrdersPage(integration.id, { first: SYNC_PAGE_SIZE, after: cursor, createdSince });
+    if (page.orders.length) {
+      const batch = shopifyOrderBatch({ integrationId: integration.id, sourceAccountId: integration.sourceAccountId, isMock: false }, page.orders);
+      metricsImported += (await importMetrics(batch)).imported;
+      ordersSynced += page.orders.length;
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  return { ordersSynced, metricsImported };
+}
 
-    let ordersSynced = 0, metricsImported = 0;
-    let cursor: string | null = null;
-    do {
-      const page = await fetchOrdersPage(integration.id, { first: SYNC_PAGE_SIZE, after: cursor, createdSince });
-      if (page.orders.length) {
-        const batch = shopifyOrderBatch({ integrationId: integration.id, sourceAccountId: integration.sourceAccountId, isMock: false }, page.orders);
-        metricsImported += (await importMetrics(batch)).imported;
-        ordersSynced += page.orders.length;
-      }
-      cursor = page.nextCursor;
-    } while (cursor);
-    return { ordersSynced, metricsImported };
+// Stores the last N closed store days (today is never imported) plus the refunds made in that window.
+export async function syncShopifyDailyMetricsFor(integration: { id: string; sourceAccountId: string; sourceTimezone: string }, days: number) {
+  const context = { integrationId: integration.id, sourceAccountId: integration.sourceAccountId, isMock: false };
+
+  const { currency, byDay } = await fetchClosedDays(integration.id, integration.sourceTimezone, days);
+  const metricsImported = byDay.size
+    ? (await importMetrics(shopifyDailyBatch(context, integration.sourceTimezone, currency, byDay))).imported : 0;
+
+  // Refunds are events dated when they happened, so they are safe to import for today as well.
+  const since = localMidnightInstant(closedDayRange(Date.now(), integration.sourceTimezone, days).since, integration.sourceTimezone);
+  let refundsImported = 0;
+  let cursor: string | null = null;
+  do {
+    const page = await fetchRefundsPage(integration.id, since, cursor);
+    for (const batch of shopifyRefundBatches(context, page.refunds)) refundsImported += (await importMetrics(batch)).imported;
+    cursor = page.nextCursor;
+  } while (cursor);
+  return { daysSynced: byDay.size, metricsImported, refundsImported };
+}
+
+async function managedShopifyIntegration(ctx: Context, integrationId: string) {
+  const user = await actor(ctx);
+  const integration = await prisma.integration.findFirst({
+    where: { id: integrationId, platform: 'shopify', enabled: true, client: managedClientScope(user) },
+    select: { id: true, sourceAccountId: true, sourceTimezone: true },
+  });
+  return integration ?? forbidden();
+}
+
+export const shopifyMutations = {
+  syncShopifyOrders: async (_: unknown, args: { integrationId: string; days?: number }, ctx: Context) => {
+    const integration = await managedShopifyIntegration(ctx, args.integrationId);
+    return syncShopifyOrdersFor(integration, boundedInt(args.days ?? 30, 'days', MAX_SYNC_DAYS));
   },
 
-  // Stores the last N closed store days (today is never imported) plus the refunds made in that window.
   syncShopifyDailyMetrics: async (_: unknown, args: { integrationId: string; days?: number }, ctx: Context) => {
-    const user = await actor(ctx);
-    const integration = await prisma.integration.findFirst({
-      where: { id: args.integrationId, platform: 'shopify', enabled: true, client: managedClientScope(user) },
-      select: { id: true, sourceAccountId: true, sourceTimezone: true },
-    });
-    if (!integration) return forbidden();
-    const days = boundedInt(args.days ?? 30, 'days', 60);
-    const context = { integrationId: integration.id, sourceAccountId: integration.sourceAccountId, isMock: false };
-
-    const { currency, byDay } = await fetchClosedDays(integration.id, integration.sourceTimezone, days);
-    const metricsImported = byDay.size
-      ? (await importMetrics(shopifyDailyBatch(context, integration.sourceTimezone, currency, byDay))).imported : 0;
-
-    // Refunds are events dated when they happened, so they are safe to import for today as well.
-    const since = localMidnightInstant(closedDayRange(Date.now(), integration.sourceTimezone, days).since, integration.sourceTimezone);
-    let refundsImported = 0;
-    let cursor: string | null = null;
-    do {
-      const page = await fetchRefundsPage(integration.id, since, cursor);
-      for (const batch of shopifyRefundBatches(context, page.refunds)) refundsImported += (await importMetrics(batch)).imported;
-      cursor = page.nextCursor;
-    } while (cursor);
-    return { daysSynced: byDay.size, metricsImported, refundsImported };
+    const integration = await managedShopifyIntegration(ctx, args.integrationId);
+    return syncShopifyDailyMetricsFor(integration, boundedInt(args.days ?? 30, 'days', 60));
   },
 };
