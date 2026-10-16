@@ -1,17 +1,23 @@
 import { useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
-import { ShieldCheck, User as UserIcon } from 'lucide-react';
 import { GET_CLIENTS, SET_CLIENT_MEMBERSHIP } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import type { Client } from '../../types';
 import { cn } from '@/lib/utils';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Section } from '@/components/ui/section';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
-import { Badge } from '@/components/ui/badge';
-import { Separator } from '@/components/ui/separator';
+
+function DefRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-6 py-2.5 first:pt-0 last:pb-0">
+      <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
+      <span className="min-w-0 truncate text-right text-sm font-mono">{value}</span>
+    </div>
+  );
+}
 
 export function AdminView() {
   const { user, isAdmin, loginDemo } = useAuth();
@@ -47,140 +53,114 @@ export function AdminView() {
 
   return (
     <div className="space-y-6">
-      {/* Your session */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base font-semibold">Your session</CardTitle>
-          <CardDescription>Who you are signed in as and what that role can do.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <span className="font-mono text-sm">{user?.email ?? 'Unauthenticated'}</span>
-            <Badge variant={isAdmin ? 'default' : 'secondary'}>{user?.role ?? 'None'}</Badge>
-            <span className="text-xs text-muted-foreground">
-              User ID <code className="font-mono">{user?.id ?? 'None'}</code>
+      <Section title="Your session" description="Who you are signed in as and what that role can do.">
+        <div className="divide-y">
+          <DefRow label="Email" value={user?.email ?? 'Unauthenticated'} />
+          <DefRow label="Role" value={user?.role ?? 'None'} />
+          <DefRow label="User ID" value={user?.id ?? 'None'} />
+        </div>
+        <div className="mt-4 space-y-1.5 text-sm">
+          <p>
+            <span className="font-medium">Admin</span>{' '}
+            <span className="text-muted-foreground">
+              — can create clients, connect integrations, and manage client memberships.
             </span>
-          </div>
-          <Separator />
-          <div className="space-y-2 text-sm">
-            <div className="flex items-start gap-2">
-              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-              <p>
-                <span className="font-medium">Admin</span>{' '}
-                <span className="text-muted-foreground">
-                  — can create clients, connect integrations, and manage client memberships.
-                </span>
-              </p>
-            </div>
-            <div className="flex items-start gap-2">
-              <UserIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-              <p>
-                <span className="font-medium">User</span>{' '}
-                <span className="text-muted-foreground">
-                  — read-only access, limited to the client accounts assigned to them.
-                </span>
-              </p>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Switch identity */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base font-semibold">Switch identity</CardTitle>
-          <CardDescription>Sign in as a demo account to test role-scoped queries.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="flex flex-col gap-3 sm:flex-row">
-            <Button
-              variant="outline"
-              className="justify-between sm:flex-1"
-              onClick={() => loginDemo('admin')}
-              disabled={isAdmin}
-            >
-              <span>Switch to admin</span>
-              <span className="font-mono text-xs text-muted-foreground">admin@example.com</span>
-            </Button>
-            <Button
-              variant="outline"
-              className="justify-between sm:flex-1"
-              onClick={() => loginDemo('user')}
-              disabled={!isAdmin}
-            >
-              <span>Switch to user</span>
-              <span className="font-mono text-xs text-muted-foreground">user@example.com</span>
-            </Button>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {isAdmin
-              ? 'Currently signed in as an administrator.'
-              : 'Currently signed in as a restricted user.'}
           </p>
-        </CardContent>
-      </Card>
+          <p>
+            <span className="font-medium">User</span>{' '}
+            <span className="text-muted-foreground">
+              — read-only access, limited to the client accounts assigned to them.
+            </span>
+          </p>
+        </div>
+      </Section>
 
-      {/* Client memberships */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base font-semibold">Client memberships</CardTitle>
-          <CardDescription>Grant or revoke a user's access to a client account.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor="membership-user">User ID</Label>
-              <Input
-                id="membership-user"
-                placeholder="e.g. cmurd0huh..."
-                value={targetUserId}
-                onChange={(e) => setTargetUserId(e.target.value)}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="membership-client">Client</Label>
-              <Select
-                id="membership-client"
-                value={selectedClientId}
-                onChange={(e) => setSelectedClientId(e.target.value)}
-              >
-                <option value="">Select client...</option>
-                {clients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.id})
-                  </option>
-                ))}
-              </Select>
-            </div>
+      <Section title="Switch identity" description="Sign in as a demo account to test role-scoped queries.">
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <Button
+            variant="outline"
+            className="justify-between sm:flex-1"
+            onClick={() => loginDemo('admin')}
+            disabled={isAdmin}
+          >
+            <span>Switch to admin</span>
+            <span className="font-mono text-xs font-normal text-muted-foreground">admin@example.com</span>
+          </Button>
+          <Button
+            variant="outline"
+            className="justify-between sm:flex-1"
+            onClick={() => loginDemo('user')}
+            disabled={!isAdmin}
+          >
+            <span>Switch to user</span>
+            <span className="font-mono text-xs font-normal text-muted-foreground">user@example.com</span>
+          </Button>
+        </div>
+        <p className="mt-3 text-xs text-muted-foreground">
+          {isAdmin
+            ? 'Currently signed in as an administrator.'
+            : 'Currently signed in as a restricted user.'}
+        </p>
+      </Section>
+
+      <Section
+        title="Client memberships"
+        description="Grant or revoke a user's access to a client account."
+      >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="membership-user">User ID</Label>
+            <Input
+              id="membership-user"
+              placeholder="e.g. cmurd0huh..."
+              value={targetUserId}
+              onChange={(e) => setTargetUserId(e.target.value)}
+            />
           </div>
-
-          <div className="flex flex-col gap-3 sm:flex-row">
-            <Button onClick={() => handleAssign(true)} disabled={!isAdmin} className="sm:flex-1">
-              Grant access
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => handleAssign(false)}
-              disabled={!isAdmin}
-              className="sm:flex-1"
+          <div className="space-y-1.5">
+            <Label htmlFor="membership-client">Client</Label>
+            <Select
+              id="membership-client"
+              value={selectedClientId}
+              onChange={(e) => setSelectedClientId(e.target.value)}
             >
-              Revoke access
-            </Button>
+              <option value="">Select client...</option>
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.id})
+                </option>
+              ))}
+            </Select>
           </div>
+        </div>
 
-          {!isAdmin && (
-            <p className="text-xs text-muted-foreground">
-              Only administrators can change memberships.
-            </p>
-          )}
+        <div className="mt-4">
+          <Button size="sm" onClick={() => handleAssign(true)} disabled={!isAdmin}>
+            Grant access
+          </Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            onClick={() => handleAssign(false)}
+            disabled={!isAdmin}
+            className="ml-2"
+          >
+            Revoke access
+          </Button>
+        </div>
 
-          {membershipStatus && (
-            <p className={cn('text-sm', statusIsError ? 'text-destructive' : 'text-success')}>
-              {membershipStatus}
-            </p>
-          )}
-        </CardContent>
-      </Card>
+        {!isAdmin && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            Only administrators can change memberships.
+          </p>
+        )}
+
+        {membershipStatus && (
+          <p className={cn('mt-3 text-sm', statusIsError ? 'text-destructive' : 'text-success')}>
+            {membershipStatus}
+          </p>
+        )}
+      </Section>
     </div>
   );
 }

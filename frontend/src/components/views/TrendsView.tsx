@@ -1,81 +1,76 @@
-import { useState, useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
-import { TrendingUp } from 'lucide-react';
 import {
-  ResponsiveContainer,
+  CartesianGrid,
   ComposedChart,
-  Area,
   Bar,
   Line,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  Tooltip,
-  CartesianGrid,
-  Legend,
 } from 'recharts';
 import { GET_CLIENTS, GET_META_INSIGHTS } from '../../lib/graphql';
 import type { Client, MetaAdsInsight } from '../../types';
-import { formatCurrency } from '@/lib/utils';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Select } from '@/components/ui/select';
-import { Label } from '@/components/ui/label';
-import { Stat } from '@/components/ui/stat';
+import { cn, formatCurrency } from '@/lib/utils';
+import { PageHeader } from '@/components/ui/page-header';
+import { Section } from '@/components/ui/section';
+import { StatStrip } from '@/components/ui/stat-strip';
 import { EmptyState } from '@/components/ui/empty-state';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
-type PrimaryMetric = 'revenue' | 'conversionValue' | 'roas';
-type SecondaryMetric = 'spend' | 'clicks' | 'cpa';
+type LineMetric = 'revenue' | 'conversionValue';
+type BarMetric = 'spend' | 'clicks' | 'cpa';
 
-const PRIMARY_LABEL: Record<PrimaryMetric, string> = {
+const LINE_LABEL: Record<LineMetric, string> = {
   revenue: 'Shopify revenue',
   conversionValue: 'Conversion value',
-  roas: 'Blended ROAS',
 };
 
-const SECONDARY_LABEL: Record<SecondaryMetric, string> = {
+const BAR_LABEL: Record<BarMetric, string> = {
   spend: 'Meta ad spend',
   clicks: 'Ad clicks',
   cpa: 'Cost per acquisition',
 };
 
-// Consistent colour per metric (chart-4 is shared by spend/cpa, which never plot together).
-const METRIC_COLOR: Record<PrimaryMetric | SecondaryMetric, string> = {
-  revenue: 'var(--chart-1)',
-  conversionValue: 'var(--chart-2)',
-  roas: 'var(--chart-3)',
-  spend: 'var(--chart-4)',
-  clicks: 'var(--chart-5)',
-  cpa: 'var(--chart-4)',
-};
+// Spend-like metrics plot as grey bars; there are no coloured duplications between axes.
+// ROAS is always the dashed foreground line on the right axis.
+function compactNumber(n: number) {
+  return n >= 1000 ? `${Math.round((n / 1000) * 10) / 10}k` : `${n}`;
+}
 
-const TOGGLES: { key: PrimaryMetric | SecondaryMetric; label: string; role: 'primary' | 'secondary' }[] = [
-  { key: 'revenue', label: 'Shopify Revenue', role: 'primary' },
-  { key: 'spend', label: 'Meta Ad Spend', role: 'secondary' },
-  { key: 'conversionValue', label: 'Conversion Value', role: 'primary' },
-  { key: 'roas', label: 'ROAS', role: 'primary' },
-  { key: 'cpa', label: 'CPA', role: 'secondary' },
-  { key: 'clicks', label: 'Clicks', role: 'secondary' },
-];
+function formatValue(key: string, value: number) {
+  if (key === 'roas') return `${value}x`;
+  if (key === 'clicks') return value.toLocaleString();
+  return formatCurrency(value, 2);
+}
+
+function Swatch({ kind, color }: { kind: 'bar' | 'line' | 'dashed'; color: string }) {
+  if (kind === 'bar') {
+    return <span aria-hidden className="size-2 shrink-0 rounded-sm" style={{ background: color }} />;
+  }
+  if (kind === 'dashed') {
+    return <span aria-hidden className="inline-block w-3 shrink-0 border-t border-dashed" style={{ borderColor: color }} />;
+  }
+  return <span aria-hidden className="h-0.5 w-3 shrink-0 rounded-full" style={{ background: color }} />;
+}
 
 function ChartTooltip({ active, payload, label }: any) {
   if (!active || !payload?.length) return null;
   return (
-    <div className="rounded-lg border bg-card px-3 py-2 text-xs shadow-md">
-      <div className="mb-1.5 font-medium">{label}</div>
+    <div className="rounded-md border bg-popover px-2.5 py-2 text-xs text-popover-foreground">
+      <p className="mb-1.5 font-medium">{label}</p>
       <div className="space-y-1">
         {payload.map((entry: any) => (
           <div key={entry.dataKey} className="flex items-center gap-2">
-            <span className="size-2 rounded-full" style={{ background: entry.color }} />
+            <Swatch
+              kind={entry.dataKey === 'roas' ? 'dashed' : 'line'}
+              color={entry.color}
+            />
             <span className="text-muted-foreground">{entry.name}</span>
-            <span className="ml-auto font-mono tabular-nums">{entry.value}</span>
+            <span className="ml-auto pl-3 font-mono tabular-nums">{formatValue(entry.dataKey, entry.value)}</span>
           </div>
         ))}
       </div>
@@ -83,10 +78,43 @@ function ChartTooltip({ active, payload, label }: any) {
   );
 }
 
+/** Minimal segmented toggle group (Swiss style: no pill borders, muted until selected). */
+function Segmented<T extends string>({
+  value,
+  onChange,
+  options,
+}: {
+  value: T;
+  onChange: (value: T) => void;
+  options: { value: T; label: string }[];
+}) {
+  return (
+    <div role="group" className="inline-flex h-9 items-center rounded-md border p-1">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+          className={cn(
+            'h-7 rounded-sm px-2.5 text-sm transition-colors hover:text-foreground',
+            value === option.value ? 'font-medium text-foreground' : 'text-muted-foreground',
+            option.value === value && 'bg-muted',
+          )}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const axisTick = { fill: 'var(--muted-foreground)', fontSize: 12 };
+
 export function TrendsView() {
   const [selectedClientId, setSelectedClientId] = useState<string>('all');
-  const [primaryMetric, setPrimaryMetric] = useState<PrimaryMetric>('revenue');
-  const [secondaryMetric, setSecondaryMetric] = useState<SecondaryMetric>('spend');
+  const [lineMetric, setLineMetric] = useState<LineMetric>('revenue');
+  const [barMetric, setBarMetric] = useState<BarMetric>('spend');
 
   const { data: clientsData } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
     variables: { limit: 100 },
@@ -136,206 +164,196 @@ export function TrendsView() {
     return { totalSpend, totalRev, avgRoas };
   }, [trendData]);
 
+  const legend = [
+    { key: barMetric, label: BAR_LABEL[barMetric], kind: 'bar' as const, color: 'var(--chart-muted)' },
+    { key: lineMetric, label: LINE_LABEL[lineMetric], kind: 'line' as const, color: 'var(--accent-blue)' },
+    { key: 'roas', label: 'ROAS (right axis)', kind: 'dashed' as const, color: 'var(--foreground)' },
+  ];
+
   return (
-    <div className="space-y-6">
-      {/* Scope & metric controls */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base font-semibold">Scope &amp; metrics</CardTitle>
-          <CardDescription>Compare a single client or the blended portfolio total.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="max-w-xs space-y-2">
-            <Label htmlFor="trends-scope">Client scope</Label>
-            <Select
-              id="trends-scope"
-              value={selectedClientId}
-              onChange={(e) => setSelectedClientId(e.target.value)}
-            >
-              <option value="all">Portfolio total (all clients)</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </Select>
-          </div>
+    <div className="space-y-8">
+      <PageHeader title="Trends" description="Day-by-day performance for a client or the whole portfolio." />
 
-          <div className="space-y-2">
-            <Label>Metrics</Label>
-            <div className="flex flex-wrap gap-2">
-              {TOGGLES.map((t) => {
-                const active =
-                  t.role === 'primary' ? primaryMetric === t.key : secondaryMetric === t.key;
-                return (
-                  <Button
-                    key={t.key}
-                    type="button"
-                    size="sm"
-                    variant={active ? 'default' : 'outline'}
-                    aria-pressed={active}
-                    onClick={() =>
-                      t.role === 'primary'
-                        ? setPrimaryMetric(t.key as PrimaryMetric)
-                        : setSecondaryMetric(t.key as SecondaryMetric)
-                    }
-                  >
-                    {t.label}
-                  </Button>
-                );
-              })}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Revenue, conversion value and ROAS plot as a filled series on the left axis; spend,
-              clicks and CPA plot as bars. ROAS is always overlaid on the right axis.
-            </p>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Summary */}
-      <div className="grid grid-cols-3 gap-3">
-        <Stat label="Total spend" value={formatCurrency(totals.totalSpend)} />
-        <Stat label="Total revenue" value={formatCurrency(totals.totalRev)} />
-        <Stat label="Avg ROAS" value={`${totals.avgRoas.toFixed(2)}x`} />
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="trends-scope">Scope</Label>
+          <Select
+            id="trends-scope"
+            className="w-56"
+            value={selectedClientId}
+            onChange={(e) => setSelectedClientId(e.target.value)}
+          >
+            <option value="all">Portfolio total (all clients)</option>
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="space-y-1.5">
+          <Label>Line</Label>
+          <Segmented
+            value={lineMetric}
+            onChange={setLineMetric}
+            options={[
+              { value: 'revenue', label: 'Revenue' },
+              { value: 'conversionValue', label: 'Conversion value' },
+            ]}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label>Bars</Label>
+          <Segmented
+            value={barMetric}
+            onChange={setBarMetric}
+            options={[
+              { value: 'spend', label: 'Spend' },
+              { value: 'cpa', label: 'CPA' },
+              { value: 'clicks', label: 'Clicks' },
+            ]}
+          />
+        </div>
       </div>
 
-      {/* Overlay chart */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base font-semibold">Cross-platform timeline</CardTitle>
-          <CardDescription>
-            {PRIMARY_LABEL[primaryMetric]} vs {SECONDARY_LABEL[secondaryMetric]}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {trendData.length === 0 ? (
-            <EmptyState
-              icon={<TrendingUp />}
-              title="No trend data"
-              description="Sync Meta Ads insights to see day-by-day trends here."
-            />
-          ) : (
-            <div className="h-[280px] w-full sm:h-[360px]">
+      <Section title="Summary">
+        <StatStrip
+          items={[
+            { label: 'Ad spend', value: formatCurrency(totals.totalSpend) },
+            { label: 'Shopify revenue', value: formatCurrency(totals.totalRev) },
+            { label: 'Blended ROAS', value: `${totals.avgRoas.toFixed(2)}x` },
+          ]}
+        />
+      </Section>
+
+      <Section title={`${LINE_LABEL[lineMetric]} vs ${BAR_LABEL[barMetric]}`}>
+        {trendData.length === 0 ? (
+          <EmptyState
+            title="No trend data"
+            description="Sync Meta Ads insights to see day-by-day trends here."
+          />
+        ) : (
+          <div className="space-y-3">
+            <div className="h-[260px] w-full sm:h-[340px]">
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart
                   data={trendData}
-                  margin={{ top: 10, right: 8, left: 0, bottom: 0 }}
-                  barCategoryGap="20%"
+                  margin={{ top: 10, right: 0, left: 0, bottom: 0 }}
+                  barCategoryGap="25%"
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                  <CartesianGrid stroke="var(--border)" vertical={false} />
                   <XAxis
                     dataKey="label"
-                    stroke="var(--border)"
-                    tick={{ fill: 'var(--muted-foreground)', fontSize: 12 }}
+                    tick={axisTick}
+                    tickLine={false}
+                    axisLine={false}
                     tickMargin={8}
                   />
                   <YAxis
                     yAxisId="left"
-                    stroke="var(--border)"
-                    tick={{ fill: 'var(--muted-foreground)', fontSize: 12 }}
-                    tickFormatter={(v) => (v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`)}
-                    width={48}
+                    tick={axisTick}
+                    tickLine={false}
+                    axisLine={false}
+                    width={44}
+                    tickFormatter={(v) => (barMetric === 'clicks' ? compactNumber(Number(v)) : `$${compactNumber(Number(v))}`)}
                   />
                   <YAxis
                     yAxisId="right"
                     orientation="right"
-                    stroke="var(--border)"
-                    tick={{ fill: 'var(--muted-foreground)', fontSize: 12 }}
-                    width={40}
+                    tick={axisTick}
+                    tickLine={false}
+                    axisLine={false}
+                    width={34}
+                    tickFormatter={(v) => `${compactNumber(Number(v))}x`}
                   />
-                  <Tooltip content={ChartTooltip} cursor={{ fill: 'var(--muted)', opacity: 0.4 }} />
-                  <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 12, paddingTop: 8 }} />
-
-                  <Area
-                    yAxisId="left"
-                    type="monotone"
-                    dataKey={primaryMetric}
-                    name={PRIMARY_LABEL[primaryMetric]}
-                    stroke={METRIC_COLOR[primaryMetric]}
-                    fill={METRIC_COLOR[primaryMetric]}
-                    fillOpacity={0.15}
-                    strokeWidth={2}
-                  />
+                  <Tooltip content={<ChartTooltip />} cursor={{ fill: 'var(--muted)', fillOpacity: 0.4 }} />
                   <Bar
                     yAxisId="left"
-                    dataKey={secondaryMetric}
-                    name={SECONDARY_LABEL[secondaryMetric]}
-                    fill={METRIC_COLOR[secondaryMetric]}
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={56}
+                    dataKey={barMetric}
+                    name={BAR_LABEL[barMetric]}
+                    fill="var(--chart-muted)"
+                    radius={[2, 2, 0, 0]}
+                    maxBarSize={40}
+                  />
+                  <Line
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey={lineMetric}
+                    name={LINE_LABEL[lineMetric]}
+                    stroke="var(--accent-blue)"
+                    strokeWidth={2}
+                    dot={false}
+                    activeDot={{ r: 3 }}
                   />
                   <Line
                     yAxisId="right"
                     type="monotone"
                     dataKey="roas"
-                    name="ROAS (x)"
-                    stroke={METRIC_COLOR.roas}
-                    strokeWidth={2}
-                    dot={{ r: 3 }}
+                    name="ROAS (right axis)"
+                    stroke="var(--foreground)"
+                    strokeWidth={1.5}
+                    strokeDasharray="4 3"
+                    dot={false}
+                    activeDot={{ r: 3 }}
                   />
                 </ComposedChart>
               </ResponsiveContainer>
             </div>
-          )}
-        </CardContent>
-      </Card>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              {legend.map((item) => (
+                <span key={item.key} className="inline-flex items-center gap-1.5">
+                  <Swatch kind={item.kind} color={item.color} />
+                  {item.label}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+      </Section>
 
-      {/* Daily observations */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base font-semibold">Daily observations</CardTitle>
-          <CardDescription>Granular day-by-day metrics for the selected scope.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {trendData.length === 0 ? (
-            <EmptyState
-              title="No observations"
-              description="There is no daily data for this selection yet."
-            />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Date</TableHead>
-                  <TableHead className="text-right">Meta spend</TableHead>
-                  <TableHead className="text-right">Shopify rev</TableHead>
-                  <TableHead className="text-right">ROAS</TableHead>
-                  <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
-                  <TableHead className="hidden text-right md:table-cell">Clicks</TableHead>
-                  <TableHead className="hidden text-right md:table-cell">Conversions</TableHead>
+      <Section title="Daily" description="Granular day-by-day metrics for the selected scope.">
+        {trendData.length === 0 ? (
+          <EmptyState title="No observations" description="There is no daily data for this selection yet." />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead className="text-right">Meta spend</TableHead>
+                <TableHead className="text-right">Shopify rev</TableHead>
+                <TableHead className="text-right">ROAS</TableHead>
+                <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
+                <TableHead className="hidden text-right md:table-cell">Clicks</TableHead>
+                <TableHead className="hidden text-right md:table-cell">Conversions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {trendData.map((d) => (
+                <TableRow key={d.date}>
+                  <TableCell className="whitespace-nowrap font-medium">
+                    <span className="sm:hidden">{d.label}</span>
+                    <span className="hidden sm:inline">{d.date}</span>
+                  </TableCell>
+                  <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                    {formatCurrency(d.spend, 2)}
+                  </TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">{formatCurrency(d.revenue, 2)}</TableCell>
+                  <TableCell className="text-right font-mono tabular-nums">{d.roas}x</TableCell>
+                  <TableCell className="hidden text-right font-mono tabular-nums sm:table-cell">
+                    {formatCurrency(d.cpa, 2)}
+                  </TableCell>
+                  <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
+                    {d.clicks.toLocaleString()}
+                  </TableCell>
+                  <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
+                    {d.conversions}
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {trendData.map((d) => (
-                  <TableRow key={d.date}>
-                    <TableCell className="font-medium whitespace-nowrap">
-                      <span className="sm:hidden">{d.label}</span>
-                      <span className="hidden sm:inline">{d.date}</span>
-                    </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                      {formatCurrency(d.spend, 2)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
-                      {formatCurrency(d.revenue, 2)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">{d.roas}x</TableCell>
-                    <TableCell className="hidden text-right font-mono tabular-nums sm:table-cell">
-                      {formatCurrency(d.cpa, 2)}
-                    </TableCell>
-                    <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
-                      {d.clicks.toLocaleString()}
-                    </TableCell>
-                    <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
-                      {d.conversions}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Section>
     </div>
   );
 }

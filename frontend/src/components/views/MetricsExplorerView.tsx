@@ -3,13 +3,12 @@ import { useQuery } from '@apollo/client/react';
 import { Play, RotateCcw } from 'lucide-react';
 import { GET_CLIENTS, GET_INTEGRATIONS, GET_METRICS } from '../../lib/graphql';
 import type { Client, Integration, Metric } from '../../types';
-import { formatCurrency } from '@/lib/utils';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { cn, formatCurrency } from '@/lib/utils';
+import { Section } from '@/components/ui/section';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
-import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
@@ -117,221 +116,208 @@ export function MetricsExplorerView() {
 
   return (
     <div className="space-y-6">
-      {/* Query filters */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base font-semibold">Query parameters</CardTitle>
-          <CardDescription>
-            Inspect normalized <code className="font-mono">Metric</code> records directly from the
-            database.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="space-y-2">
-              <Label htmlFor="metric-client">Client</Label>
-              <Select
-                id="metric-client"
-                value={effectiveClientId}
-                onChange={(e) => {
-                  setSelectedClientId(e.target.value);
-                  setSelectedIntegrationId('');
-                }}
-              >
-                {clients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="metric-integration">Integration</Label>
-              <Select
-                id="metric-integration"
-                value={effectiveIntegrationId}
-                onChange={(e) => setSelectedIntegrationId(e.target.value)}
-              >
-                {integrations.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.platform} ({i.sourceAccountId})
-                  </option>
-                ))}
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="metric-key">Metric key</Label>
-              <Select
-                id="metric-key"
-                value={metricKey}
-                onChange={(e) => handleMetricKeyChange(e.target.value)}
-              >
-                <option value="ad_spend">ad_spend (Meta - Money)</option>
-                <option value="order_revenue">order_revenue (Shopify - Money)</option>
-                <option value="conversion_value">conversion_value (Meta - Money)</option>
-                <option value="conversions">conversions (Meta - Decimal Count)</option>
-                <option value="impressions">impressions (Meta - Integer Count)</option>
-                <option value="clicks">clicks (Meta - Integer Count)</option>
-                <option value="discount_amount">discount_amount (Shopify - Money)</option>
-                <option value="order_count">order_count (Shopify - Integer Count)</option>
-                <option value="refund_amount">refund_amount (Shopify - Money)</option>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="metric-granularity">Granularity</Label>
-              <Input
-                id="metric-granularity"
-                value={granularity}
-                onChange={(e) => setGranularity(e.target.value)}
-                placeholder="day | event"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="metric-attribution">Attribution key</Label>
-              <Input
-                id="metric-attribution"
-                value={attributionKey}
-                onChange={(e) => setAttributionKey(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="metric-currency">Currency</Label>
-              <Input
-                id="metric-currency"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
-                placeholder="USD"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="metric-from">From (ISO timestamp)</Label>
-              <Input id="metric-from" value={from} onChange={(e) => setFrom(e.target.value)} />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="metric-to">To (ISO timestamp)</Label>
-              <Input id="metric-to" value={to} onChange={(e) => setTo(e.target.value)} />
-            </div>
-
-            <div className="flex items-center gap-2 pt-1 sm:pt-6">
-              <input
-                id="metric-ismock"
-                type="checkbox"
-                checked={isMock}
-                onChange={(e) => setIsMock(e.target.checked)}
-                className="size-4 rounded accent-primary"
-              />
-              <Label htmlFor="metric-ismock" className="font-normal">
-                Include isMock fixtures
-              </Label>
-            </div>
-          </div>
-
-          {metricsError && (
-            <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-              {metricsError.message}
-            </div>
-          )}
-
-          <div className="flex flex-col gap-3 sm:flex-row">
-            <Button onClick={() => refetch()}>
-              <Play className="size-4" />
-              Run query
-            </Button>
-            <Button variant="outline" onClick={resetFilters}>
-              <RotateCcw className="size-4" />
-              Reset
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Results */}
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-1">
-              <CardTitle className="text-base font-semibold">Observations</CardTitle>
-              <CardDescription>
-                Stored as scaled BigInt integers; the formatted decimal applies the 10^scale factor.
-              </CardDescription>
-            </div>
-            <Badge variant="secondary">{metrics.length} observations</Badge>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {metricsLoading ? (
-            <div className="space-y-2">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <Skeleton key={i} className="h-9 w-full" />
+      <Section
+        title="Query parameters"
+        description="Inspect normalized Metric records directly from the database."
+      >
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="metric-client">Client</Label>
+            <Select
+              id="metric-client"
+              value={effectiveClientId}
+              onChange={(e) => {
+                setSelectedClientId(e.target.value);
+                setSelectedIntegrationId('');
+              }}
+            >
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
               ))}
-            </div>
-          ) : metrics.length === 0 ? (
-            <EmptyState
-              title="No metrics found"
-              description="No observations match these parameters. Try toggling isMock fixtures or syncing data first."
+            </Select>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="metric-integration">Integration</Label>
+            <Select
+              id="metric-integration"
+              value={effectiveIntegrationId}
+              onChange={(e) => setSelectedIntegrationId(e.target.value)}
+            >
+              {integrations.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.platform} ({i.sourceAccountId})
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="metric-key">Metric key</Label>
+            <Select
+              id="metric-key"
+              value={metricKey}
+              onChange={(e) => handleMetricKeyChange(e.target.value)}
+            >
+              <option value="ad_spend">ad_spend (Meta - Money)</option>
+              <option value="order_revenue">order_revenue (Shopify - Money)</option>
+              <option value="conversion_value">conversion_value (Meta - Money)</option>
+              <option value="conversions">conversions (Meta - Decimal Count)</option>
+              <option value="impressions">impressions (Meta - Integer Count)</option>
+              <option value="clicks">clicks (Meta - Integer Count)</option>
+              <option value="discount_amount">discount_amount (Shopify - Money)</option>
+              <option value="order_count">order_count (Shopify - Integer Count)</option>
+              <option value="refund_amount">refund_amount (Shopify - Money)</option>
+            </Select>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="metric-granularity">Granularity</Label>
+            <Input
+              id="metric-granularity"
+              value={granularity}
+              onChange={(e) => setGranularity(e.target.value)}
+              placeholder="day | event"
             />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Metric key</TableHead>
-                  <TableHead>Period</TableHead>
-                  <TableHead className="text-right">Value</TableHead>
-                  <TableHead className="text-center">Unit / currency</TableHead>
-                  <TableHead className="hidden sm:table-cell">Granularity</TableHead>
-                  <TableHead className="hidden text-right md:table-cell">valueScaled</TableHead>
-                  <TableHead className="hidden text-center md:table-cell">Scale</TableHead>
-                  <TableHead className="hidden lg:table-cell">Source key</TableHead>
-                  <TableHead className="text-center">isMock</TableHead>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="metric-attribution">Attribution key</Label>
+            <Input
+              id="metric-attribution"
+              value={attributionKey}
+              onChange={(e) => setAttributionKey(e.target.value)}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="metric-currency">Currency</Label>
+            <Input
+              id="metric-currency"
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value)}
+              placeholder="USD"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="metric-from">From (ISO timestamp)</Label>
+            <Input id="metric-from" value={from} onChange={(e) => setFrom(e.target.value)} />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="metric-to">To (ISO timestamp)</Label>
+            <Input id="metric-to" value={to} onChange={(e) => setTo(e.target.value)} />
+          </div>
+
+          <div className="flex items-center gap-2 self-end pb-2.5">
+            <input
+              id="metric-ismock"
+              type="checkbox"
+              checked={isMock}
+              onChange={(e) => setIsMock(e.target.checked)}
+              className="size-4 rounded accent-primary"
+            />
+            <Label htmlFor="metric-ismock" className="font-normal">
+              Include isMock fixtures
+            </Label>
+          </div>
+        </div>
+
+        {metricsError && (
+          <div className="mt-3 rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
+            {metricsError.message}
+          </div>
+        )}
+
+        <div className="mt-4 flex gap-2">
+          <Button size="sm" onClick={() => refetch()}>
+            <Play className="size-4" />
+            Run query
+          </Button>
+          <Button size="sm" variant="outline" onClick={resetFilters}>
+            <RotateCcw className="size-4" />
+            Reset
+          </Button>
+        </div>
+      </Section>
+
+      <Section
+        title="Observations"
+        description="Stored as scaled BigInt integers; the formatted decimal applies the 10^scale factor."
+        action={<span className="text-xs text-muted-foreground">{metrics.length} observations</span>}
+      >
+        {metricsLoading ? (
+          <div className="space-y-2">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} className="h-9 w-full" />
+            ))}
+          </div>
+        ) : metrics.length === 0 ? (
+          <EmptyState
+            title="No metrics found"
+            description="No observations match these parameters. Try toggling isMock fixtures or syncing data first."
+          />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Metric key</TableHead>
+                <TableHead>Period</TableHead>
+                <TableHead className="text-right">Value</TableHead>
+                <TableHead className="text-center">Unit / currency</TableHead>
+                <TableHead className="hidden sm:table-cell">Granularity</TableHead>
+                <TableHead className="hidden text-right md:table-cell">valueScaled</TableHead>
+                <TableHead className="hidden text-center md:table-cell">Scale</TableHead>
+                <TableHead className="hidden lg:table-cell">Source key</TableHead>
+                <TableHead className="text-center">Live / mock</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {metrics.map((m) => (
+                <TableRow key={m.id}>
+                  <TableCell className="font-mono text-xs">{m.metricKey}</TableCell>
+                  <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                    {new Date(m.periodStart).toLocaleDateString()}{' '}
+                    {new Date(m.periodStart).toLocaleTimeString()}
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-sm font-medium tabular-nums">
+                    {m.unit === 'money'
+                      ? formatCurrency(Number(unscale(m.valueScaled, m.scale)), 2)
+                      : unscale(m.valueScaled, m.scale)}
+                  </TableCell>
+                  <TableCell className="text-center text-xs text-muted-foreground">
+                    {m.unit} {m.currency}
+                  </TableCell>
+                  <TableCell className="hidden text-xs text-muted-foreground sm:table-cell">
+                    {m.granularity}
+                  </TableCell>
+                  <TableCell className="hidden text-right font-mono text-xs tabular-nums text-muted-foreground md:table-cell">
+                    {m.valueScaled}
+                  </TableCell>
+                  <TableCell className="hidden text-center font-mono text-xs tabular-nums text-muted-foreground md:table-cell">
+                    {m.scale}
+                  </TableCell>
+                  <TableCell className="hidden font-mono text-xs text-muted-foreground lg:table-cell">
+                    {m.sourceKey}
+                  </TableCell>
+                  <TableCell className="text-center">
+                    <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                      <span
+                        aria-hidden
+                        className={cn('size-1.5 rounded-full', m.isMock ? 'bg-warning' : 'bg-success')}
+                      />
+                      {m.isMock ? 'Mock' : 'Live'}
+                    </span>
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {metrics.map((m) => (
-                  <TableRow key={m.id}>
-                    <TableCell className="font-mono">{m.metricKey}</TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground">
-                      {new Date(m.periodStart).toLocaleDateString()}{' '}
-                      {new Date(m.periodStart).toLocaleTimeString()}
-                    </TableCell>
-                    <TableCell className="text-right font-mono font-medium tabular-nums">
-                      {m.unit === 'money'
-                        ? formatCurrency(Number(unscale(m.valueScaled, m.scale)), 2)
-                        : unscale(m.valueScaled, m.scale)}
-                    </TableCell>
-                    <TableCell className="text-center text-muted-foreground">
-                      {m.unit} {m.currency}
-                    </TableCell>
-                    <TableCell className="hidden text-muted-foreground sm:table-cell">
-                      {m.granularity}
-                    </TableCell>
-                    <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
-                      {m.valueScaled}
-                    </TableCell>
-                    <TableCell className="hidden text-center font-mono tabular-nums text-muted-foreground md:table-cell">
-                      {m.scale}
-                    </TableCell>
-                    <TableCell className="hidden font-mono text-muted-foreground lg:table-cell">
-                      {m.sourceKey}
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <Badge variant={m.isMock ? 'warning' : 'secondary'}>
-                        {m.isMock ? 'Mock' : 'Live'}
-                      </Badge>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Section>
     </div>
   );
 }
