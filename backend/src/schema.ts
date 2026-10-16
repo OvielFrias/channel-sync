@@ -243,6 +243,8 @@ export const typeDefs = /* GraphQL */ `
     setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
     createIntegration(clientId: ID!, platform: String!, sourceAccountId: String!, sourceTimezone: String!): Integration!
     setIntegrationEnabled(id: ID!, enabled: Boolean!): Integration!
+    deleteIntegration(id: ID!): Boolean!
+    deleteClient(id: ID!, confirmName: String!): Boolean!
     createClientNote(clientId: ID!, type: ClientNoteType!, title: String!, body: String!,
       startDate: String!, endDate: String, url: String, status: String, result: String): ClientNote!
     updateClientNote(id: ID!, type: ClientNoteType!, title: String!, body: String!,

@@ -59,6 +59,8 @@ interface Props {
   /** Reopen the guide for a store that is already registered. */
   resumeShop?: string | null;
   onClose: () => void;
+  /** Offered while a registered store is stuck before install, so the user can start over. */
+  onRemove?: (setup: ShopifyStoreSetup) => void;
 }
 
 /**
@@ -66,7 +68,7 @@ interface Props {
  * (custom distribution). The client secret is write-only: it is sent once to registerShopifyStore
  * and never read back.
  */
-export function ShopifySetupWizard({ client, resumeShop, onClose }: Props) {
+export function ShopifySetupWizard({ client, resumeShop, onClose, onRemove }: Props) {
   const [shopInput, setShopInput] = useState(resumeShop ?? '');
   // Null until the store's status is known, then the guide opens at the matching step.
   const [chosenStep, setChosenStep] = useState<number | null>(resumeShop ? null : 1);
@@ -92,6 +94,7 @@ export function ShopifySetupWizard({ client, resumeShop, onClose }: Props) {
   // While waiting on step 4, move on by itself once the store has installed the app.
   const step = resumedStep === 4 && installed ? 5 : resumedStep;
   const missing = setup ? missingScopes(setup.grantedScopes, setup.scopes) : [];
+  const stuck = setup?.status === 'awaiting_credentials' || setup?.status === 'awaiting_install';
 
   const go = (next: number) => { setMessage(null); setChosenStep(next); };
 
@@ -302,6 +305,15 @@ export function ShopifySetupWizard({ client, resumeShop, onClose }: Props) {
 
           {message && (
             <div className="rounded-lg border border-[#4f8cff]/40 bg-[#4f8cff]/10 p-3 text-xs text-[#cfe0ff]">{message}</div>
+          )}
+
+          {stuck && onRemove && setup && (
+            <p className="text-[11px] text-[#8b9cba]">
+              Stuck or used the wrong app?{' '}
+              <button type="button" onClick={() => onRemove(setup)} className="font-medium text-[#ff9aa4] hover:underline">
+                Remove {setup.shopDomain} and start over
+              </button>
+            </p>
           )}
         </div>
 

@@ -10,12 +10,21 @@ import {
   GET_META_AD_ACCOUNTS,
   LINK_META_AD_ACCOUNT,
   SYNC_META_INSIGHTS,
+  GET_MY_ORGANIZATIONS,
+  DELETE_INTEGRATION,
+  DELETE_CLIENT,
 } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import type { Client, Integration, MetaAdAccount, ShopifyStoreSetup } from '../../types';
 import { IconShopify, IconMeta } from '../Icons';
 import { ShopifySetupWizard } from '../ShopifySetupWizard';
 import { STATUS_LABELS, readShopifyFlag } from '../../lib/shopifySetup';
+import { clientRemovalNotes, integrationRemovalNotes, managesOrganization, type OrganizationRole } from '../../lib/removal';
+import { ConfirmRemoveDialog } from '../ConfirmRemoveDialog';
+
+type Removal =
+  | { kind: 'integration'; id: string; platform: string; sourceAccountId: string; setupFinished: boolean }
+  | { kind: 'client' };
 
 export function ClientAccountsView() {
   const { isAdmin } = useAuth();
@@ -35,6 +44,7 @@ export function ClientAccountsView() {
   const [metaAccountId, setMetaAccountId] = useState('');
   const [editTz, setEditTz] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [removal, setRemoval] = useState<Removal | null>(null);
 
   // Queries
   const { data: clientsData, refetch: refetchClients } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
@@ -44,6 +54,10 @@ export function ClientAccountsView() {
   const clients = clientsData?.clients ?? [];
   const activeClientId = selectedClientId || (clients.length > 0 ? clients[0].id : null);
   const activeClient = clients.find((c) => c.id === activeClientId) ?? null;
+
+  // Deleting follows the server rule (organization OWNER or ADMIN), not the platform admin flag.
+  const { data: orgData } = useQuery<{ organizations: { id: string; myRole: OrganizationRole | null }[] }>(GET_MY_ORGANIZATIONS);
+  const canManage = managesOrganization(orgData?.organizations, activeClient?.organizationId);
 
   const { data: intData, refetch: refetchInts } = useQuery<{ integrations: Integration[] }>(
     GET_INTEGRATIONS,
@@ -57,7 +71,7 @@ export function ClientAccountsView() {
 
   const { data: setupData, refetch: refetchSetup } = useQuery<{ shopifyStoreSetup: ShopifyStoreSetup[] }>(
     GET_SHOPIFY_STORE_SETUP,
-    { variables: { clientId: activeClientId }, skip: !isAdmin || !activeClientId },
+    { variables: { clientId: activeClientId }, skip: !canManage || !activeClientId },
   );
   const shopifySetups = new Map((setupData?.shopifyStoreSetup ?? []).map((row) => [row.integrationId, row]));
 
@@ -86,6 +100,31 @@ export function ClientAccountsView() {
   const [linkMetaAdAccount] = useMutation(LINK_META_AD_ACCOUNT);
   const [syncMeta] = useMutation<{ syncMetaInsights: number }>(SYNC_META_INSIGHTS);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  // Evict deleted rows so every view's cached client and integration lists drop them too.
+  const [deleteIntegration] = useMutation(DELETE_INTEGRATION, {
+    update: (cache, _, { variables }) => { cache.evict({ id: cache.identify({ __typename: 'Integration', id: variables?.id }) }); cache.gc(); },
+  });
+  const [deleteClient] = useMutation(DELETE_CLIENT, {
+    update: (cache, _, { variables }) => { cache.evict({ id: cache.identify({ __typename: 'Client', id: variables?.id }) }); cache.gc(); },
+  });
+
+  const handleRemoval = async () => {
+    if (!removal || !activeClient) return;
+    if (removal.kind === 'integration') {
+      await deleteIntegration({ variables: { id: removal.id } });
+      setShopifyWizard(null);
+      setStatusMsg(`Removed ${removal.sourceAccountId} from ${activeClient.name}.`);
+      setRemoval(null);
+      await Promise.all([refetchInts(), canManage ? refetchSetup() : null]);
+    } else {
+      await deleteClient({ variables: { id: activeClient.id, confirmName: activeClient.name } });
+      setSelectedClientId(null);
+      setEditTz('');
+      setStatusMsg(`Deleted client ${activeClient.name}.`);
+      setRemoval(null);
+      await refetchClients();
+    }
+  };
 
   const handleCreateClient = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -240,6 +279,17 @@ export function ClientAccountsView() {
                   )}
                 </div>
 
+                {canManage && (
+                  <div className="mt-4 flex justify-end">
+                    <button
+                      onClick={() => setRemoval({ kind: 'client' })}
+                      className="rounded-lg border border-[#ff5d6c]/40 px-3 py-1.5 text-xs font-semibold text-[#ff9aa4] hover:bg-[#ff5d6c]/10"
+                    >
+                      Delete client
+                    </button>
+                  </div>
+                )}
+
                 {/* Edit Form for Admin */}
                 {isAdmin && (
                   <form onSubmit={handleUpdateClient} className="mt-4 flex flex-wrap items-center gap-3">
@@ -359,6 +409,17 @@ export function ClientAccountsView() {
                                 {intg.enabled ? 'Disable' : 'Enable'}
                               </button>
                             )}
+                            {canManage && (
+                              <button
+                                onClick={() => setRemoval({
+                                  kind: 'integration', id: intg.id, platform: intg.platform, sourceAccountId: intg.sourceAccountId,
+                                  setupFinished: !setup || setup.status === 'connected' || setup.status === 'missing_scopes',
+                                })}
+                                className="font-medium text-[#ff9aa4] hover:underline"
+                              >
+                                Remove
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -376,7 +437,27 @@ export function ClientAccountsView() {
       </div>
 
       {shopifyWizard && activeClient && (
-        <ShopifySetupWizard client={activeClient} resumeShop={shopifyWizard.shop} onClose={closeShopifyWizard} />
+        <ShopifySetupWizard
+          client={activeClient}
+          resumeShop={shopifyWizard.shop}
+          onClose={closeShopifyWizard}
+          onRemove={(setup) => setRemoval({
+            kind: 'integration', id: setup.integrationId, platform: 'shopify', sourceAccountId: setup.shopDomain, setupFinished: false,
+          })}
+        />
+      )}
+
+      {removal && activeClient && (
+        <ConfirmRemoveDialog
+          title={removal.kind === 'client' ? `Delete ${activeClient.name}?` : `Remove ${removal.sourceAccountId}?`}
+          notes={removal.kind === 'client'
+            ? clientRemovalNotes(integrations.length, integrations.some((intg) => intg.platform === 'shopify'))
+            : integrationRemovalNotes(removal.platform, removal.setupFinished)}
+          confirmLabel={removal.kind === 'client' ? 'Delete client' : 'Remove'}
+          typeToConfirm={removal.kind === 'client' ? activeClient.name : undefined}
+          onConfirm={handleRemoval}
+          onClose={() => setRemoval(null)}
+        />
       )}
 
       {/* Modal: Add Client */}
