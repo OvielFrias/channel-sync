@@ -447,3 +447,16 @@ export const SEED_DEMO_DATA = gql`
     seedDemoData
   }
 `;
+
+export const GET_CLIENT_TRENDS = gql`
+  fragment TrendPointFields on TrendPoint {
+    day metaSpend metaLinkClicks metaConversions metaConversionValue shopifyNetSales shopifyOrders roas mer cpa
+  }
+  query GetClientTrends($clientId: ID, $from: String!, $to: String!) {
+    clientTrends(clientId: $clientId, from: $from, to: $to) {
+      currency
+      days { ...TrendPointFields }
+      total { ...TrendPointFields }
+    }
+  }
+`;

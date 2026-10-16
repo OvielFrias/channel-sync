@@ -1,6 +1,6 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, admin, badInput, clientScope, forbidden, managedClient, managedClientScope } from './access.js';
+import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient, managedClientScope } from './access.js';
 import { importMetrics } from './services/metric-import.js';
 import { getMetaAdsInsights } from './services/meta-ads.js';
 import { fetchDailyInsights, linkMetaAdAccount, listMetaAdAccounts, saveMetaToken } from './services/meta-insights.js';
@@ -21,7 +21,7 @@ const DAYS_PER_BATCH = 45;
 const TODAY_CACHE_MS = 5 * 60_000;
 
 const num = (text?: string) => (text == null || text === '' ? null : Number(text));
-const ratio = (top: number | null, bottom: number | null, times = 1) => (top != null && bottom ? (top / bottom) * times : null);
+export const ratio = (top: number | null, bottom: number | null, times = 1) => (top != null && bottom ? (top / bottom) * times : null);
 
 /** One day's values as decimal text, plus ratios calculated here and never stored. Null when a divisor is missing or zero. */
 function dayStats(day: string, currency: string | null, values: MetaDayValues, isPartial: boolean) {
@@ -34,6 +34,23 @@ function dayStats(day: string, currency: string | null, values: MetaDayValues, i
     costPerAddToCart: ratio(spend, num(values.addsToCart)), costPerCheckout: ratio(spend, num(values.checkoutsInitiated)),
   };
 }
+/** Stored real (non-mock) closed days for one Meta integration, with ratios calculated on read. Caller checks access and the range. */
+export async function storedMetaDays(integration: { id: string; currency: string | null }, from: string, to: string) {
+  const rows = await prisma.metric.findMany({
+    where: { integrationId: integration.id, granularity: 'day', isMock: false,
+      metricKey: { in: META_METRICS.map(([key]) => key) }, attributionKey: { in: [ATTRIBUTION_KEY, 'none'] },
+      currency: { in: ['', integration.currency ?? ''] }, sourceKey: { gte: 'day:' + from, lte: 'day:' + to } },
+    orderBy: { sourceKey: 'asc' }, take: META_METRICS.length * 367,
+  });
+  const fieldFor = new Map<string, keyof MetaDayValues>(META_METRICS);
+  const days = new Map<string, MetaDayValues>();
+  for (const row of rows) {
+    const day = row.sourceKey.slice('day:'.length);
+    days.set(day, { ...days.get(day), [fieldFor.get(row.metricKey)!]: decimalText(row.valueScaled, row.scale) });
+  }
+  return [...days].map(([day, values]) => dayStats(day, integration.currency, values, false));
+}
+
 const todayCache = new Map<string, { day: string; at: number; stats: ReturnType<typeof dayStats> }>();
 
 // Members of the integration's client, or admins, may read it.
@@ -66,24 +83,8 @@ export const metaQueries = {
   // Stored closed days for a date range (account dates, inclusive).
   metaDailyStats: async (_: unknown, args: { integrationId: string; from: string; to: string }, ctx: Context) => {
     const integration = await readableIntegration(ctx, args.integrationId);
-    const isDate = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text);
-    if (!isDate(args.from) || !isDate(args.to) || args.from > args.to
-        || Date.parse(args.to) - Date.parse(args.from) > 366 * 86_400_000) {
-      return badInput('from and to must be YYYY-MM-DD dates, from <= to, at most 366 days apart');
-    }
-    const rows = await prisma.metric.findMany({
-      where: { integrationId: integration.id, granularity: 'day', isMock: false,
-        metricKey: { in: META_METRICS.map(([key]) => key) }, attributionKey: { in: [ATTRIBUTION_KEY, 'none'] },
-        currency: { in: ['', integration.currency ?? ''] }, sourceKey: { gte: 'day:' + args.from, lte: 'day:' + args.to } },
-      orderBy: { sourceKey: 'asc' }, take: META_METRICS.length * 367,
-    });
-    const fieldFor = new Map<string, keyof MetaDayValues>(META_METRICS);
-    const days = new Map<string, MetaDayValues>();
-    for (const row of rows) {
-      const day = row.sourceKey.slice('day:'.length);
-      days.set(day, { ...days.get(day), [fieldFor.get(row.metricKey)!]: decimalText(row.valueScaled, row.scale) });
-    }
-    return [...days].map(([day, values]) => dayStats(day, integration.currency, values, false));
+    dayRange(args.from, args.to);
+    return storedMetaDays(integration, args.from, args.to);
   },
 
   // Today's numbers straight from Meta. Never written to the database: today keeps changing until it ends.

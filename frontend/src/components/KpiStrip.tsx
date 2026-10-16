@@ -1,23 +1,19 @@
+import { money, ratioText } from '../lib/dateRange';
+
 interface KpiStripProps {
-  totalSpend: number;
-  totalRevenue: number;
-  blendedRoas: number;
+  currency: string | null;
+  totalSpend: number | null;
+  totalRevenue: number | null;
+  blendedMer: number | null;
   attentionCount: number;
   totalClients: number;
 }
 
-function formatCurrency(n: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  }).format(n);
-}
-
 export function KpiStrip({
+  currency,
   totalSpend,
   totalRevenue,
-  blendedRoas,
+  blendedMer,
   attentionCount,
   totalClients,
 }: KpiStripProps) {
@@ -29,44 +25,33 @@ export function KpiStrip({
           Aggregate Ad Spend
         </div>
         <div className="mt-2 text-2xl font-extrabold tracking-tight text-white tabular-nums">
-          {formatCurrency(totalSpend)}
+          {money(totalSpend, currency, 0)}
         </div>
-        <div className="mt-2 flex items-center gap-1.5 text-xs text-[#8b9cba]">
-          <span className="font-semibold text-[#2fd48a]">↑ 8.4%</span>
-          <span>across all active channels</span>
-        </div>
+        <div className="mt-2 text-xs text-[#8b9cba]">Meta, synced days in range</div>
         <div className="pointer-events-none absolute right-0 top-0 h-24 w-24 rounded-full bg-[#4f8cff]/10 blur-xl" />
       </div>
 
       {/* Revenue Card */}
       <div className="relative overflow-hidden rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0f1524] p-4 shadow-md">
         <div className="text-[11px] font-bold uppercase tracking-wider text-[#8b9cba]">
-          Blended Store Revenue
+          Store Net Sales
         </div>
         <div className="mt-2 text-2xl font-extrabold tracking-tight text-white tabular-nums">
-          {formatCurrency(totalRevenue)}
+          {money(totalRevenue, currency, 0)}
         </div>
-        <div className="mt-2 flex items-center gap-1.5 text-xs text-[#8b9cba]">
-          <span className="font-semibold text-[#2fd48a]">↑ 15.1%</span>
-          <span>Shopify gross volume</span>
-        </div>
+        <div className="mt-2 text-xs text-[#8b9cba]">Shopify, synced days in range</div>
         <div className="pointer-events-none absolute right-0 top-0 h-24 w-24 rounded-full bg-[#2fd48a]/10 blur-xl" />
       </div>
 
       {/* Blended ROAS Card */}
       <div className="relative overflow-hidden rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0f1524] p-4 shadow-md">
         <div className="text-[11px] font-bold uppercase tracking-wider text-[#8b9cba]">
-          Blended ROAS
+          Blended MER
         </div>
         <div className="mt-2 text-2xl font-extrabold tracking-tight text-white tabular-nums">
-          {blendedRoas.toFixed(2)}x
+          {ratioText(blendedMer)}
         </div>
-        <div className="mt-2 flex items-center gap-1.5 text-xs text-[#8b9cba]">
-          <span className={`font-semibold ${blendedRoas >= 2.5 ? 'text-[#2fd48a]' : 'text-[#ffb547]'}`}>
-            {blendedRoas >= 2.5 ? '↑ Strong' : '↓ Moderate'}
-          </span>
-          <span>Target baseline: 2.50x</span>
-        </div>
+        <div className="mt-2 text-xs text-[#8b9cba]">Shopify net sales / Meta spend</div>
         <div className="pointer-events-none absolute right-0 top-0 h-24 w-24 rounded-full bg-[#a56bff]/10 blur-xl" />
       </div>
 

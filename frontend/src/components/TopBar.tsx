@@ -9,8 +9,6 @@ interface TopBarProps {
   onTimeRangeChange: (range: TimeRange) => void;
   onRefresh: () => void;
   onAddClient?: () => void;
-  isMockData: boolean;
-  onToggleMockData: () => void;
 }
 
 export function TopBar({
@@ -20,8 +18,6 @@ export function TopBar({
   onTimeRangeChange,
   onRefresh,
   onAddClient,
-  isMockData,
-  onToggleMockData,
 }: TopBarProps) {
   const { isAdmin } = useAuth();
 
@@ -33,24 +29,6 @@ export function TopBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-2.5">
-        {/* Mock vs Live Data Toggle */}
-        <button
-          onClick={onToggleMockData}
-          className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all ${
-            isMockData
-              ? 'border-[#a56bff]/50 bg-[#a56bff]/15 text-[#caa0ff]'
-              : 'border-[#2fd48a]/50 bg-[#2fd48a]/15 text-[#7ff0bd]'
-          }`}
-          title="Toggle between mock demonstration fixtures and live metric records"
-        >
-          <span
-            className={`h-2 w-2 rounded-full ${
-              isMockData ? 'bg-[#a56bff]' : 'bg-[#2fd48a]'
-            }`}
-          />
-          <span>{isMockData ? 'Mock Mode' : 'Live Mode'}</span>
-        </button>
-
         {/* Time range segmented picker */}
         <div className="flex items-center rounded-lg border border-[#23304a] bg-[#111827] p-1">
           {(['7', '14', '30', 'ytd'] as TimeRange[]).map((r) => (

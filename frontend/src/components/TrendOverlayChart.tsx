@@ -14,17 +14,19 @@ import {
 export interface DailyPoint {
   date: string;
   label: string;
-  spend: number;
-  revenue: number;
-  roas: number;
-  spendPct?: number;
-  revPct?: number;
+  spend: number | null;
+  revenue: number | null;
+  mer: number | null;
 }
 
 interface TrendOverlayChartProps {
   data: DailyPoint[];
+  currency: string | null;
   clientName?: string;
 }
+
+const amount = (n: number | null) =>
+  n == null ? '—' : n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function CustomTooltip({ active, payload }: any) {
   if (active && payload && payload.length) {
@@ -39,22 +41,22 @@ function CustomTooltip({ active, payload }: any) {
               Meta Ad Spend:
             </span>
             <span className="font-bold text-white tabular-nums">
-              ${item.spend.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {amount(item.spend)}
             </span>
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="flex items-center gap-1.5 text-[#2fd48a]">
               <span className="h-2 w-2 rounded-full bg-[#2fd48a]" />
-              Shopify Revenue:
+              Shopify Net Sales:
             </span>
             <span className="font-bold text-white tabular-nums">
-              ${item.revenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {amount(item.revenue)}
             </span>
           </div>
           <div className="flex items-center justify-between gap-4 border-t border-[#1a2438] pt-1">
-            <span className="text-[#8b9cba]">Daily ROAS:</span>
+            <span className="text-[#8b9cba]">Daily MER:</span>
             <span className="font-bold text-[#ffd08a] tabular-nums">
-              {item.spend > 0 ? (item.revenue / item.spend).toFixed(2) : '0.00'}x
+              {item.mer == null ? '—' : `${item.mer.toFixed(2)}x`}
             </span>
           </div>
         </div>
@@ -64,17 +66,18 @@ function CustomTooltip({ active, payload }: any) {
   return null;
 }
 
-export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) {
+export function TrendOverlayChart({ data, currency, clientName }: TrendOverlayChartProps) {
   const [viewMode, setViewMode] = useState<'dollars' | 'percent'>('dollars');
 
   // Calculate max values for percentage view
-  const maxSpend = Math.max(...data.map((d) => d.spend), 1);
-  const maxRevenue = Math.max(...data.map((d) => d.revenue), 1);
+  const maxSpend = Math.max(...data.map((d) => d.spend ?? 0), 1);
+  const maxRevenue = Math.max(...data.map((d) => d.revenue ?? 0), 1);
+  const pct = (n: number | null, max: number) => (n == null ? null : Math.round((n / max) * 100));
 
   const formattedData = data.map((d) => ({
     ...d,
-    spendPct: Math.round((d.spend / maxSpend) * 100),
-    revPct: Math.round((d.revenue / maxRevenue) * 100),
+    spendPct: pct(d.spend, maxSpend),
+    revPct: pct(d.revenue, maxRevenue),
   }));
 
   return (
@@ -86,7 +89,7 @@ export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) 
             {clientName ? ` — ${clientName}` : ' — All Clients'}
           </h2>
           <p className="text-xs text-[#8b9cba]">
-            Meta Ad Spend plotted alongside Shopify Store Revenue
+            Meta Ad Spend plotted alongside Shopify Net Sales{currency ? ` (${currency})` : ''}
           </p>
         </div>
 
@@ -152,7 +155,7 @@ export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) 
                 axisLine={{ stroke: '#23304a' }}
                 tickLine={false}
                 tickFormatter={(val) =>
-                  viewMode === 'percent' ? `${val}%` : `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`
+                  viewMode === 'percent' ? `${val}%` : val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val
                 }
               />
               <Tooltip content={<CustomTooltip />} />
@@ -161,7 +164,7 @@ export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) 
                 formatter={(val) => (
                   <span className="text-[#8b9cba]">
                     {val === 'revenue' || val === 'revPct'
-                      ? 'Shopify Revenue'
+                      ? 'Shopify Net Sales'
                       : 'Meta Ad Spend'}
                   </span>
                 )}
@@ -190,12 +193,6 @@ export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) 
         </div>
       )}
 
-      {/* Cross-Platform Anomaly & Correlation Callout */}
-      <div className="mt-3 flex items-center justify-between rounded-lg border border-[#2fd48a]/20 bg-[#2fd48a]/5 px-3 py-2 text-xs text-[#a9f0cd]">
-        <span>
-          💡 <strong>Cross-Platform Signal:</strong> Ad spend and revenue track in sync across the period. Revenue efficiency peaked at 3.6x ROAS.
-        </span>
-      </div>
     </div>
   );
 }

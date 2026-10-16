@@ -1,6 +1,6 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, badInput, clientScope, forbidden, managedClientScope } from './access.js';
+import { actor, badInput, clientScope, dayRange, forbidden, managedClientScope } from './access.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
 import { fetchInventoryPage } from './services/shopify-inventory.js';
 import { shopifyOrderBatch } from './services/shopify-metric-mapping.js';
@@ -24,6 +24,32 @@ export function decimalText(scaled: bigint, scale: number): string {
   const digits = (scaled < 0n ? -scaled : scaled).toString().padStart(scale + 1, '0');
   const fraction = digits.slice(digits.length - scale).replace(/0+$/, '');
   return (scaled < 0n ? '-' : '') + digits.slice(0, digits.length - scale) + (fraction ? '.' + fraction : '');
+}
+
+/** Stored real (non-mock) closed store days for one Shopify integration; AOV and CVR calculated on read. Caller checks access and the range. */
+export async function storedShopifyDays(integrationId: string, from: string, to: string) {
+  const rows = await prisma.metric.findMany({
+    where: { integrationId, granularity: 'day', isMock: false, metricKey: { in: DAILY_KEYS },
+      sourceKey: { gte: 'day:' + from, lte: 'day:' + to } },
+    orderBy: { sourceKey: 'asc' }, take: DAILY_KEYS.length * 367,
+  });
+  const days = new Map<string, Map<string, (typeof rows)[number]>>();
+  for (const row of rows) {
+    const day = row.sourceKey.slice('day:'.length);
+    days.set(day, (days.get(day) ?? new Map()).set(row.metricKey, row));
+  }
+  return [...days].map(([day, metrics]) => {
+    const text = (key: string) => { const row = metrics.get(key); return row ? decimalText(row.valueScaled, row.scale) : null; };
+    const count = (key: string) => { const row = metrics.get(key); return row ? Number(row.valueScaled) : null; };
+    const net = metrics.get('net_sales'), orders = count('orders'), sessions = count('sessions');
+    return {
+      day, currency: net?.currency ?? metrics.get('gross_sales')?.currency ?? null,
+      grossSales: text('gross_sales'), discounts: text('discounts'), returns: text('returns'), netSales: text('net_sales'),
+      orders, unitsSold: count('units_sold'), sessions,
+      aov: net && orders ? Number(net.valueScaled) / 10 ** MONEY_SCALE / orders : null,
+      cvr: orders != null && sessions ? orders / sessions : null,
+    };
+  });
 }
 
 export const shopifyQueries = {
@@ -56,33 +82,8 @@ export const shopifyQueries = {
       where: { id: args.integrationId, platform: 'shopify', client: clientScope(user) }, select: { id: true },
     });
     if (!integration) return forbidden();
-    const isDate = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text);
-    if (!isDate(args.from) || !isDate(args.to) || args.from > args.to
-        || Date.parse(args.to) - Date.parse(args.from) > 366 * 86_400_000) {
-      return badInput('from and to must be YYYY-MM-DD dates, from <= to, at most 366 days apart');
-    }
-    const rows = await prisma.metric.findMany({
-      where: { integrationId: integration.id, granularity: 'day', isMock: false, metricKey: { in: DAILY_KEYS },
-        sourceKey: { gte: 'day:' + args.from, lte: 'day:' + args.to } },
-      orderBy: { sourceKey: 'asc' }, take: DAILY_KEYS.length * 367,
-    });
-    const days = new Map<string, Map<string, (typeof rows)[number]>>();
-    for (const row of rows) {
-      const day = row.sourceKey.slice('day:'.length);
-      days.set(day, (days.get(day) ?? new Map()).set(row.metricKey, row));
-    }
-    return [...days].map(([day, metrics]) => {
-      const text = (key: string) => { const row = metrics.get(key); return row ? decimalText(row.valueScaled, row.scale) : null; };
-      const count = (key: string) => { const row = metrics.get(key); return row ? Number(row.valueScaled) : null; };
-      const net = metrics.get('net_sales'), orders = count('orders'), sessions = count('sessions');
-      return {
-        day, currency: net?.currency ?? metrics.get('gross_sales')?.currency ?? null,
-        grossSales: text('gross_sales'), discounts: text('discounts'), returns: text('returns'), netSales: text('net_sales'),
-        orders, unitsSold: count('units_sold'), sessions,
-        aov: net && orders ? Number(net.valueScaled) / 10 ** MONEY_SCALE / orders : null,
-        cvr: orders != null && sessions ? orders / sessions : null,
-      };
-    });
+    dayRange(args.from, args.to);
+    return storedShopifyDays(integration.id, args.from, args.to);
   },
 };
 
