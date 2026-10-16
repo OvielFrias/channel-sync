@@ -2,25 +2,62 @@ import { useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { GET_APP_SETTINGS, UPDATE_META_APP_SETTINGS } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
+import { useDemoMode } from '../../context/DemoModeContext';
 import type { AppSettings } from '../../types';
 import { IconMeta } from '../Icons';
 import { MetaConnectionCard } from '../MetaConnectionCard';
 
 const inputClass = 'w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none';
 
-// Admin-only. The Meta app credentials live in the database, not in env, so each install
-// brings its own app. The secret is write-only: the server never sends it back.
 export function SettingsView() {
   const { isAdmin } = useAuth();
+  return (
+    <div className="space-y-6">
+      <PresentationModeCard />
+      {isAdmin ? <MetaAppSettings /> : <p className="text-sm text-[#8b9cba]">Integration settings are available to administrators only.</p>}
+    </div>
+  );
+}
+
+// Any signed-in user can flip this for their own browser.
+function PresentationModeCard() {
+  const { on, setOn } = useDemoMode();
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#a56bff]/30 bg-gradient-to-br from-[#181126] to-[#0e1421] p-5 shadow-lg">
+      <div>
+        <h2 className="text-lg font-bold text-white">Presentation mode</h2>
+        <p className="text-xs text-[#8b9cba]">
+          Shows sample data in place of real clients on this browser. Real data is hidden, not changed; turn this off to go back.
+        </p>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label="Show sample data"
+        onClick={() => setOn(!on)}
+        className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+          on ? 'border-[#a56bff]/50 bg-[#a56bff]/15 text-[#caa0ff]' : 'border-[#23304a] bg-[#111827] text-[#8b9cba] hover:text-white'
+        }`}
+      >
+        <span className={`h-2 w-2 rounded-full ${on ? 'bg-[#a56bff]' : 'bg-[#5d6d8a]'}`} />
+        {on ? 'Showing sample data' : 'Show sample data'}
+      </button>
+    </div>
+  );
+}
+
+// Admin-only. The Meta app credentials live in the database, not in env, so each install
+// brings its own app. The secret is write-only: the server never sends it back.
+function MetaAppSettings() {
   const [appId, setAppId] = useState<string | null>(null);
   const [appSecret, setAppSecret] = useState('');
   const [status, setStatus] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const { data, loading, error } = useQuery<{ appSettings: AppSettings }>(GET_APP_SETTINGS, { skip: !isAdmin });
+  const { data, loading, error } = useQuery<{ appSettings: AppSettings }>(GET_APP_SETTINGS);
   const [save, { loading: saving }] = useMutation(UPDATE_META_APP_SETTINGS);
 
-  if (!isAdmin) return <p className="text-sm text-[#8b9cba]">Settings are available to administrators only.</p>;
   if (loading) return <p className="text-sm text-[#8b9cba]">Loading settings...</p>;
   if (error || !data) return <p className="text-sm text-[#ff9aa4]">{error?.message ?? 'Could not load settings'}</p>;
 
@@ -50,7 +87,7 @@ export function SettingsView() {
   };
 
   return (
-    <div className="space-y-6">
+    <>
       <div className="rounded-xl border border-[#1a2438] bg-gradient-to-br from-[#151d2e] to-[#0e1421] p-5 shadow-lg">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#4f8cff]/20 text-[#4f8cff]">
@@ -130,6 +167,6 @@ export function SettingsView() {
       </div>
 
       <MetaConnectionCard canConnect={!!settings.metaAppId && settings.hasMetaAppSecret && !!settings.metaRedirectUri} />
-    </div>
+    </>
   );
 }

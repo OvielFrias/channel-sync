@@ -1,8 +1,9 @@
-import { ApolloClient, CombinedGraphQLErrors, HttpLink, InMemoryCache, from } from '@apollo/client';
+import { ApolloClient, ApolloLink, CombinedGraphQLErrors, HttpLink, InMemoryCache, from } from '@apollo/client';
 import { SetContextLink } from '@apollo/client/link/context';
 import { ErrorLink } from '@apollo/client/link/error';
 import { from as fromPromise, mergeMap, throwError } from 'rxjs';
 import { getAccessToken, hasRefreshToken, hasUnauthenticated, refreshSession } from './session';
+import { handleDemoOperation } from './demoMode';
 
 export const uri = import.meta.env.VITE_GRAPHQL_URL ?? 'http://localhost:4000/';
 const http = new HttpLink({ uri });
@@ -25,7 +26,10 @@ const renew = new ErrorLink(({ error, operation, forward }) => {
   }));
 });
 
+// First in the chain: in presentation mode it answers from sample data before anything reaches the server.
+const demo = new ApolloLink((operation, forward) => handleDemoOperation(operation, forward));
+
 export const apollo = new ApolloClient({
-  link: from([renew, auth, http]),
+  link: from([demo, renew, auth, http]),
   cache: new InMemoryCache(),
 });

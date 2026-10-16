@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { AuthProvider } from './context/AuthContext';
+import { DemoModeProvider, useDemoMode } from './context/DemoModeContext';
+import { PresentationBanner } from './components/PresentationBanner';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { AuthModal } from './components/AuthModal';
@@ -26,6 +28,7 @@ function ChannelSyncApp() {
   const [timeRange, setTimeRange] = useState<TimeRange>('30');
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const { on: presenting } = useDemoMode();
 
   // Dynamic Threshold Rules
   const [rules, setRules] = useState<ThresholdRules>({
@@ -88,7 +91,7 @@ function ChannelSyncApp() {
       case 'settings':
         return {
           title: 'Settings',
-          subtitle: 'Install-wide integration credentials, such as the Meta app used for Connect with Facebook',
+          subtitle: 'Presentation mode and install-wide integration credentials, such as the Meta app used for Connect with Facebook',
         };
     }
   };
@@ -107,6 +110,7 @@ function ChannelSyncApp() {
 
       {/* Main Content Area */}
       <main className="flex-1 min-w-0 p-6 lg:p-8">
+        <PresentationBanner />
         <TopBar
           title={title}
           subtitle={subtitle}
@@ -115,8 +119,8 @@ function ChannelSyncApp() {
           onRefresh={handleRefresh}
         />
 
-        {/* Dynamic View Content */}
-        <div key={refreshKey}>
+        {/* Dynamic View Content: remounts when presentation mode flips so no view keeps the other mode's state */}
+        <div key={`${refreshKey}-${presenting}`}>
           {activeTab === 'overview' && (
             <OverviewView
               timeRange={timeRange}
@@ -158,8 +162,10 @@ function ChannelSyncApp() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <ChannelSyncApp />
-    </AuthProvider>
+    <DemoModeProvider>
+      <AuthProvider>
+        <ChannelSyncApp />
+      </AuthProvider>
+    </DemoModeProvider>
   );
 }

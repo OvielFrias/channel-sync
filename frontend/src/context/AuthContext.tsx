@@ -91,10 +91,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await refetch();
   };
 
-  // `me` answers null for an expired access token, so renew once on load before showing login.
+  // `me` answers null for an expired access token, so renew once before showing login: on load, and
+  // again whenever a refetch (such as the cache reset when presentation mode flips) loses the user.
   const triedStartupRefresh = useRef(false);
   useEffect(() => {
-    if (loading || user || triedStartupRefresh.current || !getAccessToken() || !hasRefreshToken()) return;
+    if (user) { triedStartupRefresh.current = false; return; }
+    if (loading || triedStartupRefresh.current || !getAccessToken() || !hasRefreshToken()) return;
     triedStartupRefresh.current = true;
     refreshSession(uri).then(ok => { if (ok) refetch(); });
   }, [loading, user, refetch]);
