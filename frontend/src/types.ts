@@ -15,6 +15,7 @@ export interface AuthPayload {
 
 export interface Client {
   id: string;
+  organizationId?: string;
   name: string;
   reportingTimezone: string;
 }

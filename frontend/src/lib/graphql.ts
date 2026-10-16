@@ -60,6 +60,7 @@ export const GET_CLIENTS = gql`
   query GetClients($limit: Int, $after: ID) {
     clients(limit: $limit, after: $after) {
       id
+      organizationId
       name
       reportingTimezone
     }
@@ -179,6 +180,27 @@ export const CREATE_INTEGRATION = gql`
       sourceTimezone
       enabled
     }
+  }
+`;
+
+export const GET_MY_ORGANIZATIONS = gql`
+  query GetMyOrganizations {
+    organizations {
+      id
+      myRole
+    }
+  }
+`;
+
+export const DELETE_INTEGRATION = gql`
+  mutation DeleteIntegration($id: ID!) {
+    deleteIntegration(id: $id)
+  }
+`;
+
+export const DELETE_CLIENT = gql`
+  mutation DeleteClient($id: ID!, $confirmName: String!) {
+    deleteClient(id: $id, confirmName: $confirmName)
   }
 `;
 
