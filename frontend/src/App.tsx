@@ -2,7 +2,7 @@ import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { RulesProvider } from '@/context/RulesContext';
 import { useRoute } from '@/lib/router';
 import { AppShell } from '@/components/AppShell';
-import { SignInScreen } from '@/components/AuthModal';
+import { LoginPage } from '@/components/LoginPage';
 import { OverviewView } from '@/components/views/OverviewView';
 import { ClientAccountsView } from '@/components/views/ClientAccountsView';
 import { ClientDetailView } from '@/components/views/ClientDetailView';
@@ -15,8 +15,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 /**
  * Route aliases (per the redesign brief):
  * /rules → Alerts; /integrations, /shopify and /meta-ads → Integrations;
- * /metrics, /analysis, /access → Developer. All render without redirecting,
- * so Shopify OAuth return-URL queries keep working (/shopify).
+ * /metrics, /metrics-explorer, /analysis, /math-lab and /access → Developer.
+ * All render without redirecting, so Shopify OAuth return-URL queries keep
+ * working (/shopify).
  */
 function CurrentView() {
   const { segments } = useRoute();
@@ -38,7 +39,9 @@ function CurrentView() {
       return <IntegrationsView />;
     case 'developer':
     case 'metrics':
+    case 'metrics-explorer':
     case 'analysis':
+    case 'math-lab':
     case 'access':
       return <DeveloperView />;
     default:
@@ -65,7 +68,7 @@ function Root() {
     );
   }
 
-  if (!isLoggedIn) return <SignInScreen />;
+  if (!isLoggedIn) return <LoginPage />;
 
   return (
     <AppShell>

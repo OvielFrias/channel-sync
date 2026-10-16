@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { ME, LOGIN, SIGNUP } from '../lib/graphql';
 import type { User, AuthPayload } from '../types';
@@ -88,16 +88,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refetchUser = async () => {
     await refetch();
   };
-
-  // If no token exists on first load, try logging in as admin@example.com automatically so the app is immediately ready!
-  useEffect(() => {
-    const token = localStorage.getItem('accessToken');
-    if (!token) {
-      loginDemo('admin').catch(() => {
-        // Ignore if dev database not seeded yet
-      });
-    }
-  }, []);
 
   return (
     <AuthContext.Provider

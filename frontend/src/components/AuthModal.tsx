@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 interface SignInFormProps {
   onSuccess?: () => void;
@@ -29,9 +28,17 @@ export function SignInForm({ onSuccess, mode: modeProp }: SignInFormProps) {
     setLoading(true);
     try {
       const ok = mode === 'signin' ? await login(email, password) : await signup(email, password);
-      if (ok) onSuccess?.();
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Something went wrong');
+      if (ok) {
+        onSuccess?.();
+      } else {
+        setLocalError(
+          mode === 'signin' ? 'Unable to sign in with those credentials.' : 'Unable to create your account.',
+        );
+      }
+    } catch {
+      setLocalError(
+        mode === 'signin' ? 'Unable to sign in with those credentials.' : 'Unable to create your account.',
+      );
     } finally {
       setLoading(false);
     }
@@ -42,9 +49,13 @@ export function SignInForm({ onSuccess, mode: modeProp }: SignInFormProps) {
     setLoading(true);
     try {
       const ok = await loginDemo(role);
-      if (ok) onSuccess?.();
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Something went wrong');
+      if (ok) {
+        onSuccess?.();
+      } else {
+        setLocalError('Demo account is unavailable. Seed the development environment first.');
+      }
+    } catch {
+      setLocalError('Demo account is unavailable. Seed the development environment first.');
     } finally {
       setLoading(false);
     }
@@ -78,7 +89,7 @@ export function SignInForm({ onSuccess, mode: modeProp }: SignInFormProps) {
             id="auth-password"
             type="password"
             autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-            placeholder="At least 8 characters"
+            placeholder="Minimum 8 characters"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             minLength={8}
@@ -117,53 +128,6 @@ export function SignInForm({ onSuccess, mode: modeProp }: SignInFormProps) {
           Account manager
         </Button>
       </div>
-    </div>
-  );
-}
-
-function ThemeTabs({ mode, onModeChange }: { mode: 'signin' | 'signup'; onModeChange: (mode: 'signin' | 'signup') => void }) {
-  return (
-    <Tabs value={mode} onValueChange={(value) => onModeChange(value as 'signin' | 'signup')}>
-      <TabsList className="grid w-full grid-cols-2">
-        <TabsTrigger value="signin">Sign in</TabsTrigger>
-        <TabsTrigger value="signup">Sign up</TabsTrigger>
-      </TabsList>
-    </Tabs>
-  );
-}
-
-/** Centered narrow sign-in column on a plain background — no card, no shadow. */
-export function SignInScreen() {
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
-      <div className="w-full max-w-xs py-12">
-        <div className="mb-8 space-y-4 text-center">
-          <div className="flex justify-center">
-            <span className="flex items-center gap-2">
-              <span aria-hidden className="size-2.5 rounded-[3px] bg-foreground" />
-              <span className="text-sm font-semibold tracking-tight">ChannelSync</span>
-            </span>
-          </div>
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight">Sign in to ChannelSync</h1>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Use your agency account or a demo account to continue.
-            </p>
-          </div>
-        </div>
-        <SignInScreenForm />
-      </div>
-    </div>
-  );
-}
-
-/** Sign-in form plus the sign in / sign up mode toggle used on the sign-in screen. */
-function SignInScreenForm() {
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
-  return (
-    <div className="space-y-5">
-      <ThemeTabs mode={mode} onModeChange={setMode} />
-      <SignInForm mode={mode} />
     </div>
   );
 }

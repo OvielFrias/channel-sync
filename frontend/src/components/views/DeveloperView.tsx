@@ -8,7 +8,7 @@ import { AdminView } from './AdminView';
 type DeveloperTab = 'metrics' | 'analysis' | 'access';
 
 function tabFromPath(path: string): DeveloperTab {
-  if (path === '/developer/analysis' || path === '/analysis') return 'analysis';
+  if (path === '/developer/analysis' || path === '/analysis' || path === '/math-lab') return 'analysis';
   if (path === '/developer/access' || path === '/access') return 'access';
   return 'metrics';
 }

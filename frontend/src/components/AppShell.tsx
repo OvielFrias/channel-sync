@@ -23,6 +23,7 @@ import { useRoute } from '@/lib/router';
 import { evaluateClients } from '@/lib/client-health';
 import { cn } from '@/lib/utils';
 import { AuthDialog } from '@/components/AuthModal';
+import { NotificationCenter } from '@/components/NotificationCenter';
 import { Button } from '@/components/ui/button';
 import { Link } from '@/components/ui/link';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
@@ -235,8 +236,9 @@ function AlertCount() {
 function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
   return (
     <aside className="sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r bg-background lg:flex">
-      <div className="flex items-center px-3 py-6">
+      <div className="flex items-center justify-between px-3 py-6">
         <Wordmark />
+        <NotificationCenter />
       </div>
       <nav className="flex flex-1 flex-col gap-0.5 px-3">
         {NAV_ITEMS.map((item) => (
@@ -253,8 +255,9 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
 
 function MobileTopBar() {
   return (
-    <header className="sticky top-0 z-40 flex h-12 items-center border-b bg-background px-4 lg:hidden">
+    <header className="sticky top-0 z-40 flex h-12 items-center justify-between border-b bg-background px-4 lg:hidden">
       <Wordmark />
+      <NotificationCenter />
     </header>
   );
 }
