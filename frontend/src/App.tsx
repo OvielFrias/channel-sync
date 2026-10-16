@@ -18,8 +18,9 @@ import type { ActiveTab, TimeRange, ThresholdRules } from './types';
 
 function ChannelSyncApp() {
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
-    // OAuth callbacks send the browser back to /settings.
+    // OAuth callbacks send the browser back to /settings (Meta) or /?shopify=... (Shopify, shown on Clients).
     const path = window.location.pathname;
+    if (new URLSearchParams(window.location.search).has('shopify')) return 'clients';
     return path === '/shopify' ? 'shopify' : path === '/settings' ? 'settings' : 'overview';
   });
   const [timeRange, setTimeRange] = useState<TimeRange>('30');

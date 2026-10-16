@@ -165,6 +165,20 @@ export const typeDefs = /* GraphQL */ `
     quantity: Int
   }
   type ShopifyInventoryPage { items: [ShopifyInventoryItem!]! nextCursor: String }
+  # What the Shopify setup guide shows. Secrets and tokens are never returned.
+  type ShopifySetupValues { appUrl: String redirectUrl: String scopes: String! }
+  type ShopifyStoreSetup {
+    integrationId: ID!
+    shopDomain: String!
+    sourceTimezone: String!
+    "awaiting_credentials, awaiting_install, connected or missing_scopes"
+    status: String!
+    grantedScopes: String
+    appUrl: String
+    redirectUrl: String
+    scopes: String!
+    installUrl: String
+  }
   type ShopifyOrderSync { ordersSynced: Int! metricsImported: Int! }
   type ShopifyDailySync { daysSynced: Int! metricsImported: Int! refundsImported: Int! }
   type ShopifyDayStats {
@@ -218,6 +232,8 @@ export const typeDefs = /* GraphQL */ `
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
+    shopifySetupValues: ShopifySetupValues!
+    shopifyStoreSetup(clientId: ID!): [ShopifyStoreSetup!]!
     clientTrends(clientId: ID, from: String!, to: String!): [TrendSeries!]!
   }
 
@@ -234,6 +250,7 @@ export const typeDefs = /* GraphQL */ `
     deleteClientNote(id: ID!): Boolean!
     syncShopifyOrders(integrationId: ID!, days: Int): ShopifyOrderSync!
     syncShopifyDailyMetrics(integrationId: ID!, days: Int): ShopifyDailySync!
+    registerShopifyStore(clientId: ID!, shopDomain: String!, appClientId: String!, appClientSecret: String!): ShopifyStoreSetup!
     signup(email: String!, password: String!): AuthPayload!
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!

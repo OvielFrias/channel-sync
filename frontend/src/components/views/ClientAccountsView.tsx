@@ -1,19 +1,21 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import {
   GET_CLIENTS,
   GET_INTEGRATIONS,
   CREATE_CLIENT,
   UPDATE_CLIENT,
-  CREATE_INTEGRATION,
   SET_INTEGRATION_ENABLED,
+  GET_SHOPIFY_STORE_SETUP,
   GET_META_AD_ACCOUNTS,
   LINK_META_AD_ACCOUNT,
   SYNC_META_INSIGHTS,
 } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
-import type { Client, Integration, MetaAdAccount } from '../../types';
+import type { Client, Integration, MetaAdAccount, ShopifyStoreSetup } from '../../types';
 import { IconShopify, IconMeta } from '../Icons';
+import { ShopifySetupWizard } from '../ShopifySetupWizard';
+import { STATUS_LABELS, readShopifyFlag } from '../../lib/shopifySetup';
 
 export function ClientAccountsView() {
   const { isAdmin } = useAuth();
@@ -26,8 +28,10 @@ export function ClientAccountsView() {
 
   const [showAddIntegration, setShowAddIntegration] = useState(false);
   const [intPlatform, setIntPlatform] = useState('shopify');
-  const [intAccount, setIntAccount] = useState('');
-  const [intTimezone, setIntTimezone] = useState('UTC');
+  // Open Shopify setup guide: null shop starts a new store, a shop resumes that one.
+  const [shopifyWizard, setShopifyWizard] = useState<{ shop: string | null } | null>(null);
+  // /shopify/callback sends the browser back with ?shopify=connected or ?shopify=error&reason=...
+  const [shopifyFlag] = useState(() => readShopifyFlag(window.location.search));
   const [metaAccountId, setMetaAccountId] = useState('');
   const [editTz, setEditTz] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -51,6 +55,22 @@ export function ClientAccountsView() {
 
   const integrations = intData?.integrations ?? [];
 
+  const { data: setupData, refetch: refetchSetup } = useQuery<{ shopifyStoreSetup: ShopifyStoreSetup[] }>(
+    GET_SHOPIFY_STORE_SETUP,
+    { variables: { clientId: activeClientId }, skip: !isAdmin || !activeClientId },
+  );
+  const shopifySetups = new Map((setupData?.shopifyStoreSetup ?? []).map((row) => [row.integrationId, row]));
+
+  // Leave the flag out of the address bar so a refresh does not repeat the message.
+  useEffect(() => {
+    if (shopifyFlag) window.history.replaceState(null, '', window.location.pathname);
+  }, [shopifyFlag]);
+
+  const closeShopifyWizard = async () => {
+    setShopifyWizard(null);
+    await Promise.all([refetchInts(), refetchSetup()]);
+  };
+
   // Meta ad accounts come from the agency token, so the admin picks one instead of typing IDs.
   const isMetaForm = showAddIntegration && intPlatform === 'meta_ads';
   const { data: metaData, error: metaError } = useQuery<{ metaAdAccounts: MetaAdAccount[] }>(
@@ -62,7 +82,6 @@ export function ClientAccountsView() {
   // Mutations
   const [createClient] = useMutation(CREATE_CLIENT);
   const [updateClient] = useMutation(UPDATE_CLIENT);
-  const [createIntegration] = useMutation(CREATE_INTEGRATION);
   const [setIntegrationEnabled] = useMutation(SET_INTEGRATION_ENABLED);
   const [linkMetaAdAccount] = useMutation(LINK_META_AD_ACCOUNT);
   const [syncMeta] = useMutation<{ syncMetaInsights: number }>(SYNC_META_INSIGHTS);
@@ -115,24 +134,9 @@ export function ClientAccountsView() {
       }
       return;
     }
-    if (!intAccount.trim()) return;
-    try {
-      await createIntegration({
-        variables: {
-          clientId: activeClientId,
-          platform: intPlatform,
-          sourceAccountId: intAccount,
-          sourceTimezone: intTimezone,
-        },
-      });
-      setIntAccount('');
-      setShowAddIntegration(false);
-      setStatusMsg('Integration created successfully');
-      await refetchInts();
-      setTimeout(() => setStatusMsg(null), 3000);
-    } catch (err: any) {
-      setStatusMsg(`Error: ${err.message}`);
-    }
+    // Shopify stores connect through their own app, so they go through the setup guide.
+    setShowAddIntegration(false);
+    setShopifyWizard({ shop: null });
   };
 
   const handleSyncMeta = async (id: string) => {
@@ -159,6 +163,14 @@ export function ClientAccountsView() {
 
   return (
     <div className="space-y-6">
+      {shopifyFlag && (
+        <div className={`rounded-lg border p-3 text-xs ${shopifyFlag.ok
+          ? 'border-[#2fd48a]/40 bg-[#2fd48a]/10 text-[#7ff0bd]'
+          : 'border-[#ff5d6c]/40 bg-[#ff5d6c]/10 text-[#ff9aa4]'}`}>
+          {shopifyFlag.message}
+        </div>
+      )}
+
       {statusMsg && (
         <div className="rounded-lg border border-[#4f8cff]/40 bg-[#4f8cff]/10 p-3 text-xs text-[#cfe0ff]">
           {statusMsg}
@@ -279,6 +291,7 @@ export function ClientAccountsView() {
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {integrations.map((intg) => {
                       const isShopify = intg.platform === 'shopify';
+                      const setup = shopifySetups.get(intg.id);
                       return (
                         <div
                           key={intg.id}
@@ -310,6 +323,22 @@ export function ClientAccountsView() {
                               {intg.enabled ? 'Active' : 'Disabled'}
                             </span>
                           </div>
+
+                          {setup && (
+                            <div className="mt-3 flex items-center justify-between text-xs">
+                              <span className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider ${
+                                setup.status === 'connected' ? 'bg-[#2fd48a]/15 text-[#7ff0bd]' : 'bg-[#ffb547]/15 text-[#ffd59a]'
+                              }`}>
+                                {STATUS_LABELS[setup.status]}
+                              </span>
+                              <button
+                                onClick={() => setShopifyWizard({ shop: setup.shopDomain })}
+                                className="font-medium text-[#4f8cff] hover:underline"
+                              >
+                                {setup.status === 'connected' ? 'Setup & sync' : 'Resume setup'}
+                              </button>
+                            </div>
+                          )}
 
                           <div className="mt-3 flex items-center justify-between border-t border-[#1a2438] pt-3 text-xs">
                             <span className="text-[#5d6d8a]">TZ: {intg.sourceTimezone}</span>
@@ -345,6 +374,10 @@ export function ClientAccountsView() {
           )}
         </div>
       </div>
+
+      {shopifyWizard && activeClient && (
+        <ShopifySetupWizard client={activeClient} resumeShop={shopifyWizard.shop} onClose={closeShopifyWizard} />
+      )}
 
       {/* Modal: Add Client */}
       {showAddClient && (
@@ -458,33 +491,10 @@ export function ClientAccountsView() {
                   </p>
                 </div>
               ) : (
-                <>
-              <div>
-                <label className="block text-xs font-semibold text-[#cfe0ff]">
-                  Store Domain (.myshopify.com)
-                </label>
-                <input
-                  type="text"
-                  placeholder="my-brand.myshopify.com"
-                  value={intAccount}
-                  onChange={(e) => setIntAccount(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#cfe0ff]">Source Timezone</label>
-                <input
-                  type="text"
-                  value={intTimezone}
-                  onChange={(e) => setIntTimezone(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#23304a] bg-[#0c1120] p-2.5 text-xs text-white focus:border-[#4f8cff] focus:outline-none"
-                  required
-                />
-              </div>
-
-                </>
+                <p className="text-xs leading-relaxed text-[#8b9cba]">
+                  Each Shopify store connects through its own app in the Shopify Dev Dashboard. The guided setup walks
+                  you through creating it, entering its credentials, and installing it on the store.
+                </p>
               )}
 
               <div className="flex justify-end gap-2 pt-2">
@@ -499,7 +509,7 @@ export function ClientAccountsView() {
                   type="submit"
                   className="rounded-lg bg-[#4f8cff] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3b79ee]"
                 >
-                  Save Integration
+                  {intPlatform === 'shopify' ? 'Start guided setup' : 'Save Integration'}
                 </button>
               </div>
             </form>

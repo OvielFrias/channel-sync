@@ -1,3 +1,5 @@
+import type { ShopifySetupStatus } from './lib/shopifySetup';
+
 export interface User {
   id: string;
   email: string;
@@ -137,6 +139,27 @@ export interface ShopifyInventoryItem {
 export interface ShopifyInventoryPage {
   items: ShopifyInventoryItem[];
   nextCursor: string | null;
+}
+
+export interface ShopifySetupValues {
+  appUrl: string | null;
+  redirectUrl: string | null;
+  scopes: string;
+}
+
+export interface ShopifyStoreSetup extends ShopifySetupValues {
+  integrationId: string;
+  shopDomain: string;
+  sourceTimezone: string;
+  status: ShopifySetupStatus;
+  grantedScopes: string | null;
+  installUrl: string | null;
+}
+
+export interface ShopifyDailySync {
+  daysSynced: number;
+  metricsImported: number;
+  refundsImported: number;
 }
 
 export interface ShopifyOrderSync {

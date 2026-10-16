@@ -113,6 +113,7 @@ beforeEach(() => {
         return Response.json({ data: { shop: { currencyCode: 'USD' },
           sales: { tableData: { rows: salesRows }, parseErrors: [] }, traffic: { tableData: { rows: trafficRows }, parseErrors: [] } } });
       }
+      if (query.includes('ShopSettings')) return Response.json({ data: { shop: { ianaTimezone: 'UTC', currencyCode: 'USD' } } });
       if (query.includes('Inventory')) {
         return Response.json({ data: { products: { nodes: inventoryProducts, pageInfo: { hasNextPage: inventoryHasNextPage, endCursor: 'cursor-1' } } } });
       }

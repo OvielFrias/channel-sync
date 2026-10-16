@@ -1,6 +1,8 @@
+import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, badInput, clientScope, dayRange, forbidden, managedClientScope } from './access.js';
+import { actor, badInput, boundedText, clientScope, dayRange, forbidden, managedClient, managedClientScope } from './access.js';
+import { installUrl, normalizeShopDomain, registerShopifyApp, shopifySetupStatus, shopifySetupValues } from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
 import { fetchInventoryPage } from './services/shopify-inventory.js';
 import { shopifyOrderBatch } from './services/shopify-metric-mapping.js';
@@ -52,7 +54,35 @@ export async function storedShopifyDays(integrationId: string, from: string, to:
   });
 }
 
+/** Setup state of every Shopify store of a client, plus the values the guide shows. No secrets or tokens. */
+async function storeSetups(clientId: string) {
+  const integrations = await prisma.integration.findMany({
+    where: { clientId, platform: 'shopify' }, orderBy: { createdAt: 'asc' },
+    select: { id: true, sourceAccountId: true, sourceTimezone: true,
+      shopifyCredential: { select: { encryptedAccessToken: true, grantedScopes: true } } },
+  });
+  const values = shopifySetupValues();
+  return integrations.map(integration => ({
+    ...values,
+    integrationId: integration.id,
+    shopDomain: integration.sourceAccountId,
+    sourceTimezone: integration.sourceTimezone,
+    status: shopifySetupStatus(integration.shopifyCredential),
+    grantedScopes: integration.shopifyCredential?.encryptedAccessToken ? integration.shopifyCredential.grantedScopes : null,
+    installUrl: values.appUrl ? installUrl(integration.sourceAccountId) : null,
+  }));
+}
+
 export const shopifyQueries = {
+  // Static values for the first steps of the setup guide, before any store is registered.
+  shopifySetupValues: async (_: unknown, __: unknown, ctx: Context) => {
+    await actor(ctx);
+    return shopifySetupValues();
+  },
+  shopifyStoreSetup: async (_: unknown, args: { clientId: string }, ctx: Context) => {
+    const client = await managedClient(ctx, args.clientId);
+    return storeSetups(client.id);
+  },
   // Live read straight from Shopify, scoped like stored metrics: members of the client or admins.
   shopifyOrders: async (_: unknown, args: { integrationId: string; first?: number }, ctx: Context) => {
     const user = await actor(ctx);
@@ -88,6 +118,32 @@ export const shopifyQueries = {
 };
 
 export const shopifyMutations = {
+  // Each store's app belongs to the organization that created it, so managing the client is enough.
+  // The secret is write-only: encrypted by registerShopifyApp and never returned or logged.
+  registerShopifyStore: async (_: unknown, args: {
+    clientId: string; shopDomain: string; appClientId: string; appClientSecret: string;
+  }, ctx: Context) => {
+    const client = await managedClient(ctx, args.clientId);
+    const shop = normalizeShopDomain(String(args.shopDomain ?? '')) ?? badInput('Enter the store address, like my-store.myshopify.com');
+    const appClientId = boundedText(args.appClientId, 'Client ID', 100);
+    const appClientSecret = boundedText(args.appClientSecret, 'Client secret', 200);
+    const existing = await prisma.integration.findUnique({
+      where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
+      select: { clientId: true, client: { select: { organizationId: true } } },
+    });
+    if (existing && existing.clientId !== client.id) {
+      // Never say which organization holds the store.
+      if (existing.client.organizationId !== client.organizationId) {
+        throw new GraphQLError('This store is already registered and cannot be added here.', { extensions: { code: 'FORBIDDEN' } });
+      }
+      return badInput('This store is already registered to another client in your organization.');
+    }
+    const { reportingTimezone } = await prisma.client.findUniqueOrThrow({ where: { id: client.id }, select: { reportingTimezone: true } });
+    // The client's timezone is a placeholder until the install reads the store's own timezone.
+    const integrationId = await registerShopifyApp({ clientId: client.id, shop, sourceTimezone: reportingTimezone, appClientId, appClientSecret });
+    return (await storeSetups(client.id)).find(setup => setup.integrationId === integrationId);
+  },
+
   // Pulls recent orders into the Metric table so they can be read back through `metrics`.
   syncShopifyOrders: async (_: unknown, args: { integrationId: string; days?: number }, ctx: Context) => {
     const user = await actor(ctx);

@@ -460,3 +460,48 @@ export const GET_CLIENT_TRENDS = gql`
     }
   }
 `;
+
+// Shopify setup guide. The client secret is write-only: no query returns it.
+const SHOPIFY_SETUP_FIELDS = `
+  integrationId
+  shopDomain
+  sourceTimezone
+  status
+  grantedScopes
+  appUrl
+  redirectUrl
+  scopes
+  installUrl
+`;
+
+export const GET_SHOPIFY_SETUP_VALUES = gql`
+  query GetShopifySetupValues {
+    shopifySetupValues {
+      appUrl
+      redirectUrl
+      scopes
+    }
+  }
+`;
+
+export const GET_SHOPIFY_STORE_SETUP = gql`
+  query GetShopifyStoreSetup($clientId: ID!) {
+    shopifyStoreSetup(clientId: $clientId) {${SHOPIFY_SETUP_FIELDS}}
+  }
+`;
+
+export const REGISTER_SHOPIFY_STORE = gql`
+  mutation RegisterShopifyStore($clientId: ID!, $shopDomain: String!, $appClientId: String!, $appClientSecret: String!) {
+    registerShopifyStore(clientId: $clientId, shopDomain: $shopDomain, appClientId: $appClientId, appClientSecret: $appClientSecret) {${SHOPIFY_SETUP_FIELDS}}
+  }
+`;
+
+export const SYNC_SHOPIFY_DAILY_METRICS = gql`
+  mutation SyncShopifyDailyMetrics($integrationId: ID!, $days: Int) {
+    syncShopifyDailyMetrics(integrationId: $integrationId, days: $days) {
+      daysSynced
+      metricsImported
+      refundsImported
+    }
+  }
+`;

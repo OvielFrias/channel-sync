@@ -1,7 +1,8 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { buildAuthorizeUrl, completeInstall, isValidShopDomain, StoreNotRegisteredError } from './services/shopify-oauth.js';
+import { buildAuthorizeUrl, completeInstall, isValidShopDomain, MissingScopesError, StoreNotRegisteredError } from './services/shopify-oauth.js';
 import { completeMetaOAuth } from './services/meta-oauth.js';
+import { frontendOrigin } from './services/public-url.js';
 
 // OAuth callbacks need plain HTTP redirects, which Apollo's GraphQL server does not
 // serve. A small separate server keeps GraphQL untouched and means only this port
@@ -35,10 +36,27 @@ const shopifyInstall: Route = async (_req, res, url) => {
 
 const shopifyCallback: Route = async (req, res, url) => {
   const state = url.searchParams.get('state');
-  if (!state || state !== readCookie(req, SHOPIFY_STATE_COOKIE)) return send(res, 403, 'Invalid or expired install state');
+  const app = frontendOrigin();
+  // With a web app to return to, the browser lands on it with a flag (like Meta), never with a token.
+  const back = (flags: Record<string, string>) =>
+    void res.writeHead(302, { Location: `${app}/?` + new URLSearchParams({ ...flags, shop: url.searchParams.get('shop') ?? '' }) }).end();
+  if (!state || state !== readCookie(req, SHOPIFY_STATE_COOKIE)) {
+    return app ? back({ shopify: 'error', reason: 'state' }) : send(res, 403, 'Invalid or expired install state');
+  }
   res.setHeader('Set-Cookie', `${SHOPIFY_STATE_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/shopify; Max-Age=0`);
-  const shop = await completeInstall(url.searchParams);
-  send(res, 200, `Connected ${shop}. You can close this tab.`);
+  if (!app) {
+    const shop = await completeInstall(url.searchParams);
+    return send(res, 200, `Connected ${shop}. You can close this tab.`);
+  }
+  try {
+    await completeInstall(url.searchParams);
+    back({ shopify: 'connected' });
+  } catch (error) {
+    console.error('Shopify OAuth request failed:', error);
+    const reason = error instanceof MissingScopesError ? 'missing_scopes'
+      : error instanceof StoreNotRegisteredError ? 'not_registered' : 'install';
+    back({ shopify: 'error', reason });
+  }
 };
 
 const metaCallback: Route = async (_req, res, url) => {
@@ -65,7 +83,8 @@ export function createOAuthServer() {
       const provider = url.pathname.startsWith('/meta/') ? 'Meta' : 'Shopify';
       console.error(`${provider} OAuth request failed:`, error);
       if (error instanceof StoreNotRegisteredError) {
-        return send(res, 404, "This store isn't registered yet. Run npm run shopify:register for it, then open the install link again.");
+        return send(res, 404, "This store isn't registered yet. In ChannelSync, open Clients, choose the client, use "
+          + '+ Add Integration > Shopify Store to enter the app credentials, then open the install link again.');
       }
       send(res, 400, `${provider} connection failed. Check the server log for details.`);
     }

@@ -106,6 +106,17 @@ ChannelSync reads ad data through your own Meta app, so Meta bills and rate-limi
 
 In ChannelSync, open **Settings**, find Meta, paste the App ID and App Secret, and save. The secret is stored encrypted and is never shown again. Then choose **Connect with Facebook** and approve the dialog.
 
+## Connect a Shopify store
+
+Each client store gets its own app in the Shopify Dev Dashboard with custom distribution. An owner or admin of the client's organization does this in the web app, with no shell access:
+
+1. Open **Clients**, pick the client, and choose **+ Add Integration > Shopify Store > Start guided setup**.
+2. Follow the five steps. The guide shows the exact values to paste into the Dev Dashboard, with copy buttons: App URL `${API_PUBLIC_URL}/shopify/install`, Redirect URL `${API_PUBLIC_URL}/shopify/callback`, and the scopes.
+3. Paste the app's Client ID and Client secret when asked. The secret is stored encrypted with `CREDENTIAL_ENCRYPTION_KEY` and is never shown again.
+4. Choose Custom distribution for the store, generate the install link, and open it (or send it to the store owner). After the install, Shopify returns the browser to the web app and the client card shows **Connected**.
+
+`API_PUBLIC_URL` and `FRONTEND_ORIGIN` must both be set; the installer sets them. The operator CLI (`npm run shopify:register`) still works. Details are in [backend/docs/shopify-connector.md](backend/docs/shopify-connector.md).
+
 ## Variant: frontend on Vercel
 
 Use this with `--mode api`. The API server never serves the web app; Vercel does.
@@ -154,4 +165,5 @@ Remove `COMPOSE_PROFILES=caddy` from `.env` so Caddy is not started. The fronten
 
 - **Certificate errors:** the domain does not resolve to this server yet, or ports 80/443 are blocked. Check with `sh scripts/production.sh logs caddy`.
 - **Port 80 already in use:** another web server is running on the host. Stop it or use your own proxy as above.
+- **Shopify says the redirect URI is not allowed:** the app's released version must list `${API_PUBLIC_URL}/shopify/callback` under Redirect URLs. Changing it needs a new version and a Release.
 - **Meta says the redirect URI is invalid:** it must match `${API_PUBLIC_URL}/meta/callback` exactly, including `https://`.

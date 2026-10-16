@@ -271,7 +271,7 @@ export function ShopifyView() {
           <div className="rounded-lg bg-[#0c1120] p-3">
             <strong className="text-white">2. Register Credentials</strong>
             <p className="mt-1 text-[11px] leading-relaxed">
-              Register the app client ID and secret via <code className="text-[#cfe0ff]">npm run shopify:register</code>.
+              Enter the app client ID and secret in the guided setup: Clients &gt; + Add Integration &gt; Shopify Store.
             </p>
           </div>
           <div className="rounded-lg bg-[#0c1120] p-3">

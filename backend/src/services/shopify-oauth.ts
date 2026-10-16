@@ -3,12 +3,45 @@ import { prisma } from '../prisma.js';
 import { timezone } from '../access.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 import { apiPublicUrl, redirectUri } from './public-url.js';
+import { shopifyGraphql } from './shopify-orders.js';
 
 // Read-only access: orders, products and inventory, and ShopifyQL reports (daily totals and sessions).
 export const SHOPIFY_SCOPES = 'read_orders,read_products,read_inventory,read_reports';
 
 export function isValidShopDomain(shop: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9-]*\.myshopify\.com$/.test(shop);
+}
+
+/**
+ * Accepts what people paste for a store ("my-store", "my-store.myshopify.com",
+ * "https://my-store.myshopify.com/", "admin.shopify.com/store/my-store") and returns
+ * "my-store.myshopify.com", or null when it is not a store address.
+ */
+export function normalizeShopDomain(input: string): string | null {
+  const text = input.trim().toLowerCase().replace(/^https?:\/\//, '');
+  const adminPath = /^admin\.shopify\.com\/store\/([^/?#]+)/.exec(text);
+  const host = adminPath ? adminPath[1] : text.replace(/[/?#].*$/, '');
+  const shop = host.endsWith('.myshopify.com') ? host : host + '.myshopify.com';
+  return shop.length <= 100 && isValidShopDomain(shop) ? shop : null;
+}
+
+/** The values the Dev Dashboard app version needs. URLs are null until API_PUBLIC_URL is set. */
+export function shopifySetupValues() {
+  const base = apiPublicUrl();
+  return { appUrl: base ? base + '/shopify/install' : null, redirectUrl: redirectUri('shopify'), scopes: SHOPIFY_SCOPES };
+}
+
+export function missingShopifyScopes(grantedScopes: string): string[] {
+  // A write scope implies its read scope, so accept either.
+  const granted = new Set(grantedScopes.split(',').map(scope => scope.trim()));
+  return SHOPIFY_SCOPES.split(',').filter(read => !granted.has(read) && !granted.has(read.replace('read_', 'write_')));
+}
+
+/** Where a store is in the setup guide. Never reads or returns the secret or token themselves. */
+export function shopifySetupStatus(credential: { encryptedAccessToken: string | null; grantedScopes: string | null } | null) {
+  if (!credential) return 'awaiting_credentials';
+  if (!credential.encryptedAccessToken) return 'awaiting_install';
+  return missingShopifyScopes(credential.grantedScopes ?? '').length ? 'missing_scopes' : 'connected';
 }
 
 /** Install link to give the merchant (also the app's "App URL" in the Dev Dashboard). */
@@ -18,8 +51,11 @@ export function installUrl(shop: string): string {
   return new URL('/shopify/install?' + new URLSearchParams({ shop }), base).toString();
 }
 
-/** The install link was opened for a store nobody has run `shopify:register` for yet. */
+/** The install link was opened for a store nobody has registered yet. */
 export class StoreNotRegisteredError extends Error {}
+
+/** The merchant approved the install without every scope SHOPIFY_SCOPES asks for. */
+export class MissingScopesError extends Error {}
 
 // Each store has its own app, so credentials are looked up by shop domain.
 async function findStoreApp(shop: string) {
@@ -34,8 +70,9 @@ async function findStoreApp(shop: string) {
 }
 
 /**
- * Local operator workflow only (scripts/register-shopify-app.ts). Never route
- * this through GraphQL: the client secret must not travel through public inputs.
+ * Used by the in-app setup guide (registerShopifyStore, a client-manager-only GraphQL
+ * mutation over HTTPS) and the operator CLI (scripts/register-shopify-app.ts). The client
+ * secret is write-only: it is encrypted here, never returned by GraphQL and never logged.
  */
 export async function registerShopifyApp(input: {
   clientId: string; shop: string; sourceTimezone: string; appClientId: string; appClientSecret: string;
@@ -95,13 +132,32 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
   });
   if (!response.ok) throw new Error('Shopify token exchange failed with HTTP ' + response.status);
   const { access_token: accessToken, scope } = await response.json() as { access_token: string; scope: string };
-  // A write scope implies its read scope, so accept either.
-  const granted = new Set(scope.split(','));
-  const missing = SHOPIFY_SCOPES.split(',').filter(read => !granted.has(read) && !granted.has(read.replace('read_', 'write_')));
-  if (missing.length) throw new Error('Store did not grant ' + missing.join(', '));
+  // Keep the token even when scopes are missing, so the setup guide can say which ones to add.
   await prisma.shopifyCredential.update({
     where: { id: credential.id },
     data: { encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope },
   });
+  const missing = missingShopifyScopes(scope);
+  if (missing.length) throw new MissingScopesError('Store did not grant ' + missing.join(', '));
+  await adoptShopSettings(credential.integrationId, shop);
   return shop;
+}
+
+/**
+ * Daily boundaries must use the store's own timezone, so a fresh install takes the store's
+ * timezone and currency from Shopify. Skipped once metrics exist, because changing the
+ * timezone then would shift stored days. A failed lookup never fails the install.
+ */
+async function adoptShopSettings(integrationId: string, shop: string) {
+  try {
+    if (await prisma.metric.findFirst({ where: { integrationId }, select: { id: true } })) return;
+    const data = await shopifyGraphql<{ shop: { ianaTimezone: string; currencyCode: string } }>(integrationId,
+      '#graphql\n  query ShopSettings { shop { ianaTimezone currencyCode } }');
+    await prisma.integration.update({
+      where: { id: integrationId },
+      data: { sourceTimezone: timezone(data.shop.ianaTimezone), currency: data.shop.currencyCode },
+    });
+  } catch (error) {
+    console.error(`Could not read the timezone of ${shop}; keeping the registered one:`, error instanceof Error ? error.message : error);
+  }
 }
