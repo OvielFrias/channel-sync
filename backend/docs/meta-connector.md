@@ -53,7 +53,7 @@ Alternative for an agency that already has a Business system user (no expiry):
 1. Open Client Accounts, pick the client, click "+ Add Integration" and choose Meta Ads.
 2. Choose the ad account from the dropdown. Accounts linked to another client are disabled. If an
    account is missing, the system user has not been assigned it (step 4 above).
-3. Click Save, then "Sync last 7 days" on the new card. The sync stores the last 7 closed days.
+3. Click Save, then "Sync last 30 days" on the new card. The sync stores the last 30 closed days.
 
 The mutation behind the button is `syncMetaInsights(integrationId, isMock: false)`. `isMock`
 defaults to `true` so the prototype screens keep working on stub data.
@@ -93,7 +93,7 @@ Requests use `use_unified_attribution_setting=true`, so results follow each ad s
 attribution setting, the same numbers Ads Manager shows by default. The stored attribution key
 assumes the account's ad sets use 7-day click / 1-day view.
 
-Purchases can be credited to a day for up to 7 days after a click. Each sync re-pulls the last 7
+Purchases can be credited to a day for up to 7 days after a click. Each sync re-pulls the last 30
 closed days (`days`, max 60) and overwrites them, so a day keeps updating until its window has
 passed. Run the sync daily; if syncs stop for more than a week, run one with a larger `days` to
 catch up.

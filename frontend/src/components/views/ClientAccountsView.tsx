@@ -127,7 +127,7 @@ export function ClientAccountsView() {
         await linkMetaAdAccount({ variables: { clientId: activeClientId, adAccountId: metaAccountId } });
         setMetaAccountId('');
         setShowAddIntegration(false);
-        setStatusMsg('Meta ad account linked. Use "Sync last 7 days" on its card to pull data.');
+        setStatusMsg('Meta ad account linked. Use "Sync last 30 days" on its card to pull data.');
         await refetchInts();
       } catch (err: any) {
         setStatusMsg(`Error: ${err.message}`);
@@ -142,7 +142,7 @@ export function ClientAccountsView() {
   const handleSyncMeta = async (id: string) => {
     try {
       setSyncingId(id);
-      setStatusMsg('Pulling the last 7 days from Meta...');
+      setStatusMsg('Pulling the last 30 days from Meta...');
       const res = await syncMeta({ variables: { integrationId: id, isMock: false } });
       setStatusMsg(`Stored ${res.data?.syncMetaInsights ?? 0} daily Meta metrics.`);
     } catch (err: any) {
@@ -348,7 +348,7 @@ export function ClientAccountsView() {
                                 disabled={syncingId === intg.id}
                                 className="font-medium text-[#4f8cff] hover:underline disabled:opacity-50"
                               >
-                                {syncingId === intg.id ? 'Syncing...' : 'Sync last 7 days'}
+                                {syncingId === intg.id ? 'Syncing...' : 'Sync last 30 days'}
                               </button>
                             )}
                             {isAdmin && (

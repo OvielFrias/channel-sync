@@ -13,7 +13,7 @@ import { decimalText } from './shopify-resolvers.js';
 // Purchases credited up to 7 days after a click or 1 day after a view (Sept 28 decision).
 const ATTRIBUTION_KEY = 'purchase:7d-click:1d-view:impression-time';
 // Re-pulling the last 7 closed days lets late-credited conversions update the days they belong to.
-const DEFAULT_SYNC_DAYS = 7;
+const DEFAULT_SYNC_DAYS = 30;
 const MAX_SYNC_DAYS = 60;
 // 45 days x 11 metrics stays under importMetrics' 500-observation batch cap.
 const DAYS_PER_BATCH = 45;

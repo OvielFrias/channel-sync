@@ -183,7 +183,7 @@ test('sync stores closed days only, follows paging, and leaves out values Meta d
   assert.equal(first.searchParams.get('level'), 'account');
   assert.equal(first.searchParams.get('time_increment'), '1');
   assert.equal(first.searchParams.get('use_unified_attribution_setting'), 'true');
-  assert.deepEqual(JSON.parse(first.searchParams.get('time_range')!), { since: day(-7), until: day(-1) });
+  assert.deepEqual(JSON.parse(first.searchParams.get('time_range')!), { since: day(-30), until: day(-1) });
 });
 
 test('re-running the sync changes nothing, and a restated day overwrites its value', async () => {
