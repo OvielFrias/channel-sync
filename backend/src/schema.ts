@@ -217,6 +217,7 @@ export const typeDefs = /* GraphQL */ `
     signup(email: String!, password: String!): AuthPayload!
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!
+    logout(refreshToken: String): Boolean!
     createOrganization(name: String!): Organization!
     setOrganizationMember(email: String!, role: OrganizationRole!, organizationId: ID): OrganizationMember!
     removeOrganizationMember(userId: ID!, organizationId: ID): Boolean!

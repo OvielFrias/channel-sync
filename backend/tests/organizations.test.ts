@@ -16,7 +16,7 @@ const legacySchema = path.join(legacyRoot, 'prisma', 'schema.prisma');
 await mkdir(path.join(legacyRoot, 'prisma', 'migrations'), { recursive: true });
 await cp('prisma/schema.prisma', legacySchema);
 await cp('prisma/migrations/migration_lock.toml', path.join(legacyRoot, 'prisma', 'migrations', 'migration_lock.toml'));
-for (const name of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name) && name !== migration).sort()) {
+for (const name of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name) && name < migration).sort()) {
   await cp(`prisma/migrations/${name}`, path.join(legacyRoot, 'prisma', 'migrations', name), { recursive: true });
 }
 await writeFile(path.join(folder, 'organizations.db'), '');

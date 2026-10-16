@@ -41,6 +41,42 @@ features as the stretch goal.
 
 ## Quick Start
 
+### Backend session API
+
+`login` and `signup` return a short-lived access JWT and an opaque refresh token.
+`refresh(refreshToken: String!)` consumes that refresh token and returns a new
+pair atomically within the same login session. Invalid, expired, rotated, or revoked tokens all return
+`UNAUTHENTICATED` with the message `Invalid refresh token`.
+
+`logout(refreshToken: String): Boolean!` revokes the whole login session,
+including tokens rotated from the presented token. It does not require a valid
+access JWT; possession of any retained refresh token from that session authorizes
+revocation. Missing, unknown, and already-revoked tokens return `true`, so callers
+can always clear local session state. Other logins by the same user and other
+users remain active. Existing access JWTs remain valid until their normal expiry
+(`JWT_ACCESS_TTL`, default 15 minutes).
+
+Reusing a rotated token within 60 seconds fails without revoking the session,
+allowing concurrent tabs to keep the winning refresh response. Reuse more than
+60 seconds after rotation revokes the session. Rotated token hashes are retained
+for logout/replay detection until their expiration; successful rotation prunes
+expired rows in that session. Logout using a pruned token cannot identify its
+former session. Inactive expired sessions are not globally swept by this change.
+This targets the current single-process backend; multi-process SQLite contention
+can still return a transient database error.
+
+Migration `20261015000000_refresh_sessions` gives each existing token its own
+session ID and preserves existing logins. Apply migrations before running this
+backend version. Downgrading requires restoring the pre-upgrade database backup.
+
+Frontend session orchestration and wiring the logout mutation into the UI are
+tracked separately in #47. The frontend should still coordinate in-flight
+refreshes, send the newest token on logout, and discard late refresh responses
+after logout. A retained older token from the same session can also revoke it.
+Read the latest token from shared `localStorage` immediately before each refresh
+and coordinate refreshes across tabs with Web Locks or `BroadcastChannel`:
+a tab refreshing a stale in-memory token after 60 seconds revokes every tab's session.
+
 ### 1. Run both Backend and Frontend
 
 From the project root:
