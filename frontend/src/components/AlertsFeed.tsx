@@ -63,7 +63,7 @@ export function AlertFeed({ alerts }: { alerts: AlertItem[] }) {
       {alerts.map((alert) => (
         <li key={alert.id} className="flex items-start justify-between gap-4 py-3 first:pt-0 last:pb-0">
           <div className="flex min-w-0 items-start gap-2.5">
-            <StatusDot status={SEVERITY_STATUS[alert.severity]} className="mt-0.5" />
+            <StatusDot status={SEVERITY_STATUS[alert.severity]} dotOnly className="mt-0.5 shrink-0" />
             <div className="min-w-0">
               <p className="truncate text-sm font-medium">{alert.title}</p>
               <p className="mt-0.5 text-xs text-muted-foreground">

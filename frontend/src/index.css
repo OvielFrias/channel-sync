@@ -42,7 +42,7 @@
   --chart-3: oklch(0.63 0.11 76);
   --chart-4: oklch(0.5 0.13 293);
   --chart-5: oklch(0.52 0.14 16);
-  --chart-muted: oklch(0.93 0 0);
+  --chart-muted: oklch(0.871 0.006 286);
 
   /* Kept for legacy consumers: sidebar now shares the page background. */
   --sidebar: oklch(1 0 0);
@@ -87,7 +87,7 @@
   --chart-3: oklch(0.73 0.11 76);
   --chart-4: oklch(0.62 0.13 293);
   --chart-5: oklch(0.62 0.14 16);
-  --chart-muted: oklch(0.3 0 0);
+  --chart-muted: oklch(0.37 0.013 286);
 
   --sidebar: oklch(0.141 0 0);
   --sidebar-foreground: oklch(0.985 0 0);

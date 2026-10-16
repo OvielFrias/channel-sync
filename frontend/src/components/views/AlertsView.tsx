@@ -72,16 +72,19 @@ function DangerValue({
   value,
   breached,
   tone = 'destructive',
+  className,
 }: {
   value: string;
   breached: boolean;
   tone?: 'destructive' | 'warning';
+  className?: string;
 }) {
   return (
     <span
       className={
-        'font-mono text-sm tabular-nums' +
-        (breached ? (tone === 'warning' ? ' text-warning' : ' text-destructive') : '')
+        'font-mono tabular-nums text-sm' +
+        (breached ? (tone === 'warning' ? ' text-warning' : ' text-destructive') : '') +
+        (className ? ` ${className}` : '')
       }
     >
       {value}
@@ -156,45 +159,80 @@ export function AlertsView() {
         ) : health.length === 0 ? (
           <p className="py-4 text-sm text-muted-foreground">No connected clients to evaluate yet.</p>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow className="[&_th]:px-2 sm:[&_th]:px-3">
-                <TableHead className="pl-0">Client</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">ROAS</TableHead>
-                <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
-                <TableHead className="pr-0 text-right">
-                  <span className="sm:hidden">Stock</span>
-                  <span className="hidden sm:inline">Stock runway</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
+          <>
+            <ul className="divide-y sm:hidden">
               {health.map(({ client, status, roas, cpa, stockDays, breaches }) => (
-                <TableRow key={client.id} className="[&_td]:px-2 sm:[&_td]:px-3">
-                  <TableCell className="max-w-36 truncate pl-0 font-medium">
-                    {client.name}
-                  </TableCell>
-                  <TableCell>
-                    <StatusDot status={status} />
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <DangerValue value={`${roas.toFixed(2)}x`} breached={breaches.roas} />
-                  </TableCell>
-                  <TableCell className="hidden text-right sm:table-cell">
-                    <DangerValue value={formatCurrency(cpa, 2)} breached={breaches.cpa} />
-                  </TableCell>
-                  <TableCell className="pr-0 text-right">
+                <li key={client.id} className="py-3 first:pt-0">
+                  <div className="truncate text-sm font-medium text-foreground">{client.name}</div>
+                  <StatusDot status={status} className="mt-1" />
+                  <p className="mt-0.5 font-mono text-xs tabular-nums text-muted-foreground">
+                    ROAS{' '}
                     <DangerValue
+                      className="text-xs"
+                      value={`${roas.toFixed(2)}x`}
+                      breached={breaches.roas}
+                    />
+                    {' · '}
+                    CPA{' '}
+                    <DangerValue
+                      className="text-xs"
+                      value={formatCurrency(cpa, 2)}
+                      breached={breaches.cpa}
+                    />
+                    {' · '}
+                    Stock{' '}
+                    <DangerValue
+                      className="text-xs"
                       value={`${stockDays}d`}
                       breached={breaches.stock}
                       tone="warning"
                     />
-                  </TableCell>
-                </TableRow>
+                  </p>
+                </li>
               ))}
-            </TableBody>
-          </Table>
+            </ul>
+            <div className="hidden sm:block">
+              <Table>
+                <TableHeader>
+                  <TableRow className="[&_th]:px-2 sm:[&_th]:px-3">
+                    <TableHead className="pl-0">Client</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">ROAS</TableHead>
+                    <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
+                    <TableHead className="pr-0 text-right">
+                      <span className="sm:hidden">Stock</span>
+                      <span className="hidden sm:inline">Stock runway</span>
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {health.map(({ client, status, roas, cpa, stockDays, breaches }) => (
+                    <TableRow key={client.id} className="[&_td]:px-2 sm:[&_td]:px-3">
+                      <TableCell className="max-w-36 truncate pl-0 font-medium">
+                        {client.name}
+                      </TableCell>
+                      <TableCell>
+                        <StatusDot status={status} />
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <DangerValue value={`${roas.toFixed(2)}x`} breached={breaches.roas} />
+                      </TableCell>
+                      <TableCell className="hidden text-right sm:table-cell">
+                        <DangerValue value={formatCurrency(cpa, 2)} breached={breaches.cpa} />
+                      </TableCell>
+                      <TableCell className="pr-0 text-right">
+                        <DangerValue
+                          value={`${stockDays}d`}
+                          breached={breaches.stock}
+                          tone="warning"
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </>
         )}
       </Section>
 

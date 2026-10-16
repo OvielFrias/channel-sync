@@ -179,7 +179,7 @@ export function OverviewView() {
                 <RowLink href={`/clients/${c.client.id}`} className="gap-3 py-3">
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-2.5">
-                      <StatusDot status={c.status} />
+                      <StatusDot status={c.status} dotOnly />
                       <span className="truncate text-sm font-medium">{c.client.name}</span>
                     </span>
                     <span className="mt-0.5 block pl-4 text-xs text-muted-foreground">

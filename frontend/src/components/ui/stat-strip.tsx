@@ -24,12 +24,16 @@ export function StatStrip({ items, className }: StatStripProps) {
         className
       )}
     >
-      {items.map((item, index) => (
+      {items.map((item, index) => {
+        const isTrailingOddMobile =
+          items.length % 2 === 1 && index === items.length - 1
+        return (
         <div
           key={item.label}
           className={cn(
             "min-w-0 py-1 pr-4 sm:pr-5",
-            index % 2 === 1 && "border-l border-border pl-4",
+            isTrailingOddMobile && "col-span-2 sm:col-span-1",
+            index % 2 === 1 && !isTrailingOddMobile && "border-l border-border pl-4",
             index >= 2 && "border-t border-border pt-4 sm:border-t-0 sm:pt-1",
             index > 0 && "sm:border-l sm:pl-5",
             "sm:first:pl-0 sm:last:pr-0",
@@ -41,7 +45,8 @@ export function StatStrip({ items, className }: StatStripProps) {
           </div>
           {item.hint && <p className="mt-1 text-xs text-muted-foreground">{item.hint}</p>}
         </div>
-      ))}
+        )
+      })}
     </div>
   )
 }

@@ -238,7 +238,6 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
         <StatusDot status={health.status} />
         <span>{client.reportingTimezone}</span>
-        <span className="font-mono text-xs">{client.id}</span>
       </div>
 
       {health.status !== 'stable' && <AttentionCallout health={health} />}
@@ -255,7 +254,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
 
       <div className="space-y-8">
         <Section title="Spend vs revenue" description="Meta ad spend and Shopify revenue for this client.">
-          <TrendOverlayChart data={dailyPoints} clientName={client.name} />
+          <TrendOverlayChart data={dailyPoints} />
         </Section>
 
         <Section

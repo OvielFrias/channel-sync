@@ -22,7 +22,6 @@ export interface DailyPoint {
 
 interface TrendOverlayChartProps {
   data: DailyPoint[];
-  clientName?: string;
 }
 
 const axisTick = { fill: 'var(--muted-foreground)', fontSize: 12 };
@@ -100,7 +99,7 @@ function ChartTooltip({
  * Spend bars (grey) + revenue line (accent blue) + dashed ROAS line on a right
  * axis. Bare chart — no card or border; callers place it inside a Section.
  */
-export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) {
+export function TrendOverlayChart({ data }: TrendOverlayChartProps) {
   const hasRoas = data.some((d) => d.roas > 0);
 
   if (data.length === 0) {
@@ -113,11 +112,6 @@ export function TrendOverlayChart({ data, clientName }: TrendOverlayChartProps) 
 
   return (
     <div>
-      {clientName && (
-        <p className="mb-3 text-xs text-muted-foreground">
-          Meta ad spend vs Shopify revenue &mdash; {clientName}
-        </p>
-      )}
       <div className="h-60 w-full sm:h-72">
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={data} margin={{ top: 8, right: 2, left: 0, bottom: 0 }}>

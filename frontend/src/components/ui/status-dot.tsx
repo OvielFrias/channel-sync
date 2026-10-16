@@ -10,17 +10,23 @@ const STATUS: Record<HealthStatus, { dot: string; label: string }> = {
 export interface StatusDotProps {
   status: HealthStatus
   label?: string
+  /** Coloured dot only; status text is exposed to screen readers. */
+  dotOnly?: boolean
   className?: string
 }
 
-export function StatusDot({ status, label, className }: StatusDotProps) {
+export function StatusDot({ status, label, dotOnly, className }: StatusDotProps) {
   const config = STATUS[status]
+  const statusLabel = label ?? config.label
   return (
     <span
-      className={cn("inline-flex items-center gap-2 whitespace-nowrap text-xs text-muted-foreground", className)}
+      className={cn(
+        "inline-flex items-center gap-2 whitespace-nowrap text-xs text-muted-foreground",
+        className,
+      )}
     >
       <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", config.dot)} />
-      {label ?? config.label}
+      {dotOnly ? <span className="sr-only">{statusLabel}</span> : statusLabel}
     </span>
   )
 }

@@ -91,6 +91,8 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+const MOBILE_TAB_ITEMS = NAV_ITEMS.filter((item) => item.label !== 'Integrations');
+
 const DEVELOPER_ITEM: NavItem = {
   label: 'Developer',
   icon: Terminal,
@@ -147,7 +149,7 @@ interface AccountRowProps {
 }
 
 function AccountRow({ onSwitchAccount }: AccountRowProps) {
-  const { user, isLoggedIn, logout } = useAuth();
+  const { user, isLoggedIn } = useAuth();
   const [seedDemo, { loading: seeding }] = useMutation(SEED_DEMO_DATA);
 
   if (!isLoggedIn) {
@@ -165,17 +167,9 @@ function AccountRow({ onSwitchAccount }: AccountRowProps) {
           {user?.email[0].toUpperCase()}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-medium" title={user?.email}>
-            {user?.email}
-          </div>
+          <div className="text-xs font-medium break-all">{user?.email}</div>
           <div className="text-[10px] text-muted-foreground">{user?.role}</div>
         </div>
-        <Button variant="ghost" size="icon-sm" aria-label="Switch account" onClick={onSwitchAccount}>
-          <UserRound className="size-4" />
-        </Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Log out" onClick={logout}>
-          <LogOut className="size-4" />
-        </Button>
       </div>
       {import.meta.env.DEV && (
         <Button
@@ -190,6 +184,26 @@ function AccountRow({ onSwitchAccount }: AccountRowProps) {
         </Button>
       )}
     </div>
+  );
+}
+
+function DesktopSidebarFooter({ onSwitchAccount }: AccountRowProps) {
+  const { logout } = useAuth();
+  return (
+    <>
+      <AccountRow onSwitchAccount={onSwitchAccount} />
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <ThemeToggle />
+        </div>
+        <Button variant="ghost" size="icon-sm" aria-label="Switch account" onClick={onSwitchAccount}>
+          <UserRound className="size-4" />
+        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Log out" onClick={logout}>
+          <LogOut className="size-4" />
+        </Button>
+      </div>
+    </>
   );
 }
 
@@ -231,8 +245,7 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
       </nav>
       <div className="mt-auto flex flex-col gap-3 border-t px-3 py-4">
         <DesktopNavLink item={DEVELOPER_ITEM} />
-        <ThemeToggle />
-        <AccountRow onSwitchAccount={onSwitchAccount} />
+        <DesktopSidebarFooter onSwitchAccount={onSwitchAccount} />
       </div>
     </aside>
   );
@@ -266,6 +279,7 @@ function MobileTabButton({ item }: { item: NavItem }) {
 
 function MoreSheet({ onSwitchAccount }: AccountRowProps) {
   const [open, setOpen] = useState(false);
+  const { logout } = useAuth();
 
   const rowClass =
     'flex items-center justify-between gap-2 py-3 text-sm text-foreground transition-colors hover:bg-muted/50';
@@ -296,8 +310,18 @@ function MoreSheet({ onSwitchAccount }: AccountRowProps) {
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
           </Link>
         </div>
-        <ThemeToggle />
         <AccountRow onSwitchAccount={onSwitchAccount} />
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <ThemeToggle />
+          </div>
+          <Button variant="ghost" size="icon-sm" aria-label="Switch account" onClick={onSwitchAccount}>
+            <UserRound className="size-4" />
+          </Button>
+          <Button variant="ghost" size="icon-sm" aria-label="Log out" onClick={logout}>
+            <LogOut className="size-4" />
+          </Button>
+        </div>
       </SheetContent>
     </Sheet>
   );
@@ -307,7 +331,7 @@ function MobileTabBar({ onSwitchAccount }: AccountRowProps) {
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 border-t bg-background lg:hidden">
       <div className="grid grid-cols-5 pb-[env(safe-area-inset-bottom)]">
-        {NAV_ITEMS.map((item) => (
+        {MOBILE_TAB_ITEMS.map((item) => (
           <MobileTabButton key={item.href} item={item} />
         ))}
         <MoreSheet onSwitchAccount={onSwitchAccount} />
@@ -324,7 +348,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       <DesktopSidebar onSwitchAccount={() => setAuthOpen(true)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileTopBar />
-        <main className="min-w-0 flex-1">{children}</main>
+        <main className="min-w-0 flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0">
+          {children}
+        </main>
       </div>
       <MobileTabBar onSwitchAccount={() => setAuthOpen(true)} />
       <AuthDialog isOpen={authOpen} onClose={() => setAuthOpen(false)} />
