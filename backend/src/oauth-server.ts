@@ -29,7 +29,7 @@ const shopifyInstall: Route = async (_req, res, url) => {
   // The nonce is kept in an HttpOnly cookie, so the callback must come back to the same browser (CSRF guard).
   const state = randomBytes(16).toString('hex');
   res.writeHead(302, {
-    Location: await buildAuthorizeUrl(shop, state),
+    Location: await buildAuthorizeUrl(url.searchParams, state),
     'Set-Cookie': `${SHOPIFY_STATE_COOKIE}=${state}; HttpOnly; Secure; SameSite=Lax; Path=/shopify; Max-Age=600`,
   }).end();
 };

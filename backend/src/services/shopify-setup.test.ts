@@ -101,7 +101,8 @@ beforeEach(() => {
 /** Runs the merchant's browser through /shopify/install and back to /shopify/callback. */
 async function install(shop: string, secret = SECRET) {
   const start = await realFetch(`${oauthBase}/shopify/install?shop=${shop}`, { redirect: 'manual' });
-  const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+  // An unknown store gets no install redirect; its callback is still checked on its own.
+  const state = start.status === 302 ? new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '' : 'direct-callback';
   const query = new URLSearchParams({ code: 'abc', shop, state, timestamp: '1' });
   const message = [...query].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, value]) => `${key}=${value}`).join('&');
   query.set('hmac', createHmac('sha256', secret).update(message).digest('hex'));
@@ -222,6 +223,51 @@ test('a failed timezone lookup keeps the install successful', async () => {
   const integration = await prisma.integration.findUniqueOrThrow({ where: { id: integrationId } });
   assert.equal(integration.sourceTimezone, 'America/Denver');
   assert.equal((await setupOf('offline-tz.myshopify.com')).status, 'connected');
+});
+
+/** Shopify's signed launch of the app's URL, as when the merchant installs from the Dev Dashboard. */
+function signedLaunch(shop: string, secret: string) {
+  const query = new URLSearchParams({ shop, timestamp: '2' });
+  query.set('hmac', createHmac('sha256', secret).update(`shop=${shop}&timestamp=2`).digest('hex'));
+  return realFetch(`${oauthBase}/shopify/install?${query}`, { redirect: 'manual' });
+}
+
+test('a store registered under its admin handle is moved to the domain Shopify signs for', async () => {
+  // admin.shopify.com/store/stacked-9937 is the admin handle; the store's permanent domain is ikvfjn-te.
+  const integrationId = (await register('owner', 'client-a', 'admin.shopify.com/store/stacked-9937', 'shpss_stacked')).data.registerShopifyStore.integrationId;
+  await register('owner', 'client-a', 'other-pending', 'shpss_other');
+
+  const launch = await signedLaunch('ikvfjn-te.myshopify.com', 'shpss_stacked');
+  assert.equal(launch.status, 302);
+  assert.match(launch.headers.get('location') ?? '', /^https:\/\/ikvfjn-te\.myshopify\.com\/admin\/oauth\/authorize\?/);
+  assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id: integrationId } })).sourceAccountId, 'ikvfjn-te.myshopify.com');
+
+  assert.equal((await install('ikvfjn-te.myshopify.com', 'shpss_stacked')).searchParams.get('shopify'), 'connected');
+  assert.equal((await setupOf('ikvfjn-te.myshopify.com')).status, 'connected');
+  assert.equal(await setupOf('stacked-9937.myshopify.com'), undefined);
+  // The other waiting setup is untouched.
+  assert.equal((await setupOf('other-pending.myshopify.com')).status, 'awaiting_install');
+});
+
+test('only a waiting setup whose secret signed the request is moved', async () => {
+  const pending = (await register('owner', 'client-a', 'guess-one', 'shpss_guess')).data.registerShopifyStore.integrationId;
+  // Unsigned, or signed with a secret no setup has: refused, nothing moves.
+  assert.equal((await realFetch(`${oauthBase}/shopify/install?shop=real-one.myshopify.com`)).status, 404);
+  assert.equal((await signedLaunch('real-one.myshopify.com', 'shpss_unknown')).status, 404);
+  assert.deepEqual(Object.fromEntries((await install('real-one.myshopify.com', 'shpss_unknown')).searchParams),
+    { shopify: 'error', reason: 'not_registered', shop: 'real-one.myshopify.com' });
+  assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id: pending } })).sourceAccountId, 'guess-one.myshopify.com');
+
+  // A connected store keeps its domain even if its secret signs a request for another shop.
+  await install('guess-one.myshopify.com', 'shpss_guess');
+  assert.equal((await signedLaunch('somewhere-else.myshopify.com', 'shpss_guess')).status, 404);
+  assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id: pending } })).sourceAccountId, 'guess-one.myshopify.com');
+
+  // An address that already has its own setup is never taken over.
+  const first = (await register('owner', 'client-a', 'twin-a', 'shpss_twin')).data.registerShopifyStore.integrationId;
+  await prisma.integration.create({ data: { clientId: 'client-b', platform: 'shopify', sourceAccountId: 'twin-b.myshopify.com', sourceTimezone: 'UTC' } });
+  assert.equal((await signedLaunch('twin-b.myshopify.com', 'shpss_twin')).status, 404);
+  assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id: first } })).sourceAccountId, 'twin-a.myshopify.com');
 });
 
 test('callback errors send the browser back to the app with a reason', async () => {

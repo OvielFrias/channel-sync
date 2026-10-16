@@ -15,7 +15,8 @@ export function isValidShopDomain(shop: string): boolean {
 /**
  * Accepts what people paste for a store ("my-store", "my-store.myshopify.com",
  * "https://my-store.myshopify.com/", "admin.shopify.com/store/my-store") and returns
- * "my-store.myshopify.com", or null when it is not a store address.
+ * "my-store.myshopify.com", or null when it is not a store address. The admin handle is
+ * only a guess at the permanent domain; resolveStoreApp corrects it at install.
  */
 export function normalizeShopDomain(input: string): string | null {
   const text = input.trim().toLowerCase().replace(/^https?:\/\//, '');
@@ -63,10 +64,36 @@ async function findStoreApp(shop: string) {
     where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
     include: { shopifyCredential: true },
   });
-  if (!integration?.enabled || !integration.shopifyCredential) {
-    throw new StoreNotRegisteredError('No enabled Shopify app is registered for ' + shop);
+  return integration?.enabled ? integration.shopifyCredential : null;
+}
+
+/**
+ * Finds the app for a request Shopify signed. A store's admin address
+ * (admin.shopify.com/store/<handle>) often differs from its permanent myshopify.com
+ * domain, so a store can be registered under the wrong one. When the shop is unknown,
+ * the setup still waiting for its install whose secret validates the signature is that
+ * store's app: only Shopify and the app holder know the secret. That setup is moved to
+ * the real domain. Unsigned requests, and connected stores, are only matched by domain.
+ */
+async function resolveStoreApp(query: URLSearchParams) {
+  const shop = query.get('shop') ?? '';
+  const known = await findStoreApp(shop);
+  if (known) return known;
+  if (query.get('hmac') && !await prisma.integration.findUnique({
+    where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } }, select: { id: true },
+  })) {
+    const waiting = await prisma.shopifyCredential.findMany({
+      where: { encryptedAccessToken: null, integration: { platform: 'shopify', enabled: true } },
+    });
+    const matches = waiting.filter(credential => isValidShopifyHmac(query, decryptSecret(credential.encryptedClientSecret)));
+    if (matches.length === 1) {
+      const [credential] = matches;
+      await prisma.integration.update({ where: { id: credential.integrationId }, data: { sourceAccountId: shop } });
+      console.info(`Shopify setup ${credential.integrationId} moved to the store's permanent domain ${shop}`);
+      return credential;
+    }
   }
-  return integration.shopifyCredential;
+  throw new StoreNotRegisteredError('No enabled Shopify app is registered for ' + shop);
 }
 
 /**
@@ -97,8 +124,10 @@ export async function registerShopifyApp(input: {
   });
 }
 
-export async function buildAuthorizeUrl(shop: string, state: string): Promise<string> {
-  const credential = await findStoreApp(shop);
+/** `query` is the install request: just `shop` from our own link, or Shopify's signed launch parameters. */
+export async function buildAuthorizeUrl(query: URLSearchParams, state: string): Promise<string> {
+  const shop = query.get('shop') ?? '';
+  const credential = await resolveStoreApp(query);
   const redirect = redirectUri('shopify');
   if (!redirect) throw new Error('API_PUBLIC_URL is not set');
   return `https://${shop}/admin/oauth/authorize?` + new URLSearchParams({
@@ -120,7 +149,7 @@ export function isValidShopifyHmac(query: URLSearchParams, clientSecret: string)
 export async function completeInstall(query: URLSearchParams): Promise<string> {
   const shop = query.get('shop') ?? '';
   if (!isValidShopDomain(shop)) throw new Error('Invalid shop domain');
-  const credential = await findStoreApp(shop);
+  const credential = await resolveStoreApp(query);
   const clientSecret = decryptSecret(credential.encryptedClientSecret);
   if (!isValidShopifyHmac(query, clientSecret)) throw new Error('Invalid Shopify signature');
 

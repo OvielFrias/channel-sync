@@ -171,7 +171,7 @@ export function ShopifySetupWizard({ client, resumeShop, onClose }: Props) {
                 <p className={`mt-1.5 text-[11px] ${shop ? 'text-[#7ff0bd]' : 'text-[#5d6d8a]'}`}>
                   {shop ? `Will connect ${shop}` : shopInput.trim()
                     ? 'That does not look like a store address. Use the .myshopify.com address, not a custom domain.'
-                    : "Paste the store's .myshopify.com address or its admin URL."}
+                    : "Paste the store's .myshopify.com address (Shopify admin > Settings > Domains). An admin URL also works; if its name differs from the .myshopify.com address, ChannelSync corrects it when the app is installed."}
                 </p>
               </div>
               {setup && <Note>This store is already set up for {client.name}. Continuing picks up where it left off.</Note>}

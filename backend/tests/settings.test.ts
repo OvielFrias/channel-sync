@@ -127,11 +127,11 @@ test('the Shopify authorize link uses the configured redirect URI', async () => 
   await registerShopifyApp({ clientId: 'client-a', shop: 'test-store.myshopify.com', sourceTimezone: 'UTC', appClientId: 'app', appClientSecret: 's' });
   for (const [name, base] of [['API_PUBLIC_URL', 'https://api.example.test'], ['SHOPIFY_OAUTH_PUBLIC_URL', 'https://legacy.example.test']]) {
     process.env[name] = base;
-    const authorize = new URL(await buildAuthorizeUrl('test-store.myshopify.com', 'state'));
+    const authorize = new URL(await buildAuthorizeUrl(new URLSearchParams({ shop: 'test-store.myshopify.com' }), 'state'));
     assert.equal(authorize.searchParams.get('redirect_uri'), base + '/shopify/callback');
     delete process.env[name];
   }
-  await assert.rejects(buildAuthorizeUrl('test-store.myshopify.com', 'state'), /API_PUBLIC_URL is not set/);
+  await assert.rejects(buildAuthorizeUrl(new URLSearchParams({ shop: 'test-store.myshopify.com' }), 'state'), /API_PUBLIC_URL is not set/);
 });
 
 test('FRONTEND_ORIGIN limits browser access to the GraphQL API', async () => {
