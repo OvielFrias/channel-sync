@@ -1,13 +1,15 @@
 import type { Client, HealthStatus } from '../types';
+import { money, ratioText } from '../lib/dateRange';
 
 export interface ClientDataCard {
   client: Client;
   status: HealthStatus;
   statusLabel: string;
-  roas: number;
-  cpa: number;
-  spend: number;
-  revenue: number;
+  currency: string | null;
+  roas: number | null;
+  cpa: number | null;
+  spend: number | null;
+  revenue: number | null;
   note: string;
 }
 
@@ -15,14 +17,6 @@ interface ClientHealthGridProps {
   clients: ClientDataCard[];
   selectedClientId: string | null;
   onSelectClient: (clientId: string) => void;
-}
-
-function formatCurrency(n: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  }).format(n);
 }
 
 export function ClientHealthGrid({
@@ -45,7 +39,7 @@ export function ClientHealthGrid({
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      {clients.map(({ client, status, statusLabel, roas, cpa, spend, revenue, note }) => {
+      {clients.map(({ client, status, statusLabel, currency, roas, cpa, spend, revenue, note }) => {
         const isSelected = selectedClientId === client.id;
 
         const pillStyles = {
@@ -88,7 +82,7 @@ export function ClientHealthGrid({
                   ROAS
                 </div>
                 <div className="text-sm font-bold text-white tabular-nums">
-                  {roas > 0 ? `${roas.toFixed(2)}x` : '—'}
+                  {ratioText(roas)}
                 </div>
               </div>
               <div>
@@ -96,7 +90,7 @@ export function ClientHealthGrid({
                   CPA
                 </div>
                 <div className="text-sm font-bold text-white tabular-nums">
-                  {cpa > 0 ? `$${cpa.toFixed(2)}` : '—'}
+                  {money(cpa, currency)}
                 </div>
               </div>
               <div>
@@ -104,15 +98,15 @@ export function ClientHealthGrid({
                   Spend
                 </div>
                 <div className="text-xs font-semibold text-[#8b9cba] tabular-nums">
-                  {formatCurrency(spend)}
+                  {money(spend, currency, 0)}
                 </div>
               </div>
               <div>
                 <div className="text-[10px] uppercase tracking-wider text-[#8b9cba]">
-                  Revenue
+                  Net Sales
                 </div>
                 <div className="text-xs font-semibold text-[#7ff0bd] tabular-nums">
-                  {formatCurrency(revenue)}
+                  {money(revenue, currency, 0)}
                 </div>
               </div>
             </div>

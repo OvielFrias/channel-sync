@@ -23,7 +23,6 @@ function ChannelSyncApp() {
     return path === '/shopify' ? 'shopify' : path === '/settings' ? 'settings' : 'overview';
   });
   const [timeRange, setTimeRange] = useState<TimeRange>('30');
-  const [isMockData, setIsMockData] = useState(true);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -113,8 +112,6 @@ function ChannelSyncApp() {
           timeRange={timeRange}
           onTimeRangeChange={setTimeRange}
           onRefresh={handleRefresh}
-          isMockData={isMockData}
-          onToggleMockData={() => setIsMockData(!isMockData)}
         />
 
         {/* Dynamic View Content */}
@@ -122,7 +119,6 @@ function ChannelSyncApp() {
           {activeTab === 'overview' && (
             <OverviewView
               timeRange={timeRange}
-              isMockData={isMockData}
               onSelectTab={setActiveTab}
               rules={rules}
               onChangeRules={setRules}

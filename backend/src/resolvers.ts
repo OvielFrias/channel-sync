@@ -1,6 +1,7 @@
 import { clientQueries, clientMutations } from './client-resolvers.js';
 import { shopifyQueries, shopifyMutations } from './shopify-resolvers.js';
 import { metaQueries, metaMutations } from './meta-resolvers.js';
+import { trendQueries } from './trends-resolvers.js';
 import { organizationQueries, organizationMutations } from './organization-resolvers.js';
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
 import { GraphQLError } from 'graphql';
@@ -50,6 +51,7 @@ export const resolvers = {
     ...clientQueries,
     ...shopifyQueries,
     ...metaQueries,
+    ...trendQueries,
     ...organizationQueries,
     ...settingsQueries,
     me: async (_: unknown, __: unknown, ctx: Context) => {

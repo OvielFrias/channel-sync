@@ -181,6 +181,22 @@ export const typeDefs = /* GraphQL */ `
     cvr: Float
   }
 
+  # One day (or, with day null, the whole range) summed across integrations in one currency.
+  # A metric no integration reported is null, never zero. Ratios are computed on read.
+  type TrendPoint {
+    day: String
+    metaSpend: Float
+    metaLinkClicks: Float
+    metaConversions: Float
+    metaConversionValue: Float
+    shopifyNetSales: Float
+    shopifyOrders: Int
+    roas: Float
+    mer: Float
+    cpa: Float
+  }
+  type TrendSeries { currency: String days: [TrendPoint!]! total: TrendPoint! }
+
   type Query {
     clients(limit: Int, after: ID): [Client!]!
     clientNotes(clientId: ID!, from: String!, to: String!): [ClientNote!]!
@@ -202,6 +218,7 @@ export const typeDefs = /* GraphQL */ `
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
+    clientTrends(clientId: ID, from: String!, to: String!): [TrendSeries!]!
   }
 
   type Mutation {

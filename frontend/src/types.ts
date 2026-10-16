@@ -94,6 +94,26 @@ export interface MetaAdsInsight {
   isMock: boolean;
 }
 
+// One day (day null = the whole range) summed in one currency. Null means no integration reported it.
+export interface TrendPoint {
+  day: string | null;
+  metaSpend: number | null;
+  metaLinkClicks: number | null;
+  metaConversions: number | null;
+  metaConversionValue: number | null;
+  shopifyNetSales: number | null;
+  shopifyOrders: number | null;
+  roas: number | null;
+  mer: number | null;
+  cpa: number | null;
+}
+
+export interface TrendSeries {
+  currency: string | null;
+  days: TrendPoint[];
+  total: TrendPoint;
+}
+
 export interface ShopifyOrder {
   id: string;
   name: string;
