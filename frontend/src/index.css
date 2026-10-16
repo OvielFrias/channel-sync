@@ -56,46 +56,46 @@
 }
 
 .dark {
-  --background: oklch(0.141 0 0);
+  --background: oklch(0.235 0 0);
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0.185 0 0);
+  --card: oklch(0.27 0 0);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.185 0 0);
+  --popover: oklch(0.27 0 0);
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.985 0 0);
-  --primary-foreground: oklch(0.145 0 0);
-  --secondary: oklch(0.274 0 0);
+  --primary-foreground: oklch(0.235 0 0);
+  --secondary: oklch(0.32 0 0);
   --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.274 0 0);
-  --muted-foreground: oklch(0.705 0 0);
-  --accent: oklch(0.274 0 0);
+  --muted: oklch(0.32 0 0);
+  --muted-foreground: oklch(0.74 0 0);
+  --accent: oklch(0.32 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --accent-blue: oklch(0.68 0.14 255);
   --destructive: oklch(0.68 0.15 24);
   --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 16%);
+  --border: oklch(1 0 0 / 13%);
+  --input: oklch(1 0 0 / 18%);
   --ring: var(--accent-blue);
 
   --success: oklch(0.72 0.12 156);
-  --success-foreground: oklch(0.145 0 0);
+  --success-foreground: oklch(0.235 0 0);
   --warning: oklch(0.79 0.12 70);
-  --warning-foreground: oklch(0.145 0 0);
+  --warning-foreground: oklch(0.235 0 0);
 
   --chart-1: var(--accent-blue);
   --chart-2: oklch(0.65 0.1 178);
   --chart-3: oklch(0.73 0.11 76);
   --chart-4: oklch(0.62 0.13 293);
   --chart-5: oklch(0.62 0.14 16);
-  --chart-muted: oklch(0.37 0.013 286);
+  --chart-muted: oklch(0.45 0 0);
 
-  --sidebar: oklch(0.141 0 0);
+  --sidebar: oklch(0.235 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.985 0 0);
-  --sidebar-primary-foreground: oklch(0.145 0 0);
-  --sidebar-accent: oklch(0.274 0 0);
+  --sidebar-primary-foreground: oklch(0.235 0 0);
+  --sidebar-accent: oklch(0.32 0 0);
   --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 12%);
+  --sidebar-border: oklch(1 0 0 / 13%);
   --sidebar-ring: var(--accent-blue);
 }
 
