@@ -1,4 +1,5 @@
 import type { Client, HealthStatus, ThresholdRules } from '@/types';
+import { formatCurrency } from '@/lib/utils';
 
 export interface ClientHealth {
   client: Client;
@@ -10,6 +11,7 @@ export interface ClientHealth {
   stockDays: number;
   note: string;
   breaches: { roas: boolean; cpa: boolean; stock: boolean };
+  reasons: string[];
 }
 
 // Deterministic simulated health per client so every screen agrees on the story.
@@ -43,6 +45,17 @@ export function evaluateClients(clients: Client[], rules: ThresholdRules): Clien
     const status: HealthStatus =
       breaches.roas || breaches.cpa ? 'bad' : breaches.stock ? 'warn' : 'stable';
 
-    return { client, status, roas, cpa, spend, revenue, stockDays, note, breaches };
+    const reasons: string[] = [];
+    if (breaches.roas) reasons.push(`ROAS ${roas}x is below the 2.0x floor`);
+    if (breaches.cpa) {
+      reasons.push(`CPA ${formatCurrency(cpa, 2)} is above your ${formatCurrency(rules.cpaCeiling)} ceiling`);
+    }
+    if (breaches.stock) {
+      reasons.push(
+        `Top SKU runs out in ${stockDays} day${stockDays === 1 ? '' : 's'} (alert at ${rules.stockDays})`,
+      );
+    }
+
+    return { client, status, roas, cpa, spend, revenue, stockDays, note, breaches, reasons };
   });
 }

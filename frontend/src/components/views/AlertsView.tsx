@@ -1,17 +1,13 @@
 import { useQuery } from '@apollo/client/react';
 import { GET_CLIENTS } from '@/lib/graphql';
-import type { Client, ThresholdRules } from '@/types';
+import type { Client } from '@/types';
 import { formatCurrency } from '@/lib/utils';
 import { evaluateClients } from '@/lib/client-health';
+import { useRules } from '@/context/RulesContext';
 import { ThresholdRulesCard } from '@/components/ThresholdRulesCard';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatusBadge } from '@/components/ui/status-badge';
-
-interface RulesViewProps {
-  rules: ThresholdRules;
-  onChangeRules: (rules: ThresholdRules) => void;
-}
 
 function RuleValue({
   label,
@@ -36,7 +32,8 @@ function RuleValue({
   );
 }
 
-export function RulesView({ rules, onChangeRules }: RulesViewProps) {
+export function AlertsView() {
+  const { rules, setRules } = useRules();
   const { data } = useQuery<{ clients: Client[] }>(GET_CLIENTS);
   const evaluated = evaluateClients(data?.clients ?? [], rules);
 
@@ -44,7 +41,7 @@ export function RulesView({ rules, onChangeRules }: RulesViewProps) {
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
         <div className="lg:col-span-2">
-          <ThresholdRulesCard rules={rules} onChangeRules={onChangeRules} />
+          <ThresholdRulesCard rules={rules} onChangeRules={setRules} />
         </div>
 
         <Card className="lg:col-span-3">

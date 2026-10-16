@@ -2,90 +2,101 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+  Swiss / Stripe-like tokens. Light is the default; dark is neutral zinc-950
+  (never navy or blue-tinted). Primary = foreground: buttons are black on
+  light, white on dark. --accent-blue is reserved for links, focus rings,
+  selected states and the primary chart series.
+*/
 :root {
-  --radius: 0.625rem;
+  --radius: 0.375rem;
 
   --background: oklch(1 0 0);
-  --foreground: oklch(0.141 0.005 285.823);
+  --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.141 0.005 285.823);
+  --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.141 0.005 285.823);
-  --primary: oklch(0.21 0.006 285.885);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.145 0 0);
   --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.552 0.016 285.938);
-  --accent: oklch(0.967 0.001 286.375);
-  --accent-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.577 0.245 27.325);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.145 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.552 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.145 0 0);
+  --accent-blue: oklch(0.55 0.17 255);
+  --destructive: oklch(0.58 0.19 27);
   --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.92 0.004 286.32);
-  --input: oklch(0.92 0.004 286.32);
-  --ring: oklch(0.705 0.015 286.067);
+  --border: oklch(0.92 0 0);
+  --input: oklch(0.92 0 0);
+  --ring: var(--accent-blue);
 
-  --success: oklch(0.6 0.14 156);
+  --success: oklch(0.6 0.12 156);
   --success-foreground: oklch(0.985 0 0);
-  --warning: oklch(0.75 0.15 78);
-  --warning-foreground: oklch(0.21 0.006 285.885);
+  --warning: oklch(0.68 0.12 70);
+  --warning-foreground: oklch(0.145 0 0);
 
-  --chart-1: oklch(0.6 0.19 255);
-  --chart-2: oklch(0.63 0.13 178);
-  --chart-3: oklch(0.74 0.15 76);
-  --chart-4: oklch(0.58 0.2 293);
-  --chart-5: oklch(0.61 0.21 16);
+  --chart-1: var(--accent-blue);
+  --chart-2: oklch(0.55 0.1 178);
+  --chart-3: oklch(0.63 0.11 76);
+  --chart-4: oklch(0.5 0.13 293);
+  --chart-5: oklch(0.52 0.14 16);
+  --chart-muted: oklch(0.93 0 0);
 
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.141 0.005 285.823);
-  --sidebar-primary: oklch(0.21 0.006 285.885);
+  /* Kept for legacy consumers: sidebar now shares the page background. */
+  --sidebar: oklch(1 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.145 0 0);
   --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.967 0.001 286.375);
-  --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
-  --sidebar-border: oklch(0.92 0.004 286.32);
-  --sidebar-ring: oklch(0.705 0.015 286.067);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.145 0 0);
+  --sidebar-border: oklch(0.92 0 0);
+  --sidebar-ring: var(--accent-blue);
 }
 
 .dark {
-  --background: oklch(0.141 0.005 285.823);
+  --background: oklch(0.141 0 0);
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0.21 0.006 285.885);
+  --card: oklch(0.185 0 0);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.21 0.006 285.885);
+  --popover: oklch(0.185 0 0);
   --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.92 0.004 286.32);
-  --primary-foreground: oklch(0.21 0.006 285.885);
-  --secondary: oklch(0.274 0.006 286.033);
+  --primary: oklch(0.985 0 0);
+  --primary-foreground: oklch(0.145 0 0);
+  --secondary: oklch(0.274 0 0);
   --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.274 0.006 286.033);
-  --muted-foreground: oklch(0.705 0.015 286.067);
-  --accent: oklch(0.274 0.006 286.033);
+  --muted: oklch(0.274 0 0);
+  --muted-foreground: oklch(0.705 0 0);
+  --accent: oklch(0.274 0 0);
   --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
+  --accent-blue: oklch(0.68 0.14 255);
+  --destructive: oklch(0.68 0.15 24);
   --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.552 0.016 285.938);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 16%);
+  --ring: var(--accent-blue);
 
-  --success: oklch(0.72 0.15 156);
-  --success-foreground: oklch(0.141 0.005 285.823);
-  --warning: oklch(0.8 0.14 78);
-  --warning-foreground: oklch(0.141 0.005 285.823);
+  --success: oklch(0.72 0.12 156);
+  --success-foreground: oklch(0.145 0 0);
+  --warning: oklch(0.79 0.12 70);
+  --warning-foreground: oklch(0.145 0 0);
 
-  --chart-1: oklch(0.68 0.17 255);
-  --chart-2: oklch(0.72 0.13 178);
-  --chart-3: oklch(0.8 0.14 78);
-  --chart-4: oklch(0.7 0.18 293);
-  --chart-5: oklch(0.7 0.19 16);
+  --chart-1: var(--accent-blue);
+  --chart-2: oklch(0.65 0.1 178);
+  --chart-3: oklch(0.73 0.11 76);
+  --chart-4: oklch(0.62 0.13 293);
+  --chart-5: oklch(0.62 0.14 16);
+  --chart-muted: oklch(0.3 0 0);
 
-  --sidebar: oklch(0.21 0.006 285.885);
+  --sidebar: oklch(0.141 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.985 0 0);
-  --sidebar-primary-foreground: oklch(0.21 0.006 285.885);
-  --sidebar-accent: oklch(0.274 0.006 286.033);
+  --sidebar-primary-foreground: oklch(0.145 0 0);
+  --sidebar-accent: oklch(0.274 0 0);
   --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.552 0.016 285.938);
+  --sidebar-border: oklch(1 0 0 / 12%);
+  --sidebar-ring: var(--accent-blue);
 }
 
 @theme inline {
@@ -103,6 +114,7 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-accent-blue: var(--accent-blue);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
@@ -117,6 +129,7 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  --color-chart-muted: var(--chart-muted);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -126,8 +139,8 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 
@@ -176,7 +189,8 @@
 }
 
 /* Native range inputs with accent-color paint past the track on Chromium; these
-   rules keep the fill inside the track and the thumb inside the card. */
+   rules keep the fill inside the track and the thumb inside the card. Fill and
+   thumb use the foreground colour, the track remainder the border colour. */
 .threshold-range {
   -webkit-appearance: none;
   appearance: none;
@@ -192,22 +206,22 @@
 }
 
 .threshold-range:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--primary);
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--accent-blue);
 }
 
 .threshold-range:focus-visible::-moz-range-thumb {
-  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--primary);
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--accent-blue);
 }
 
 .threshold-range::-webkit-slider-runnable-track {
-  height: 6px;
-  border-radius: 3px;
+  height: 4px;
+  border-radius: 2px;
   background: linear-gradient(
     to right,
-    var(--primary) 0%,
-    var(--primary) var(--range-pct, 50%),
-    var(--muted) var(--range-pct, 50%),
-    var(--muted) 100%
+    var(--foreground) 0%,
+    var(--foreground) var(--range-pct, 50%),
+    var(--border) var(--range-pct, 50%),
+    var(--border) 100%
   );
 }
 
@@ -215,22 +229,22 @@
   -webkit-appearance: none;
   width: 14px;
   height: 14px;
-  margin-top: -4px;
+  margin-top: -5px;
   border: 2px solid var(--background);
   border-radius: 50%;
-  background: var(--primary);
+  background: var(--foreground);
 }
 
 .threshold-range::-moz-range-track {
-  height: 6px;
-  border-radius: 3px;
-  background: var(--muted);
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
 }
 
 .threshold-range::-moz-range-progress {
-  height: 6px;
-  border-radius: 3px;
-  background: var(--primary);
+  height: 4px;
+  border-radius: 2px;
+  background: var(--foreground);
 }
 
 .threshold-range::-moz-range-thumb {
@@ -238,5 +252,5 @@
   height: 14px;
   border: 2px solid var(--background);
   border-radius: 50%;
-  background: var(--primary);
+  background: var(--foreground);
 }

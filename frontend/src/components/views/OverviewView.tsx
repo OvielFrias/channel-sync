@@ -2,9 +2,11 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { ArrowRight, Users } from 'lucide-react';
 import { GET_CLIENTS, GET_META_INSIGHTS } from '@/lib/graphql';
-import type { ActiveTab, AlertItem, Client, MetaAdsInsight, ThresholdRules } from '@/types';
+import type { AlertItem, Client, MetaAdsInsight, ThresholdRules } from '@/types';
 import { cn, formatCurrency } from '@/lib/utils';
 import { evaluateClients, type ClientHealth } from '@/lib/client-health';
+import { useRules } from '@/context/RulesContext';
+import { navigate } from '@/lib/router';
 import { KpiStrip } from '@/components/KpiStrip';
 import { ClientHealthGrid } from '@/components/ClientHealthGrid';
 import { TrendOverlayChart, type DailyPoint } from '@/components/TrendOverlayChart';
@@ -20,13 +22,6 @@ import {
 } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
-
-interface OverviewViewProps {
-  onSelectTab: (tab: ActiveTab) => void;
-  rules: ThresholdRules;
-  onChangeRules: (rules: ThresholdRules) => void;
-  onAddClient: () => void;
-}
 
 function ActiveRulesCard({ rules, onAdjust }: { rules: ThresholdRules; onAdjust: () => void }) {
   const rows: [string, string][] = [
@@ -59,7 +54,8 @@ function ActiveRulesCard({ rules, onAdjust }: { rules: ThresholdRules; onAdjust:
   );
 }
 
-export function OverviewView({ onSelectTab, rules, onAddClient }: OverviewViewProps) {
+export function OverviewView() {
+  const { rules } = useRules();
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
 
   const { data: clientsData, loading: clientsLoading, error: clientsError } = useQuery<{
@@ -211,7 +207,7 @@ export function OverviewView({ onSelectTab, rules, onAddClient }: OverviewViewPr
             ? 'Seed demo data from the sidebar, or add a client to get started.'
             : 'Add a client, or ask your administrator to assign you access.'
         }
-        action={<Button onClick={onAddClient}>Add a client</Button>}
+        action={<Button onClick={() => navigate('/clients')}>Add a client</Button>}
       />
     );
   }
@@ -248,7 +244,7 @@ export function OverviewView({ onSelectTab, rules, onAddClient }: OverviewViewPr
 
         <div className="space-y-6">
           <AlertsFeed alerts={alerts} />
-          <ActiveRulesCard rules={rules} onAdjust={() => onSelectTab('rules')} />
+          <ActiveRulesCard rules={rules} onAdjust={() => navigate('/alerts')} />
         </div>
       </div>
     </div>

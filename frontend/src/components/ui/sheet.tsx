@@ -43,7 +43,7 @@ function SheetContent({
       <SheetPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          "fixed z-50 flex flex-col gap-4 bg-sidebar p-4 shadow-lg transition-transform duration-200 ease-in-out",
+          "fixed z-50 flex flex-col gap-4 bg-background p-4 transition-transform duration-200 ease-in-out",
           sideClasses[side],
           className
         )}

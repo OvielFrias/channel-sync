@@ -8,11 +8,14 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 interface SignInFormProps {
   onSuccess?: () => void;
+  /** Optional controlled mode; uncontrolled defaults to sign in. */
+  mode?: 'signin' | 'signup';
 }
 
-export function SignInForm({ onSuccess }: SignInFormProps) {
+export function SignInForm({ onSuccess, mode: modeProp }: SignInFormProps) {
   const { login, signup, loginDemo, error } = useAuth();
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [ownMode] = useState<'signin' | 'signup'>('signin');
+  const mode = modeProp ?? ownMode;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -48,16 +51,9 @@ export function SignInForm({ onSuccess }: SignInFormProps) {
   };
 
   return (
-    <div className="space-y-4">
-      <Tabs value={mode} onValueChange={(value) => setMode(value as 'signin' | 'signup')}>
-        <TabsList className="grid w-full grid-cols-2">
-          <TabsTrigger value="signin">Sign in</TabsTrigger>
-          <TabsTrigger value="signup">Sign up</TabsTrigger>
-        </TabsList>
-      </Tabs>
-
+    <div className="space-y-5">
       {message && (
-        <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <p className="rounded-md border border-destructive/30 px-3 py-2 text-xs text-destructive">
           {message}
         </p>
       )}
@@ -121,6 +117,53 @@ export function SignInForm({ onSuccess }: SignInFormProps) {
           Account manager
         </Button>
       </div>
+    </div>
+  );
+}
+
+function ThemeTabs({ mode, onModeChange }: { mode: 'signin' | 'signup'; onModeChange: (mode: 'signin' | 'signup') => void }) {
+  return (
+    <Tabs value={mode} onValueChange={(value) => onModeChange(value as 'signin' | 'signup')}>
+      <TabsList className="grid w-full grid-cols-2">
+        <TabsTrigger value="signin">Sign in</TabsTrigger>
+        <TabsTrigger value="signup">Sign up</TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
+}
+
+/** Centered narrow sign-in column on a plain background — no card, no shadow. */
+export function SignInScreen() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+      <div className="w-full max-w-xs py-12">
+        <div className="mb-8 space-y-4 text-center">
+          <div className="flex justify-center">
+            <span className="flex items-center gap-2">
+              <span aria-hidden className="size-2.5 rounded-[3px] bg-foreground" />
+              <span className="text-sm font-semibold tracking-tight">ChannelSync</span>
+            </span>
+          </div>
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight">Sign in to ChannelSync</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Use your agency account or a demo account to continue.
+            </p>
+          </div>
+        </div>
+        <SignInScreenForm />
+      </div>
+    </div>
+  );
+}
+
+/** Sign-in form plus the sign in / sign up mode toggle used on the sign-in screen. */
+function SignInScreenForm() {
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  return (
+    <div className="space-y-5">
+      <ThemeTabs mode={mode} onModeChange={setMode} />
+      <SignInForm mode={mode} />
     </div>
   );
 }
