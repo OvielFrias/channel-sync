@@ -8,6 +8,7 @@ import { evaluateClients, type ClientHealth } from '@/lib/client-health';
 import { useRules } from '@/context/RulesContext';
 import { navigate } from '@/lib/router';
 import { PageHeader } from '@/components/ui/page-header';
+import { Page, PageBody } from '@/components/ui/page-layout';
 import { Section } from '@/components/ui/section';
 import { StatStrip } from '@/components/ui/stat-strip';
 import { StatusDot } from '@/components/ui/status-dot';
@@ -15,8 +16,17 @@ import { Link } from '@/components/ui/link';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { TrendOverlayChart, type DailyPoint } from '@/components/TrendOverlayChart';
 import { AlertFeed, buildAlerts } from '@/components/AlertsFeed';
+import { PortfolioMix } from '@/components/PortfolioMix';
 
 const STATUS_ORDER = { bad: 0, warn: 1, stable: 2 } as const;
 
@@ -25,6 +35,28 @@ function primaryMetric(health: ClientHealth) {
   if (health.breaches.cpa) return formatCurrency(health.cpa, 2);
   if (health.breaches.roas) return `${health.roas.toFixed(2)}x`;
   return `${health.stockDays}d`;
+}
+
+/** Mono metric, tinted when it breaches a rule (warning tone for stock runway). */
+function Metric({
+  value,
+  breached,
+  tone = 'destructive',
+}: {
+  value: string;
+  breached: boolean;
+  tone?: 'destructive' | 'warning';
+}) {
+  return (
+    <span
+      className={
+        'font-mono tabular-nums' +
+        (breached ? (tone === 'warning' ? ' text-warning' : ' text-destructive') : '')
+      }
+    >
+      {value}
+    </span>
+  );
 }
 
 function RowLink({
@@ -129,7 +161,7 @@ export function OverviewView() {
 
   if (clientsError) {
     return (
-      <div>
+      <Page>
         <PageHeader title="Overview" />
         <Section title="Clients">
           <p className="text-sm text-destructive">{clientsError.message}</p>
@@ -139,7 +171,7 @@ export function OverviewView() {
               : 'Try refreshing. If client data remains unavailable, contact your administrator.'}
           </p>
         </Section>
-      </div>
+      </Page>
     );
   }
 
@@ -160,7 +192,7 @@ export function OverviewView() {
   }
 
   return (
-    <div className="space-y-8">
+    <Page>
       <PageHeader
         title={title}
         description={`Based on your rules: ROAS drop ${rules.roasDrop}% · CPA ceiling ${formatCurrency(rules.cpaCeiling)} · Stock ${rules.stockDays} days`}
@@ -171,83 +203,148 @@ export function OverviewView() {
         }
       />
 
-      {attentionCount > 0 && (
-        <Section title="Needs attention">
-          <ul className="divide-y">
-            {attention.map((c) => (
-              <li key={c.client.id}>
-                <RowLink href={`/clients/${c.client.id}`} className="gap-3 py-3">
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-2.5">
-                      <StatusDot status={c.status} dotOnly />
-                      <span className="truncate text-sm font-medium">{c.client.name}</span>
-                    </span>
-                    <span className="mt-0.5 block pl-4 text-xs text-muted-foreground">
-                      {c.reasons.join(' · ')}
-                    </span>
-                  </span>
-                  <span className="hidden w-16 shrink-0 text-right font-mono text-sm tabular-nums sm:block">
-                    {primaryMetric(c)}
-                  </span>
-                </RowLink>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
+      <StatStrip
+        items={[
+          { label: 'Ad spend', value: formatCurrency(totalSpend) },
+          { label: 'Store revenue', value: formatCurrency(totalRevenue) },
+          { label: 'Blended ROAS', value: `${blendedRoas.toFixed(2)}x` },
+          { label: 'Active clients', value: String(clients.length) },
+        ]}
+      />
 
-      <Section title="Portfolio">
-        <StatStrip
-          items={[
-            { label: 'Ad spend', value: formatCurrency(totalSpend) },
-            { label: 'Store revenue', value: formatCurrency(totalRevenue) },
-            { label: 'Blended ROAS', value: `${blendedRoas.toFixed(2)}x` },
-            { label: 'Active clients', value: String(clients.length) },
-          ]}
-        />
-      </Section>
+      <PageBody
+        aside={
+          <>
+            {onTrack.length > 0 && (
+              <Section title="On track">
+                <ul className="divide-y">
+                  {onTrack.map((c) => (
+                    <li key={c.client.id}>
+                      <RowLink href={`/clients/${c.client.id}`} className="gap-3 py-2">
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm">{c.client.name}</span>
+                          <span className="block font-mono text-xs tabular-nums text-muted-foreground">
+                            ROAS {c.roas.toFixed(2)}x · CPA {formatCurrency(c.cpa, 2)}
+                          </span>
+                        </span>
+                      </RowLink>
+                    </li>
+                  ))}
+                </ul>
+              </Section>
+            )}
 
-      <Section title="Spend vs revenue" description="Portfolio totals across the connected clients.">
-        <TrendOverlayChart data={trendPoints} />
-      </Section>
+            <Section
+              title="Recent alerts"
+              action={
+                <Link href="/alerts" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
+                  View all
+                </Link>
+              }
+            >
+              <AlertFeed alerts={alerts.slice(0, 3)} />
+            </Section>
 
-      {onTrack.length > 0 && (
-        <Section title="On track">
-          <ul className="divide-y">
-            {onTrack.map((c) => (
-              <li key={c.client.id}>
-                <RowLink href={`/clients/${c.client.id}`} className="gap-3 py-2.5">
-                  <span className="min-w-0 flex-1 truncate text-sm">{c.client.name}</span>
-                  <span className="hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:flex">
-                    ROAS
-                    <span className="font-mono text-sm tabular-nums text-foreground">
-                      {c.roas.toFixed(2)}x
-                    </span>
-                    CPA
-                    <span className="font-mono text-sm tabular-nums text-foreground">
-                      {formatCurrency(c.cpa, 2)}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground sm:hidden">
-                    {c.roas.toFixed(2)}x · {formatCurrency(c.cpa, 2)}
-                  </span>
-                </RowLink>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-
-      <Section
-        title="Recent alerts"
-        action={
-          <Link href="/alerts" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
-            View all
-          </Link>
+            <div className="hidden fhd:contents">
+              <Section title="Portfolio mix">
+                <PortfolioMix health={health} />
+              </Section>
+            </div>
+          </>
         }
       >
-        <AlertFeed alerts={alerts.slice(0, 3)} />
-      </Section>
-    </div>
+        {attentionCount > 0 && (
+          <Section
+            title="Needs attention"
+            contentClassName="lg:max-h-44 lg:overflow-y-auto [scrollbar-width:thin]"
+          >
+            <ul className="divide-y">
+              {attention.map((c) => (
+                <li key={c.client.id}>
+                  <RowLink href={`/clients/${c.client.id}`} className="gap-3 py-2">
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-2.5">
+                        <StatusDot status={c.status} dotOnly />
+                        <span className="truncate text-sm font-medium">{c.client.name}</span>
+                      </span>
+                      <span className="mt-0.5 line-clamp-2 block pl-4 text-xs text-muted-foreground">
+                        {c.reasons.join(' · ')}
+                      </span>
+                    </span>
+                    <span className="hidden w-16 shrink-0 text-right font-mono text-sm tabular-nums sm:block">
+                      {primaryMetric(c)}
+                    </span>
+                  </RowLink>
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
+
+        <Section title="Spend vs revenue" description="Portfolio totals across the connected clients.">
+          <TrendOverlayChart data={trendPoints} />
+        </Section>
+
+        <div className="hidden fhd:contents">
+          <Section
+            title="Clients"
+            fill
+            action={
+              <Link href="/clients" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
+                View all
+              </Link>
+            }
+          >
+            <Table className="text-xs [&_td]:px-2 [&_td]:py-1.5 [&_th]:h-8 [&_th]:px-2">
+              <TableHeader className="sticky top-0 bg-background">
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead className="text-right">ROAS</TableHead>
+                  <TableHead className="text-right">CPA</TableHead>
+                  <TableHead className="text-right">Spend</TableHead>
+                  <TableHead className="text-right">Revenue</TableHead>
+                  <TableHead className="text-right">Stock runway</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {health.map((c) => (
+                  <TableRow
+                    key={c.client.id}
+                    className="cursor-pointer"
+                    onClick={() => navigate(`/clients/${c.client.id}`)}
+                  >
+                    <TableCell className="max-w-[12rem]">
+                      <span className="flex items-center gap-2">
+                        <StatusDot status={c.status} dotOnly className="shrink-0" />
+                        <span className="min-w-0 truncate">{c.client.name}</span>
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Metric value={`${c.roas.toFixed(2)}x`} breached={c.breaches.roas} />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Metric value={formatCurrency(c.cpa, 2)} breached={c.breaches.cpa} />
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      {formatCurrency(c.spend)}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      {formatCurrency(c.revenue)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Metric
+                        value={`${c.stockDays}d`}
+                        breached={c.breaches.stock}
+                        tone="warning"
+                      />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Section>
+        </div>
+      </PageBody>
+    </Page>
   );
 }

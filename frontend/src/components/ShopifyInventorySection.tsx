@@ -32,6 +32,10 @@ export function ShopifyInventorySection({
 
   const load = useCallback(
     async (after: string | null) => {
+      if (after === null) {
+        setItems([]);
+        setNextCursor(null);
+      }
       setLoading(true);
       setError(null);
       try {
@@ -53,25 +57,25 @@ export function ShopifyInventorySection({
     [client, integrationId],
   );
 
+  // Defer to a microtask so the effect does not set state synchronously on prop change.
   useEffect(() => {
-    setItems([]);
-    setNextCursor(null);
-    if (integrationId) void load(null);
+    if (integrationId) queueMicrotask(() => void load(null));
   }, [integrationId, load]);
 
   return (
     <Section
       title="Inventory"
+      fill
       description={
         storeName
           ? `${storeName} · current stock per variant, read live from Shopify`
-          : 'Select a store above to read live inventory'
+          : 'Select a store to read live inventory'
       }
     >
       {error ? (
         <p className="text-sm text-destructive">{error}</p>
       ) : !integrationId ? (
-        <p className="py-10 text-center text-sm text-muted-foreground">Choose a client and store above to read live inventory.</p>
+        <p className="py-8 text-center text-sm text-muted-foreground">Select a store to read live inventory.</p>
       ) : loading && items.length === 0 ? (
         <div className="space-y-2">
           <Skeleton className="h-10 w-full" />
@@ -79,25 +83,26 @@ export function ShopifyInventorySection({
           <Skeleton className="h-10 w-full" />
         </div>
       ) : items.length === 0 ? (
-        <p className="py-10 text-center text-sm text-muted-foreground">No products found for this store.</p>
+        <p className="py-8 text-center text-sm text-muted-foreground">No products found for this store.</p>
       ) : (
         <>
-          <Table>
-            <TableHeader>
+          <Table className="[&_td]:px-2 [&_td]:py-2 [&_th]:h-8 [&_th]:px-2">
+            <TableHeader className="sticky top-0 bg-background">
               <TableRow>
                 <TableHead>Product</TableHead>
-                <TableHead className="hidden sm:table-cell">Variant</TableHead>
-                <TableHead className="hidden font-mono md:table-cell">SKU</TableHead>
                 <TableHead className="text-right">In stock</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {items.map((item) => (
                 <TableRow key={item.variantId}>
-                  <TableCell className="font-medium">{item.productTitle}</TableCell>
-                  <TableCell className="hidden text-muted-foreground sm:table-cell">{item.variantTitle}</TableCell>
-                  <TableCell className="hidden font-mono text-xs text-muted-foreground md:table-cell">
-                    {item.sku ?? '—'}
+                  <TableCell className="font-medium">
+                    {item.productTitle}
+                    {(item.variantTitle || item.sku) && (
+                      <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
+                        {[item.variantTitle, item.sku].filter(Boolean).join(' · ')}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell className="text-right">
                     {item.quantity === null ? (
@@ -112,7 +117,7 @@ export function ShopifyInventorySection({
             </TableBody>
           </Table>
           {nextCursor && (
-            <div className="pt-4 text-center">
+            <div className="pt-3 text-center">
               <Button variant="outline" size="sm" onClick={() => void load(nextCursor)} disabled={loading}>
                 {loading ? 'Loading…' : 'Load more'}
               </Button>

@@ -51,7 +51,7 @@ function CurrentView() {
 
 function Content() {
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:px-10 lg:py-10">
+    <div className="mx-auto w-full max-w-[1600px] px-4 py-4 sm:px-6 lg:flex lg:h-full lg:min-h-0 lg:flex-col lg:px-8 lg:py-5">
       <CurrentView />
     </div>
   );

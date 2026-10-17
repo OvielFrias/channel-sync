@@ -1,4 +1,5 @@
 import { useRoute, navigate } from '@/lib/router';
+import { Page } from '@/components/ui/page-layout';
 import { PageHeader } from '@/components/ui/page-header';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { MetricsExplorerView } from './MetricsExplorerView';
@@ -18,24 +19,23 @@ export function DeveloperView() {
   const tab = tabFromPath(path);
 
   return (
-    <div className="space-y-8">
+    <Page>
       <PageHeader
         title="Developer"
         description="Tools for verifying the data pipeline and permissions."
+        actions={
+          <Tabs value={tab} onValueChange={(value) => navigate(`/developer/${value}`)}>
+            <TabsList aria-label="Developer tools" className="w-full sm:w-fit">
+              <TabsTrigger value="metrics">Metrics explorer</TabsTrigger>
+              <TabsTrigger value="analysis">Analysis lab</TabsTrigger>
+              <TabsTrigger value="access">Access &amp; roles</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        }
       />
-      <Tabs
-        value={tab}
-        onValueChange={(value) => navigate(`/developer/${value}`)}
-      >
-        <TabsList aria-label="Developer tools">
-          <TabsTrigger value="metrics">Metrics explorer</TabsTrigger>
-          <TabsTrigger value="analysis">Analysis lab</TabsTrigger>
-          <TabsTrigger value="access">Access &amp; roles</TabsTrigger>
-        </TabsList>
-      </Tabs>
       {tab === 'metrics' && <MetricsExplorerView />}
       {tab === 'analysis' && <MathLabView />}
       {tab === 'access' && <AdminView />}
-    </div>
+    </Page>
   );
 }

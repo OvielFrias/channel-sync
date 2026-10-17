@@ -23,11 +23,13 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Link } from '@/components/ui/link';
+import { Page, PageBody } from '@/components/ui/page-layout';
 import { PageHeader } from '@/components/ui/page-header';
 import { Section } from '@/components/ui/section';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatStrip } from '@/components/ui/stat-strip';
 import { StatusDot } from '@/components/ui/status-dot';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { NoteDialog, NOTES_FROM, NOTES_TO } from '@/components/views/clients/note-dialog';
 import { ConnectPlatformDialog } from '@/components/views/clients/connect-platform-dialog';
 
@@ -94,24 +96,6 @@ function nextStep(health: ClientHealth): string {
   if (health.breaches.roas) return 'Refresh ad creative and rebalance campaigns to lift ROAS back above the floor.';
   if (health.breaches.cpa) return 'Reallocate spend away from the campaigns driving CPA above the ceiling.';
   return 'Reorder the low-stock product before it sells out.';
-}
-
-function AttentionCallout({ health }: { health: ClientHealth }) {
-  return (
-    <div className="rounded-md border p-4">
-      <StatusDot status={health.status} />
-      <ul className="mt-2 space-y-1">
-        {health.reasons.map((reason) => (
-          <li key={reason} className="text-sm">
-            {reason}
-          </li>
-        ))}
-      </ul>
-      <p className="mt-3 text-xs text-muted-foreground">
-        <span className="font-medium text-foreground">Next step:</span> {nextStep(health)}
-      </p>
-    </div>
-  );
 }
 
 export function ClientDetailView({ clientId }: { clientId: string }) {
@@ -211,36 +195,55 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
 
   if (clientsQuery.loading) {
     return (
-      <div className="space-y-4">
+      <Page>
         <Skeleton className="h-8 w-40" />
         <Skeleton className="h-20 w-full" />
         <Skeleton className="h-24 w-full" />
-      </div>
+      </Page>
     );
   }
 
   if (!client || !health) {
     return (
-      <EmptyState
-        title="Client not found"
-        description="This account doesn't exist or isn't shared with you."
-        action={<Link href="/clients" className="text-sm text-accent-blue underline-offset-4 hover:underline">Back to Clients</Link>}
-      />
+      <Page>
+        <EmptyState
+          title="Client not found"
+          description="This account doesn't exist or isn't shared with you."
+          action={<Link href="/clients" className="text-sm text-accent-blue underline-offset-4 hover:underline">Back to Clients</Link>}
+        />
+      </Page>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <Page>
       {notice && <Notice text={notice} />}
 
-      <PageHeader back={{ href: '/clients', label: 'Clients' }} title={client.name} />
+      <PageHeader
+        back={{ href: '/clients', label: 'Clients' }}
+        title={client.name}
+        actions={
+          <span className="flex items-center gap-2">
+            <StatusDot status={health.status} />
+            <span aria-hidden className="text-muted-foreground">
+              ·
+            </span>
+            <span className="text-xs text-muted-foreground">{client.reportingTimezone}</span>
+          </span>
+        }
+      />
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-        <StatusDot status={health.status} />
-        <span>{client.reportingTimezone}</span>
-      </div>
-
-      {health.status !== 'stable' && <AttentionCallout health={health} />}
+      {health.status !== 'stable' && (
+        <div className="rounded-md border px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <StatusDot status={health.status} dotOnly />
+            <span>{health.reasons.join(' · ')}</span>
+            <span className="text-muted-foreground">
+              <span className="font-medium text-foreground">Next step:</span> {nextStep(health)}
+            </span>
+          </div>
+        </div>
+      )}
 
       <StatStrip
         items={[
@@ -252,14 +255,128 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         ]}
       />
 
-      <div className="space-y-8">
-        <Section title="Spend vs revenue" description="Meta ad spend and Shopify revenue for this client.">
+      <PageBody
+        aside={
+          <>
+            <Section
+              fill
+              title="Notes"
+              action={
+                <Button size="sm" variant="outline" onClick={() => setNoteDialog({ note: null })}>
+                  <Plus className="size-4" />
+                  Add note
+                </Button>
+              }
+            >
+              {notes.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No notes yet.</p>
+              ) : (
+                <div className="divide-y">
+                  {notes.map((note) => (
+                    <article key={note.id} className="flex items-start justify-between gap-4 py-2">
+                      <div className="min-w-0">
+                        <div className="text-xs text-muted-foreground">
+                          {NOTE_TYPE_LABEL[note.type]} ·{' '}
+                          {new Date(note.startDate).toLocaleDateString()}
+                          {note.endDate && ` – ${new Date(note.endDate).toLocaleDateString()}`}
+                          {note.status && ` · ${note.status}`}
+                        </div>
+                        <h3 className="mt-1 text-sm font-medium">{note.title}</h3>
+                        <p className="mt-1 text-sm text-muted-foreground">{note.body}</p>
+                        {note.result && <p className="mt-1 text-xs">Result: {note.result}</p>}
+                        {note.url && (
+                          <a
+                            href={note.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-1 inline-block break-all text-xs text-accent-blue underline-offset-4 hover:underline"
+                          >
+                            {note.url}
+                          </a>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 gap-1">
+                        <Button variant="ghost" size="icon-sm" aria-label="Edit note" onClick={() => setNoteDialog({ note })}>
+                          <Pencil className="size-4" />
+                        </Button>
+                        <Button variant="ghost" size="icon-sm" aria-label="Delete note" onClick={() => handleDeleteNote(note.id)}>
+                          <Trash2 className="size-4" />
+                        </Button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </Section>
+
+            {isAdmin && (
+              <Section title="Settings">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSaveTimezone();
+                  }}
+                  className="flex items-end gap-2"
+                >
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <Label htmlFor="client-tz">Reporting timezone</Label>
+                    <Input
+                      id="client-tz"
+                      value={editTz !== '' ? editTz : client.reportingTimezone}
+                      onChange={(e) => setEditTz(e.target.value)}
+                    />
+                  </div>
+                  <Button type="submit" size="sm" variant="outline" disabled={savingTz}>
+                    {savingTz ? 'Saving…' : 'Save'}
+                  </Button>
+                </form>
+              </Section>
+            )}
+
+            <div className="hidden fhd:contents">
+              <Section fill title="Daily">
+                {dailyPoints.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No daily metrics yet.</p>
+                ) : (
+                  <Table className="text-xs [&_td]:px-2 [&_td]:py-1.5 [&_th]:h-8 [&_th]:px-2">
+                    <TableHeader className="sticky top-0 bg-background">
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead className="text-right">Spend</TableHead>
+                        <TableHead className="text-right">Revenue</TableHead>
+                        <TableHead className="text-right">ROAS</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {[...dailyPoints].reverse().map((d) => (
+                        <TableRow key={d.date}>
+                          <TableCell className="whitespace-nowrap font-medium">{d.label}</TableCell>
+                          <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                            {formatCurrency(d.spend, 2)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            {formatCurrency(d.revenue, 2)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">{d.roas}x</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
+              </Section>
+            </div>
+          </>
+        }
+      >
+        <Section
+          title="Spend vs revenue"
+          description="Meta ad spend and Shopify revenue for this client."
+        >
           <TrendOverlayChart data={dailyPoints} />
         </Section>
 
         <Section
           title="Integrations"
-          description="Shopify stores and Meta Ads accounts scoped to this client."
           action={
             isAdmin ? (
               <Button size="sm" variant="outline" onClick={() => setConnectOpen(true)}>
@@ -279,7 +396,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
           ) : (
             <div className="divide-y">
               {integrations.map((intg) => (
-                <div key={intg.id} className="flex items-center justify-between gap-4 py-3">
+                <div key={intg.id} className="flex items-center justify-between gap-4 py-2">
                   <div className="min-w-0">
                     <div className="text-sm font-medium capitalize">{intg.platform.replace('_', ' ')}</div>
                     <div className="truncate font-mono text-xs text-muted-foreground" title={intg.sourceAccountId}>
@@ -314,81 +431,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
           )}
         </Section>
 
-        <Section
-          title="Notes"
-          description="Promotions and site tests that explain movement in this client's metrics."
-          action={
-            <Button size="sm" variant="outline" onClick={() => setNoteDialog({ note: null })}>
-              <Plus className="size-4" />
-              Add note
-            </Button>
-          }
-        >
-          {notes.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No notes yet.</p>
-          ) : (
-            <div className="divide-y">
-              {notes.map((note) => (
-                <article key={note.id} className="flex items-start justify-between gap-4 py-3">
-                  <div className="min-w-0">
-                    <div className="text-xs text-muted-foreground">
-                      {NOTE_TYPE_LABEL[note.type]} ·{' '}
-                      {new Date(note.startDate).toLocaleDateString()}
-                      {note.endDate && ` – ${new Date(note.endDate).toLocaleDateString()}`}
-                      {note.status && ` · ${note.status}`}
-                    </div>
-                    <h3 className="mt-1 text-sm font-medium">{note.title}</h3>
-                    <p className="mt-1 text-sm text-muted-foreground">{note.body}</p>
-                    {note.result && <p className="mt-1 text-xs">Result: {note.result}</p>}
-                    {note.url && (
-                      <a
-                        href={note.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mt-1 inline-block break-all text-xs text-accent-blue underline-offset-4 hover:underline"
-                      >
-                        {note.url}
-                      </a>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 gap-1">
-                    <Button variant="ghost" size="icon-sm" aria-label="Edit note" onClick={() => setNoteDialog({ note })}>
-                      <Pencil className="size-4" />
-                    </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label="Delete note" onClick={() => handleDeleteNote(note.id)}>
-                      <Trash2 className="size-4" />
-                    </Button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </Section>
-
-        {isAdmin && (
-          <Section title="Settings" description="Reporting timezone used when aggregating this client's metrics.">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSaveTimezone();
-              }}
-              className="flex max-w-md flex-col gap-3 sm:flex-row sm:items-end"
-            >
-              <div className="w-full space-y-1.5">
-                <Label htmlFor="client-tz">Reporting timezone</Label>
-                <Input
-                  id="client-tz"
-                  value={editTz !== '' ? editTz : client.reportingTimezone}
-                  onChange={(e) => setEditTz(e.target.value)}
-                />
-              </div>
-              <Button type="submit" variant="outline" disabled={savingTz}>
-                {savingTz ? 'Saving…' : 'Save'}
-              </Button>
-            </form>
-          </Section>
-        )}
-      </div>
+      </PageBody>
 
       {connectOpen && (
         <ConnectPlatformDialog
@@ -413,6 +456,6 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
           }}
         />
       )}
-    </div>
+    </Page>
   );
 }

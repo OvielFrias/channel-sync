@@ -58,26 +58,26 @@ export function MetaConnectionSection() {
         ) : undefined
       }
     >
-      <p className="-mt-1 mb-3 text-xs">
+      <p className="mb-2 text-xs">
         <StatusDot
           status={connection?.connected ? 'stable' : 'bad'}
           label={connection?.connected ? 'Connected' : 'Not connected'}
         />
       </p>
       {connection?.connected ? (
-        <p className="mb-4 text-sm text-muted-foreground">
+        <p className="mb-3 text-sm text-muted-foreground">
           Connected as <span className="text-foreground">{connection.name}</span> ·{' '}
           {accounts.length} ad accounts available
         </p>
       ) : (
-        <p className="mb-4 text-sm text-muted-foreground">
+        <p className="mb-3 text-sm text-muted-foreground">
           Paste the agency&apos;s system user token (ads_read) to read client ad accounts.
         </p>
       )}
 
       {showForm && (
-        <form onSubmit={handleConnect} className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end">
-          <div className="w-full space-y-1.5 sm:w-80">
+        <form onSubmit={handleConnect} className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="w-full space-y-1.5 sm:flex-1">
             <Label htmlFor="meta-token">System user access token</Label>
             <Input
               id="meta-token"
@@ -111,42 +111,44 @@ export function MetaConnectionSection() {
       )}
 
       {status && (
-        <p className={cn('mb-4 rounded-md border p-3 text-sm', isError ? 'text-destructive' : 'text-muted-foreground')}>
+        <p className={cn('mb-3 rounded-md border p-2.5 text-sm', isError ? 'text-destructive' : 'text-muted-foreground')}>
           {status}
         </p>
       )}
 
-      {accountsError && <p className="mb-4 text-sm text-destructive">{accountsError.message}</p>}
+      {accountsError && <p className="mb-3 text-sm text-destructive">{accountsError.message}</p>}
 
       {connection?.connected && accounts.length > 0 && (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Ad account</TableHead>
-              <TableHead className="hidden font-mono sm:table-cell">ID</TableHead>
-              <TableHead className="hidden md:table-cell">Currency</TableHead>
-              <TableHead>Status</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {accounts.map((account) => (
-              <TableRow key={account.id}>
-                <TableCell className="font-medium">{account.name}</TableCell>
-                <TableCell className="hidden font-mono text-xs text-muted-foreground sm:table-cell">
-                  {account.id}
-                </TableCell>
-                <TableCell className="hidden text-muted-foreground md:table-cell">{account.currency}</TableCell>
-                <TableCell>
-                  {account.linkedClientId ? (
-                    <StatusDot status="stable" label="Linked" />
-                  ) : (
-                    <span className="text-xs text-muted-foreground">Available</span>
-                  )}
-                </TableCell>
+        <div className="max-h-48 overflow-y-auto [scrollbar-width:thin]">
+          <Table className="[&_td]:px-2 [&_td]:py-2 [&_th]:h-8 [&_th]:px-2">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Ad account</TableHead>
+                <TableHead className="hidden font-mono sm:table-cell">ID</TableHead>
+                <TableHead className="hidden md:table-cell">Currency</TableHead>
+                <TableHead>Status</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {accounts.map((account) => (
+                <TableRow key={account.id}>
+                  <TableCell className="font-medium">{account.name}</TableCell>
+                  <TableCell className="hidden font-mono text-xs text-muted-foreground sm:table-cell">
+                    {account.id}
+                  </TableCell>
+                  <TableCell className="hidden text-muted-foreground md:table-cell">{account.currency}</TableCell>
+                  <TableCell>
+                    {account.linkedClientId ? (
+                      <StatusDot status="stable" label="Linked" />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">Available</span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       )}
     </Section>
   );

@@ -235,8 +235,8 @@ function AlertCount() {
 
 function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
   return (
-    <aside className="sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r bg-background lg:flex">
-      <div className="flex items-center justify-between px-3 py-6">
+    <aside className="hidden h-dvh w-56 shrink-0 flex-col border-r bg-background lg:flex">
+      <div className="flex items-center justify-between px-3 py-4">
         <Wordmark />
         <NotificationCenter />
       </div>
@@ -245,7 +245,7 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
           <DesktopNavLink key={item.href} item={item} />
         ))}
       </nav>
-      <div className="mt-auto flex flex-col gap-3 border-t px-3 py-4">
+      <div className="mt-auto flex flex-col gap-2.5 border-t px-3 py-3">
         <DesktopNavLink item={DEVELOPER_ITEM} />
         <DesktopSidebarFooter onSwitchAccount={onSwitchAccount} />
       </div>
@@ -347,11 +347,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [authOpen, setAuthOpen] = useState(false);
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground">
+    <div className="flex min-h-screen bg-background text-foreground lg:h-dvh lg:min-h-0 lg:overflow-hidden">
       <DesktopSidebar onSwitchAccount={() => setAuthOpen(true)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileTopBar />
-        <main className="min-w-0 flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0">
+        <main className="min-w-0 flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:flex lg:min-h-0 lg:flex-col lg:overflow-y-auto lg:pb-0">
           {children}
         </main>
       </div>

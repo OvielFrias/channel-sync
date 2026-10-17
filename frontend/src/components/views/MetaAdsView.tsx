@@ -5,6 +5,7 @@ import { GET_META_INSIGHTS, SYNC_META_INSIGHTS } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import type { MetaAdsInsight } from '../../types';
 import { cn, formatCurrency } from '@/lib/utils';
+import { PageBody } from '@/components/ui/page-layout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -12,7 +13,16 @@ import { Section } from '@/components/ui/section';
 import { StatStrip } from '@/components/ui/stat-strip';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { TrendOverlayChart, type DailyPoint } from '@/components/TrendOverlayChart';
 import { MetaConnectionSection } from '../MetaConnectionSection';
+
+function shortDate(iso: string) {
+  return new Date(iso + 'T00:00:00Z').toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
 
 function StatusNote({ tone, children }: { tone: 'success' | 'error'; children: ReactNode }) {
   return (
@@ -23,6 +33,16 @@ function StatusNote({ tone, children }: { tone: 'success' | 'error'; children: R
       />
       {children}
     </p>
+  );
+}
+
+/** Compact definition row: muted label left, mono value right, hairline separated. */
+function DefRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 py-2 first:pt-0 last:pb-0">
+      <span className="shrink-0 text-sm text-muted-foreground">{label}</span>
+      <span className="min-w-0 truncate text-right font-mono text-sm tabular-nums">{value}</span>
+    </div>
   );
 }
 
@@ -47,6 +67,20 @@ export function MetaAdsView() {
   const blendedRoas = totalSpend > 0 ? totalVal / totalSpend : 0;
   const avgCpa = totalConv > 0 ? totalSpend / totalConv : 0;
   const ctr = totalImpr > 0 ? (totalClicks / totalImpr) * 100 : 0;
+  const cpc = totalClicks > 0 ? totalSpend / totalClicks : 0;
+  const cpm = totalImpr > 0 ? (totalSpend / totalImpr) * 1000 : 0;
+  const convRate = totalClicks > 0 ? (totalConv / totalClicks) * 100 : 0;
+  const avgDailySpend = insights.length > 0 ? totalSpend / insights.length : 0;
+
+  const chartPoints: DailyPoint[] = [...insights]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map((row) => ({
+      date: row.date,
+      label: shortDate(row.date),
+      spend: row.spend,
+      revenue: row.conversionValue,
+      roas: row.roas,
+    }));
 
   const handleSync = async () => {
     if (!selectedIntId) {
@@ -67,122 +101,135 @@ export function MetaAdsView() {
   };
 
   return (
-    <div className="space-y-6">
-      {isAdmin && <MetaConnectionSection />}
+    <>
+      <StatStrip
+        items={[
+          { label: 'Spend', value: formatCurrency(totalSpend) },
+          { label: 'Conv. value', value: formatCurrency(totalVal) },
+          { label: 'ROAS', value: `${blendedRoas.toFixed(2)}x` },
+          { label: 'CPA', value: formatCurrency(avgCpa, 2) },
+        ]}
+      />
 
-      <Section title="Totals" description="Across the date range already imported.">
-        <StatStrip
-          items={[
-            { label: 'Spend', value: formatCurrency(totalSpend) },
-            { label: 'Conversion value', value: formatCurrency(totalVal) },
-            { label: 'ROAS', value: `${blendedRoas.toFixed(2)}x` },
-            { label: 'CPA', value: formatCurrency(avgCpa, 2) },
-          ]}
-        />
-        <p className="mt-5 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          <span>
-            Impressions <span className="font-mono tabular-nums text-foreground">{totalImpr.toLocaleString()}</span>
-          </span>
-          <span>
-            Clicks <span className="font-mono tabular-nums text-foreground">{totalClicks.toLocaleString()}</span>
-          </span>
-          <span>
-            CTR <span className="font-mono tabular-nums text-foreground">{ctr.toFixed(2)}%</span>
-          </span>
-          <span>
-            Conversions <span className="font-mono tabular-nums text-foreground">{totalConv.toLocaleString()}</span>
-          </span>
-        </p>
-      </Section>
+      <PageBody
+        aside={
+          <>
+            <Section fill title="Delivery" description="Secondary totals for the synced period.">
+              <div className="divide-y">
+                <DefRow label="Impressions" value={totalImpr.toLocaleString()} />
+                <DefRow label="Clicks" value={totalClicks.toLocaleString()} />
+                <DefRow label="CTR" value={`${ctr.toFixed(2)}%`} />
+                <DefRow label="Conversions" value={totalConv.toLocaleString()} />
+                <DefRow label="CPC" value={formatCurrency(cpc, 2)} />
+                <DefRow label="CPM" value={formatCurrency(cpm, 2)} />
+                <DefRow label="Conversion rate" value={`${convRate.toFixed(2)}%`} />
+                <DefRow label="Avg daily spend" value={formatCurrency(avgDailySpend, 2)} />
+              </div>
+            </Section>
 
-      <Section
-        title="Daily totals"
-        description={hasMock ? 'ROAS and CPA are calculated for each day. Sample data shown.' : 'ROAS and CPA are calculated for each day.'}
+            {isAdmin && <MetaConnectionSection />}
+
+            {isAdmin && (
+              <Section title="Sync" description="Import the latest Meta insight rows into normalized metrics.">
+                {syncStatus && <StatusNote tone={syncStatus.tone}>{syncStatus.text}</StatusNote>}
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                  <div className="w-full space-y-1.5">
+                    <Label htmlFor="meta-integration">Integration ID</Label>
+                    <Input
+                      id="meta-integration"
+                      placeholder="Target integration ID"
+                      value={selectedIntId}
+                      onChange={(e) => setSelectedIntId(e.target.value)}
+                    />
+                  </div>
+                  <Button onClick={handleSync}>Sync to metrics</Button>
+                </div>
+              </Section>
+            )}
+
+            <details className="group border-t pt-3">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-medium [&::-webkit-details-marker]:hidden">
+                <span>
+                  Raw response
+                  <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{insights.length} records</span>
+                </span>
+                <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
+              </summary>
+              <div className="mt-3">
+                <pre className="max-h-48 overflow-auto font-mono text-xs text-muted-foreground">
+                  {JSON.stringify(insights, null, 2)}
+                </pre>
+              </div>
+            </details>
+          </>
+        }
       >
-        {loading ? (
-          <div className="space-y-2">
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-          </div>
-        ) : error ? (
-          <p className="text-sm text-destructive">{error.message}</p>
-        ) : insights.length === 0 ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">
-            No Meta Ads insights yet. Connect an account and sync to see daily totals.
-          </p>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Date</TableHead>
-                <TableHead className="text-right">Spend</TableHead>
-                <TableHead className="hidden text-right md:table-cell">Impressions</TableHead>
-                <TableHead className="hidden text-right md:table-cell">Clicks</TableHead>
-                <TableHead className="hidden text-right sm:table-cell">Conversions</TableHead>
-                <TableHead className="hidden text-right sm:table-cell">Conv. value</TableHead>
-                <TableHead className="text-right">ROAS</TableHead>
-                <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {insights.map((row) => (
-                <TableRow key={row.date}>
-                  <TableCell className="whitespace-nowrap font-medium">{row.date}</TableCell>
-                  <TableCell className="text-right font-mono tabular-nums">{formatCurrency(row.spend, 2)}</TableCell>
-                  <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
-                    {row.impressions.toLocaleString()}
-                  </TableCell>
-                  <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground md:table-cell">
-                    {row.clicks.toLocaleString()}
-                  </TableCell>
-                  <TableCell className="hidden text-right font-mono tabular-nums sm:table-cell">{row.conversions}</TableCell>
-                  <TableCell className="hidden text-right font-mono tabular-nums sm:table-cell">
-                    {formatCurrency(row.conversionValue, 2)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono tabular-nums">{row.roas.toFixed(2)}x</TableCell>
-                  <TableCell className="hidden text-right font-mono tabular-nums sm:table-cell">
-                    {formatCurrency(row.cpa, 2)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </Section>
-
-      {isAdmin && (
-        <Section title="Sync" description="Import the latest Meta insight rows into normalized metrics.">
-          {syncStatus && <StatusNote tone={syncStatus.tone}>{syncStatus.text}</StatusNote>}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <div className="w-full space-y-1.5 sm:w-72">
-              <Label htmlFor="meta-integration">Integration ID</Label>
-              <Input
-                id="meta-integration"
-                placeholder="Target integration ID"
-                value={selectedIntId}
-                onChange={(e) => setSelectedIntId(e.target.value)}
-              />
-            </div>
-            <Button onClick={handleSync}>Sync to metrics</Button>
-          </div>
-        </Section>
-      )}
-
-      <details className="group border-t pt-5">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-medium [&::-webkit-details-marker]:hidden">
-          <span>
-            Raw response
-            <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{insights.length} records</span>
-          </span>
-          <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="mt-4">
-          <pre className="max-h-80 overflow-x-auto font-mono text-xs text-muted-foreground">
-            {JSON.stringify(insights, null, 2)}
-          </pre>
+        <div className="hidden fhd:contents">
+          <Section
+            title="Spend vs conversion value"
+            description="Meta spend (bars) and Meta-reported conversion value (line)."
+          >
+            <TrendOverlayChart data={chartPoints} />
+          </Section>
         </div>
-      </details>
-    </div>
+
+        <Section
+          title="Daily totals"
+          fill
+          description={hasMock ? 'ROAS and CPA are calculated for each day. Sample data shown.' : 'ROAS and CPA are calculated for each day.'}
+        >
+          {loading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : error ? (
+            <p className="text-sm text-destructive">{error.message}</p>
+          ) : insights.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">
+              No Meta Ads insights yet. Connect an account and sync to see daily totals.
+            </p>
+          ) : (
+            <Table className="text-xs [&_td]:px-2 [&_td]:py-1.5 [&_th]:h-8 [&_th]:px-2">
+              <TableHeader className="sticky top-0 bg-background">
+                <TableRow>
+                  <TableHead>Date</TableHead>
+                  <TableHead className="text-right">Spend</TableHead>
+                  <TableHead className="text-right">Impressions</TableHead>
+                  <TableHead className="text-right">Clicks</TableHead>
+                  <TableHead className="text-right">Conversions</TableHead>
+                  <TableHead className="text-right">Conv. value</TableHead>
+                  <TableHead className="text-right">ROAS</TableHead>
+                  <TableHead className="text-right">CPA</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {insights.map((row) => (
+                  <TableRow key={row.date}>
+                    <TableCell className="whitespace-nowrap font-medium">{shortDate(row.date)}</TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">{formatCurrency(row.spend, 2)}</TableCell>
+                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      {row.impressions.toLocaleString()}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      {row.clicks.toLocaleString()}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">
+                      {row.conversions.toLocaleString()}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">
+                      {formatCurrency(row.conversionValue, 2)}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">{row.roas.toFixed(2)}x</TableCell>
+                    <TableCell className="text-right font-mono tabular-nums">{formatCurrency(row.cpa, 2)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </Section>
+      </PageBody>
+    </>
   );
 }

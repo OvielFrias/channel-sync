@@ -31,19 +31,19 @@ export function StatStrip({ items, className }: StatStripProps) {
         <div
           key={item.label}
           className={cn(
-            "min-w-0 py-1 pr-4 sm:pr-5",
+            "min-w-0 py-0.5 pr-3 sm:pr-4",
             isTrailingOddMobile && "col-span-2 sm:col-span-1",
-            index % 2 === 1 && !isTrailingOddMobile && "border-l border-border pl-4",
-            index >= 2 && "border-t border-border pt-4 sm:border-t-0 sm:pt-1",
-            index > 0 && "sm:border-l sm:pl-5",
+            index % 2 === 1 && !isTrailingOddMobile && "border-l border-border pl-3",
+            index >= 2 && "border-t border-border pt-3 sm:border-t-0 sm:pt-0.5",
+            index > 0 && "sm:border-l sm:pl-4",
             "sm:first:pl-0 sm:last:pr-0",
           )}
         >
           <span className="block text-xs text-muted-foreground">{item.label}</span>
-          <div className="mt-1 text-2xl font-medium tabular-nums tracking-tight sm:text-3xl">
+          <div className="mt-0.5 text-xl font-medium tabular-nums tracking-tight lg:text-2xl">
             {item.value}
           </div>
-          {item.hint && <p className="mt-1 text-xs text-muted-foreground">{item.hint}</p>}
+          {item.hint && <p className="mt-0.5 text-xs text-muted-foreground">{item.hint}</p>}
         </div>
         )
       })}
