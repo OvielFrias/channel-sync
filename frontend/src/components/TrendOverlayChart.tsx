@@ -95,6 +95,9 @@ function ChartTooltip({
   );
 }
 
+/** Standard plot height for every chart in the app. */
+const CHART_HEIGHT = 'h-56 lg:h-60 2xl:h-72';
+
 /**
  * Spend bars (grey) + revenue line (accent blue) + dashed ROAS line on a right
  * axis. Bare chart — no card or border; callers place it inside a Section.
@@ -104,7 +107,9 @@ export function TrendOverlayChart({ data }: TrendOverlayChartProps) {
 
   if (data.length === 0) {
     return (
-      <div className="flex h-60 items-center justify-center text-sm text-muted-foreground sm:h-72">
+      <div
+        className={`flex ${CHART_HEIGHT} items-center justify-center text-sm text-muted-foreground`}
+      >
         No performance data available for this range.
       </div>
     );
@@ -112,7 +117,7 @@ export function TrendOverlayChart({ data }: TrendOverlayChartProps) {
 
   return (
     <div>
-      <div className="h-60 w-full sm:h-72">
+      <div className={`w-full ${CHART_HEIGHT}`}>
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={data} margin={{ top: 8, right: 2, left: 0, bottom: 0 }}>
             <CartesianGrid stroke="var(--border)" vertical={false} />
@@ -168,7 +173,7 @@ export function TrendOverlayChart({ data }: TrendOverlayChartProps) {
           </ComposedChart>
         </ResponsiveContainer>
       </div>
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
         <span className="flex items-center gap-1.5">
           <LegendSwatch series="spend" />
           Meta ad spend

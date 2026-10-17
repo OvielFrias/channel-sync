@@ -12,20 +12,20 @@ export interface PageHeaderProps {
 
 export function PageHeader({ title, description, actions, back, className }: PageHeaderProps) {
   return (
-    <div className={cn("flex items-start justify-between gap-4", className)}>
-      <div className="min-w-0 space-y-2">
+    <div className={cn("flex flex-wrap items-start justify-between gap-x-4 gap-y-2", className)}>
+      <div className="min-w-0 flex-[1_1_12rem] space-y-1">
         {back && (
           <Link
             href={back.href}
-            className="text-sm text-muted-foreground transition-colors hover:text-foreground"
+            className="text-xs text-muted-foreground transition-colors hover:text-foreground"
           >
             <span aria-hidden>&larr;</span> {back.label}
           </Link>
         )}
-        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{title}</h1>
-        {description && <p className="text-sm text-muted-foreground">{description}</p>}
+        <h1 className="text-xl font-semibold tracking-tight lg:text-2xl">{title}</h1>
+        {description && <p className="text-xs text-muted-foreground sm:text-sm">{description}</p>}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && <div className="flex max-w-full shrink-0 items-center gap-2">{actions}</div>}
     </div>
   )
 }

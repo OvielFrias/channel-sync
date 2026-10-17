@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* 1080p-class desktops (matches the root font-size bump in the base layer). */
+@custom-variant fhd (@media (min-width: 1800px) and (min-height: 1000px));
 
 /*
   Swiss / Stripe-like tokens. Light is the default; dark is neutral zinc-950
@@ -155,6 +157,13 @@
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
+  }
+
+  /* 1080p-class desktops: scale the whole rem-based UI up so it isn't laptop-sized on a big screen. */
+  @media (min-width: 1800px) and (min-height: 1000px) {
+    html {
+      font-size: 112.5%;
+    }
   }
 }
 

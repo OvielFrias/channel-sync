@@ -7,7 +7,8 @@ import { useRules } from '@/context/RulesContext';
 import { evaluateClients } from '@/lib/client-health';
 import { navigate } from '@/lib/router';
 import { formatCurrency } from '@/lib/utils';
-import type { Client, Integration } from '@/types';
+import type { Client, HealthStatus, Integration } from '@/types';
+import { BarList } from '@/components/ui/bar-list';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -20,9 +21,12 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Page, PageBody } from '@/components/ui/page-layout';
 import { PageHeader } from '@/components/ui/page-header';
+import { Section } from '@/components/ui/section';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { StatStrip } from '@/components/ui/stat-strip';
 import { StatusDot } from '@/components/ui/status-dot';
 import {
   Table,
@@ -33,6 +37,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Link } from '@/components/ui/link';
+import { PortfolioMix } from '@/components/PortfolioMix';
 
 const TIMEZONES = [
   { value: 'America/Denver', label: 'America/Denver (Mountain)' },
@@ -49,6 +54,16 @@ function Notice({ text }: { text: string }) {
     <p role="status" className="text-sm text-success">
       {text}
     </p>
+  );
+}
+
+/** A status breakdown bar row: coloured dot, then the status label. */
+function StatusLabel({ status, label }: { status: HealthStatus; label: string }) {
+  return (
+    <span className="flex items-center gap-2">
+      <StatusDot status={status} dotOnly />
+      {label}
+    </span>
   );
 }
 
@@ -140,6 +155,23 @@ export function ClientAccountsView() {
   const clients = data?.clients ?? NO_CLIENTS;
   const health = useMemo(() => evaluateClients(clients, rules), [clients, rules]);
 
+  const summary = useMemo(() => {
+    const spend = health.reduce((acc, entry) => acc + entry.spend, 0);
+    const revenue = health.reduce((acc, entry) => acc + entry.revenue, 0);
+    return {
+      needsAttention: health.filter((entry) => entry.status !== 'stable').length,
+      spend,
+      revenue,
+      roas: spend > 0 ? revenue / spend : 0,
+    };
+  }, [health]);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<HealthStatus, number> = { bad: 0, warn: 0, stable: 0 };
+    for (const entry of health) counts[entry.status] += 1;
+    return counts;
+  }, [health]);
+
   const handleNewClientDialogClosed = async (message?: string) => {
     setShowNewClient(false);
     if (message) {
@@ -149,7 +181,7 @@ export function ClientAccountsView() {
   };
 
   return (
-    <div className="space-y-6">
+    <Page>
       {showNewClient && (
         <NewClientDialog
           onClose={() => setShowNewClient(false)}
@@ -169,6 +201,18 @@ export function ClientAccountsView() {
           ) : undefined
         }
       />
+
+      {!loading && clients.length > 0 && (
+        <StatStrip
+          items={[
+            { label: 'Clients', value: health.length },
+            { label: 'Needs attention', value: summary.needsAttention },
+            { label: 'Ad spend', value: formatCurrency(summary.spend) },
+            { label: 'Store revenue', value: formatCurrency(summary.revenue) },
+            { label: 'Blended ROAS', value: `${summary.roas.toFixed(2)}x` },
+          ]}
+        />
+      )}
 
       {notice && <Notice text={notice} />}
 
@@ -193,84 +237,117 @@ export function ClientAccountsView() {
           }
         />
       ) : (
-        <>
-          <ul className="divide-y sm:hidden">
-            {health.map((entry) => {
-              const href = `/clients/${entry.client.id}`;
-              return (
-                <li key={entry.client.id}>
-                  <Link
-                    href={href}
-                    className="flex items-center gap-3 py-3 transition-colors hover:bg-muted/50"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium text-foreground">{entry.client.name}</div>
-                      <StatusDot status={entry.status} className="mt-1" />
-                      <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
-                        ROAS {entry.roas.toFixed(2)}x · CPA {formatCurrency(entry.cpa, 2)}
-                      </p>
-                    </div>
-                    <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-          <div className="hidden sm:block">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">ROAS</TableHead>
-                  <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
-                  <TableHead className="hidden text-right sm:table-cell">Spend</TableHead>
-                  <TableHead className="hidden text-right sm:table-cell">Revenue</TableHead>
-                  <TableHead className="hidden lg:table-cell">Platforms</TableHead>
-                  <TableHead className="w-8">
-                    <span className="sr-only">Open</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {health.map((entry) => {
-                  const href = `/clients/${entry.client.id}`;
-                  return (
-                    <TableRow
-                      key={entry.client.id}
-                      className="cursor-pointer"
-                      onClick={() => navigate(href)}
+        <PageBody
+          aside={
+            <>
+              <Section title="Status">
+                <BarList
+                  items={[
+                    {
+                      key: 'bad',
+                      label: <StatusLabel status="bad" label="Needs attention" />,
+                      value: statusCounts.bad,
+                    },
+                    {
+                      key: 'warn',
+                      label: <StatusLabel status="warn" label="Stock warning" />,
+                      value: statusCounts.warn,
+                    },
+                    {
+                      key: 'stable',
+                      label: <StatusLabel status="stable" label="On track" />,
+                      value: statusCounts.stable,
+                    },
+                  ]}
+                />
+              </Section>
+
+              <div className="hidden fhd:contents">
+                <Section title="Portfolio mix">
+                  <PortfolioMix health={health} />
+                </Section>
+              </div>
+            </>
+          }
+        >
+          <Section fill title="All clients">
+            <ul className="divide-y sm:hidden">
+              {health.map((entry) => {
+                const href = `/clients/${entry.client.id}`;
+                return (
+                  <li key={entry.client.id}>
+                    <Link
+                      href={href}
+                      className="flex items-center gap-3 py-2 transition-colors hover:bg-muted/50"
                     >
-                      <TableCell className="max-w-[10rem] p-3 font-medium text-foreground sm:max-w-none">
-                        {entry.client.name}
-                      </TableCell>
-                      <TableCell className="px-3">
-                        <StatusDot status={entry.status} />
-                      </TableCell>
-                      <TableCell className="p-3 text-right font-mono tabular-nums">{entry.roas}x</TableCell>
-                      <TableCell className="hidden p-3 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
-                        {formatCurrency(entry.cpa, 2)}
-                      </TableCell>
-                      <TableCell className="hidden p-3 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
-                        {formatCurrency(entry.spend)}
-                      </TableCell>
-                      <TableCell className="hidden p-3 text-right font-mono tabular-nums sm:table-cell">
-                        {formatCurrency(entry.revenue)}
-                      </TableCell>
-                      <TableCell className="hidden p-3 lg:table-cell">
-                        <PlatformNames clientId={entry.client.id} />
-                      </TableCell>
-                      <TableCell className="p-3 text-right">
-                        <ChevronRight aria-hidden className="ml-auto size-4 text-muted-foreground" />
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        </>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium text-foreground">{entry.client.name}</div>
+                        <StatusDot status={entry.status} className="mt-1" />
+                        <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                          ROAS {entry.roas.toFixed(2)}x · CPA {formatCurrency(entry.cpa, 2)}
+                        </p>
+                      </div>
+                      <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="hidden sm:block">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">ROAS</TableHead>
+                    <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
+                    <TableHead className="hidden text-right sm:table-cell">Spend</TableHead>
+                    <TableHead className="hidden text-right sm:table-cell">Revenue</TableHead>
+                    <TableHead className="w-8">
+                      <span className="sr-only">Open</span>
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {health.map((entry) => {
+                    const href = `/clients/${entry.client.id}`;
+                    return (
+                      <TableRow
+                        key={entry.client.id}
+                        className="cursor-pointer"
+                        onClick={() => navigate(href)}
+                      >
+                        <TableCell className="p-2 font-medium text-foreground">
+                          <div className="min-w-0">
+                            <div className="truncate">{entry.client.name}</div>
+                            <PlatformNames clientId={entry.client.id} />
+                          </div>
+                        </TableCell>
+                        <TableCell className="p-2">
+                          <StatusDot status={entry.status} />
+                        </TableCell>
+                        <TableCell className="p-2 text-right font-mono tabular-nums">{entry.roas}x</TableCell>
+                        <TableCell className="hidden p-2 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
+                          {formatCurrency(entry.cpa, 2)}
+                        </TableCell>
+                        <TableCell className="hidden p-2 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
+                          {formatCurrency(entry.spend)}
+                        </TableCell>
+                        <TableCell className="hidden p-2 text-right font-mono tabular-nums sm:table-cell">
+                          {formatCurrency(entry.revenue)}
+                        </TableCell>
+                        <TableCell className="p-2 text-right">
+                          <ChevronRight aria-hidden className="ml-auto size-4 text-muted-foreground" />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          </Section>
+        </PageBody>
       )}
-    </div>
+    </Page>
   );
 }

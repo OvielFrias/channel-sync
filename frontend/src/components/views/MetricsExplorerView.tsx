@@ -4,6 +4,7 @@ import { Play, RotateCcw } from 'lucide-react';
 import { GET_CLIENTS, GET_INTEGRATIONS, GET_METRICS } from '../../lib/graphql';
 import type { Client, Integration, Metric } from '../../types';
 import { cn, formatCurrency } from '@/lib/utils';
+import { PageBody } from '@/components/ui/page-layout';
 import { Section } from '@/components/ui/section';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -115,139 +116,144 @@ export function MetricsExplorerView() {
   const metrics = metricsData?.metrics ?? [];
 
   return (
-    <div className="space-y-6">
-      <Section
-        title="Query parameters"
-        description="Inspect normalized Metric records directly from the database."
-      >
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="space-y-1.5">
-            <Label htmlFor="metric-client">Client</Label>
-            <Select
-              id="metric-client"
-              value={effectiveClientId}
-              onChange={(e) => {
-                setSelectedClientId(e.target.value);
-                setSelectedIntegrationId('');
-              }}
-            >
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </Select>
+    <PageBody
+      aside={
+        <Section
+          title="Query parameters"
+          description="Inspect normalized Metric records directly from the database."
+          fill
+        >
+          <div className="grid grid-cols-1 gap-y-2.5">
+            <div className="space-y-1.5">
+              <Label htmlFor="metric-client">Client</Label>
+              <Select
+                id="metric-client"
+                value={effectiveClientId}
+                onChange={(e) => {
+                  setSelectedClientId(e.target.value);
+                  setSelectedIntegrationId('');
+                }}
+              >
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="metric-integration">Integration</Label>
+              <Select
+                id="metric-integration"
+                value={effectiveIntegrationId}
+                onChange={(e) => setSelectedIntegrationId(e.target.value)}
+              >
+                {integrations.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.platform} ({i.sourceAccountId})
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="metric-key">Metric key</Label>
+              <Select
+                id="metric-key"
+                value={metricKey}
+                onChange={(e) => handleMetricKeyChange(e.target.value)}
+              >
+                <option value="ad_spend">ad_spend (Meta - Money)</option>
+                <option value="order_revenue">order_revenue (Shopify - Money)</option>
+                <option value="conversion_value">conversion_value (Meta - Money)</option>
+                <option value="conversions">conversions (Meta - Decimal Count)</option>
+                <option value="impressions">impressions (Meta - Integer Count)</option>
+                <option value="clicks">clicks (Meta - Integer Count)</option>
+                <option value="discount_amount">discount_amount (Shopify - Money)</option>
+                <option value="order_count">order_count (Shopify - Integer Count)</option>
+                <option value="refund_amount">refund_amount (Shopify - Money)</option>
+              </Select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
+              <div className="space-y-1.5">
+                <Label htmlFor="metric-granularity">Granularity</Label>
+                <Input
+                  id="metric-granularity"
+                  value={granularity}
+                  onChange={(e) => setGranularity(e.target.value)}
+                  placeholder="day | event"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="metric-currency">Currency</Label>
+                <Input
+                  id="metric-currency"
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value)}
+                  placeholder="USD"
+                />
+              </div>
+            </div>
+
+            <div className="min-w-0 space-y-1.5">
+              <Label htmlFor="metric-attribution">Attribution key</Label>
+              <Input
+                id="metric-attribution"
+                value={attributionKey}
+                onChange={(e) => setAttributionKey(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="metric-from">From (ISO timestamp)</Label>
+              <Input id="metric-from" value={from} onChange={(e) => setFrom(e.target.value)} />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="metric-to">To (ISO timestamp)</Label>
+              <Input id="metric-to" value={to} onChange={(e) => setTo(e.target.value)} />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                id="metric-ismock"
+                type="checkbox"
+                checked={isMock}
+                onChange={(e) => setIsMock(e.target.checked)}
+                className="size-4 rounded accent-primary"
+              />
+              <Label htmlFor="metric-ismock" className="font-normal">
+                Include isMock fixtures
+              </Label>
+            </div>
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="metric-integration">Integration</Label>
-            <Select
-              id="metric-integration"
-              value={effectiveIntegrationId}
-              onChange={(e) => setSelectedIntegrationId(e.target.value)}
-            >
-              {integrations.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.platform} ({i.sourceAccountId})
-                </option>
-              ))}
-            </Select>
+          {metricsError && (
+            <div className="mt-3 rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
+              {metricsError.message}
+            </div>
+          )}
+
+          <div className="mt-4 flex gap-2">
+            <Button size="sm" onClick={() => refetch()}>
+              <Play className="size-4" />
+              Run query
+            </Button>
+            <Button size="sm" variant="outline" onClick={resetFilters}>
+              <RotateCcw className="size-4" />
+              Reset
+            </Button>
           </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="metric-key">Metric key</Label>
-            <Select
-              id="metric-key"
-              value={metricKey}
-              onChange={(e) => handleMetricKeyChange(e.target.value)}
-            >
-              <option value="ad_spend">ad_spend (Meta - Money)</option>
-              <option value="order_revenue">order_revenue (Shopify - Money)</option>
-              <option value="conversion_value">conversion_value (Meta - Money)</option>
-              <option value="conversions">conversions (Meta - Decimal Count)</option>
-              <option value="impressions">impressions (Meta - Integer Count)</option>
-              <option value="clicks">clicks (Meta - Integer Count)</option>
-              <option value="discount_amount">discount_amount (Shopify - Money)</option>
-              <option value="order_count">order_count (Shopify - Integer Count)</option>
-              <option value="refund_amount">refund_amount (Shopify - Money)</option>
-            </Select>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="metric-granularity">Granularity</Label>
-            <Input
-              id="metric-granularity"
-              value={granularity}
-              onChange={(e) => setGranularity(e.target.value)}
-              placeholder="day | event"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="metric-attribution">Attribution key</Label>
-            <Input
-              id="metric-attribution"
-              value={attributionKey}
-              onChange={(e) => setAttributionKey(e.target.value)}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="metric-currency">Currency</Label>
-            <Input
-              id="metric-currency"
-              value={currency}
-              onChange={(e) => setCurrency(e.target.value)}
-              placeholder="USD"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="metric-from">From (ISO timestamp)</Label>
-            <Input id="metric-from" value={from} onChange={(e) => setFrom(e.target.value)} />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="metric-to">To (ISO timestamp)</Label>
-            <Input id="metric-to" value={to} onChange={(e) => setTo(e.target.value)} />
-          </div>
-
-          <div className="flex items-center gap-2 self-end pb-2.5">
-            <input
-              id="metric-ismock"
-              type="checkbox"
-              checked={isMock}
-              onChange={(e) => setIsMock(e.target.checked)}
-              className="size-4 rounded accent-primary"
-            />
-            <Label htmlFor="metric-ismock" className="font-normal">
-              Include isMock fixtures
-            </Label>
-          </div>
-        </div>
-
-        {metricsError && (
-          <div className="mt-3 rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
-            {metricsError.message}
-          </div>
-        )}
-
-        <div className="mt-4 flex gap-2">
-          <Button size="sm" onClick={() => refetch()}>
-            <Play className="size-4" />
-            Run query
-          </Button>
-          <Button size="sm" variant="outline" onClick={resetFilters}>
-            <RotateCcw className="size-4" />
-            Reset
-          </Button>
-        </div>
-      </Section>
-
+        </Section>
+      }
+    >
       <Section
         title="Observations"
         description="Stored as scaled BigInt integers; the formatted decimal applies the 10^scale factor."
         action={<span className="text-xs text-muted-foreground">{metrics.length} observations</span>}
+        fill
       >
         {metricsLoading ? (
           <div className="space-y-2">
@@ -318,6 +324,6 @@ export function MetricsExplorerView() {
           </Table>
         )}
       </Section>
-    </div>
+    </PageBody>
   );
 }
