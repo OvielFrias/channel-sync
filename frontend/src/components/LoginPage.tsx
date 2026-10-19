@@ -49,9 +49,9 @@ export function LoginPage() {
       <section className="w-full max-w-sm py-12">
         <div className="mb-8 space-y-4 text-center">
           <div className="flex justify-center">
-            <span className="flex items-center gap-2">
-              <span aria-hidden className="size-2.5 rounded-[3px] bg-foreground" />
-              <span className="text-sm font-semibold tracking-tight">ChannelSync</span>
+            <span className="flex items-center gap-2.5">
+              <span aria-hidden className="size-3 rounded-[3px] bg-foreground" />
+              <span className="text-lg font-semibold tracking-tight">ChannelSync</span>
             </span>
           </div>
           <div>
