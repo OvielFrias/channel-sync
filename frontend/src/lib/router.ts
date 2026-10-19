@@ -19,13 +19,29 @@ function getSnapshot() {
   return window.location.pathname;
 }
 
+function applyHistoryUrl(to: string, replace: boolean) {
+  const target = new URL(to, window.location.origin);
+  const next = `${target.pathname}${target.search}${target.hash}`;
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (current === next) return;
+  if (replace) {
+    window.history.replaceState({}, "", next);
+  } else {
+    window.history.pushState({}, "", next);
+  }
+}
+
 /** Imperatively navigate to a path: pushState + notify listeners + scroll to top. */
 export function navigate(to: string) {
-  if (window.location.pathname !== to) {
-    window.history.pushState({}, "", to);
-  }
+  applyHistoryUrl(to, false);
   window.dispatchEvent(new Event(NAVIGATE_EVENT));
   window.scrollTo({ top: 0 });
+}
+
+/** Replace the current history entry (for auth redirects). */
+export function replaceNavigate(to: string) {
+  applyHistoryUrl(to, true);
+  window.dispatchEvent(new Event(NAVIGATE_EVENT));
 }
 
 /** Current location as `{ path, segments }`, updated on popstate and `navigate()` calls. */
