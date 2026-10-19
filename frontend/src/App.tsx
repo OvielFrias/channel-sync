@@ -1,6 +1,8 @@
+import { useEffect } from 'react';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { RulesProvider } from '@/context/RulesContext';
-import { useRoute } from '@/lib/router';
+import { isLoginPath, loginRedirectUrl, validateSafeNextPath } from '@/lib/routes';
+import { replaceNavigate, useRoute } from '@/lib/router';
 import { AppShell } from '@/components/AppShell';
 import { LoginPage } from '@/components/LoginPage';
 import { OverviewView } from '@/components/views/OverviewView';
@@ -57,18 +59,50 @@ function Content() {
   );
 }
 
-function Root() {
-  const { isLoggedIn, loading } = useAuth();
+function AuthLoadingBoundary() {
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center" data-testid="auth-loading">
+      <Skeleton className="h-8 w-40" />
+    </div>
+  );
+}
 
-  if (loading) {
-    return (
-      <div className="flex min-h-[60vh] items-center justify-center">
-        <Skeleton className="h-8 w-40" />
-      </div>
-    );
+export function ApplicationRouter() {
+  const { status: session } = useAuth();
+  const { path } = useRoute();
+  // An expired session routes exactly like a signed-out one: back to /login.
+  const status = session === 'expired' ? 'unauthenticated' : session;
+
+  useEffect(() => {
+    if (status === 'loading') return;
+
+    if (status === 'authenticated' && isLoginPath(path)) {
+      const next = validateSafeNextPath(new URLSearchParams(window.location.search).get('next'));
+      replaceNavigate(next);
+      return;
+    }
+
+    if (status === 'unauthenticated' && !isLoginPath(path)) {
+      const returnTo = `${path}${window.location.search}`;
+      replaceNavigate(loginRedirectUrl(returnTo));
+    }
+  }, [status, path]);
+
+  if (status === 'loading') {
+    return <AuthLoadingBoundary />;
   }
 
-  if (!isLoggedIn) return <LoginPage />;
+  if (status === 'unauthenticated' && !isLoginPath(path)) {
+    return <AuthLoadingBoundary />;
+  }
+
+  if (status === 'authenticated' && isLoginPath(path)) {
+    return <AuthLoadingBoundary />;
+  }
+
+  if (status === 'unauthenticated' && isLoginPath(path)) {
+    return <LoginPage />;
+  }
 
   return (
     <AppShell>
@@ -81,7 +115,7 @@ export default function App() {
   return (
     <AuthProvider>
       <RulesProvider>
-        <Root />
+        <ApplicationRouter />
       </RulesProvider>
     </AuthProvider>
   );
