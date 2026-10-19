@@ -1,13 +1,58 @@
-import { ApolloClient, HttpLink, InMemoryCache, from } from '@apollo/client';
+import { ApolloClient, HttpLink, InMemoryCache, Observable, from } from '@apollo/client';
+import { CombinedGraphQLErrors, ServerError } from '@apollo/client/errors';
 import { SetContextLink } from '@apollo/client/link/context';
+import { ErrorLink } from '@apollo/client/link/error';
+import { graphqlUrl, readAccessToken, readRefreshToken, refreshSession } from './session';
 
-const http = new HttpLink({ uri: import.meta.env.VITE_GRAPHQL_URL ?? 'http://localhost:4000/' });
-const auth = new SetContextLink(({ headers }) => {
-  const token = localStorage.getItem('accessToken');
-  return { headers: { ...headers, authorization: token ? `Bearer ${token}` : '' } };
-});
+const SKIP_REFRESH = new Set(['Login', 'Signup', 'Refresh', 'Logout']);
 
-export const apollo = new ApolloClient({
-  link: from([auth, http]),
-  cache: new InMemoryCache(),
-});
+function isAuthFailure(error: unknown): boolean {
+  if (ServerError.is(error)) return error.statusCode === 401;
+  if (!CombinedGraphQLErrors.is(error)) return false;
+  return error.errors.some((item) => item.extensions?.code === 'UNAUTHENTICATED');
+}
+
+function createLink() {
+  const http = new HttpLink({ uri: graphqlUrl() });
+  const auth = new SetContextLink((prev) => {
+    const token = readAccessToken();
+    const headers = prev.headers as Record<string, string> | undefined;
+    return {
+      headers: { ...headers, authorization: token ? `Bearer ${token}` : '' },
+      accessToken: token,
+    };
+  });
+  const refresh = new ErrorLink(({ error, operation, forward }) => {
+    if (!isAuthFailure(error)) return;
+    const context = operation.getContext();
+    if (context.retried) return;
+    if (operation.operationName && SKIP_REFRESH.has(operation.operationName)) return;
+    const failedAccess = typeof context.accessToken === 'string' ? context.accessToken : null;
+    if (!readRefreshToken() && readAccessToken() === failedAccess) return;
+    operation.setContext({ retried: true });
+    return new Observable((observer) => {
+      let subscription: { unsubscribe(): void } | undefined;
+      refreshSession(failedAccess).then(
+        (ok) => {
+          if (!ok) {
+            observer.error(error);
+            return;
+          }
+          subscription = forward(operation).subscribe(observer);
+        },
+        (reason: unknown) => observer.error(reason),
+      );
+      return () => subscription?.unsubscribe();
+    });
+  });
+  return from([refresh, auth, http]);
+}
+
+export function createApolloClient() {
+  return new ApolloClient({
+    link: createLink(),
+    cache: new InMemoryCache(),
+  });
+}
+
+export const apollo = createApolloClient();

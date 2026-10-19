@@ -102,32 +102,36 @@ export function SignInForm({ onSuccess, mode: modeProp }: SignInFormProps) {
         </Button>
       </form>
 
-      <div className="flex items-center gap-2">
-        <div className="h-px flex-1 bg-border" />
-        <span className="text-xs text-muted-foreground">Demo accounts</span>
-        <div className="h-px flex-1 bg-border" />
-      </div>
+      {import.meta.env.DEV && (
+        <>
+          <div className="flex items-center gap-2">
+            <div className="h-px flex-1 bg-border" />
+            <span className="text-xs text-muted-foreground">Demo accounts</span>
+            <div className="h-px flex-1 bg-border" />
+          </div>
 
-      <div className="grid grid-cols-2 gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={loading}
-          onClick={() => handleDemo('admin')}
-        >
-          Admin
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={loading}
-          onClick={() => handleDemo('user')}
-        >
-          Account manager
-        </Button>
-      </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loading}
+              onClick={() => handleDemo('admin')}
+            >
+              Admin
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loading}
+              onClick={() => handleDemo('user')}
+            >
+              Account manager
+            </Button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

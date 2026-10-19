@@ -69,33 +69,35 @@ export function AdminView() {
             </p>
           </Section>
 
-          <Section title="Switch identity" description="Sign in as a demo account to test role-scoped queries.">
-            <div className="flex flex-col gap-2">
-              <Button
-                variant="outline"
-                className="justify-between"
-                onClick={() => loginDemo('admin')}
-                disabled={isAdmin}
-              >
-                <span>Switch to admin</span>
-                <span className="font-mono text-xs font-normal text-muted-foreground">admin@example.com</span>
-              </Button>
-              <Button
-                variant="outline"
-                className="justify-between"
-                onClick={() => loginDemo('user')}
-                disabled={!isAdmin}
-              >
-                <span>Switch to user</span>
-                <span className="font-mono text-xs font-normal text-muted-foreground">user@example.com</span>
-              </Button>
-            </div>
-            <p className="mt-3 text-xs text-muted-foreground">
-              {isAdmin
-                ? 'Currently signed in as an administrator.'
-                : 'Currently signed in as a restricted user.'}
-            </p>
-          </Section>
+          {import.meta.env.DEV && (
+            <Section title="Switch identity" description="Sign in as a demo account to test role-scoped queries.">
+              <div className="flex flex-col gap-2">
+                <Button
+                  variant="outline"
+                  className="justify-between"
+                  onClick={() => loginDemo('admin')}
+                  disabled={isAdmin}
+                >
+                  <span>Switch to admin</span>
+                  <span className="font-mono text-xs font-normal text-muted-foreground">admin@example.com</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  className="justify-between"
+                  onClick={() => loginDemo('user')}
+                  disabled={!isAdmin}
+                >
+                  <span>Switch to user</span>
+                  <span className="font-mono text-xs font-normal text-muted-foreground">user@example.com</span>
+                </Button>
+              </div>
+              <p className="mt-3 text-xs text-muted-foreground">
+                {isAdmin
+                  ? 'Currently signed in as an administrator.'
+                  : 'Currently signed in as a restricted user.'}
+              </p>
+            </Section>
+          )}
         </>
       }
     >
