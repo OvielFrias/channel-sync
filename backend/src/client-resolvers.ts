@@ -2,12 +2,60 @@ import { prisma } from './prisma.js';
 import { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
 import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, platform, timezone } from './access.js';
+import { installUrl as shopifyInstallUrl } from './services/shopify-oauth.js';
+import { fetchClientOverview, validateOverviewDates } from './services/client-overview.js';
 
 // Explicit projection: even admins never receive credential references.
 export const safeIntegration = {
   id: true, clientId: true, platform: true, sourceAccountId: true,
   sourceTimezone: true, enabled: true,
+  // Token presence only: the value never reaches a GraphQL field.
+  shopifyCredential: { select: { encryptedAccessToken: true } },
 } as const;
+
+type IntegrationRow = {
+  platform: string; sourceAccountId: string; enabled: boolean;
+  shopifyCredential: { encryptedAccessToken: string | null } | null;
+};
+
+// One answer per request: every integration on the page shares the lookup.
+const metaConnectionCache = new WeakMap<Context, Promise<boolean>>();
+function metaConnected(ctx: Context) {
+  let pending = metaConnectionCache.get(ctx);
+  if (!pending) {
+    pending = prisma.metaConnection.findUnique({ where: { id: 'agency' }, select: { id: true } }).then(row => !!row);
+    metaConnectionCache.set(ctx, pending);
+  }
+  return pending;
+}
+
+const adminCache = new WeakMap<Context, Promise<boolean>>();
+function viewerIsAdmin(ctx: Context) {
+  let pending = adminCache.get(ctx);
+  if (!pending) {
+    pending = actor(ctx).then(user => user.role === 'ADMIN');
+    adminCache.set(ctx, pending);
+  }
+  return pending;
+}
+
+export const integrationResolvers = {
+  connectionStatus: async (parent: IntegrationRow, _: unknown, ctx: Context) => {
+    if (!parent.enabled) return 'disabled';
+    if (parent.platform === 'shopify') {
+      if (!parent.shopifyCredential) return 'not_registered';
+      return parent.shopifyCredential.encryptedAccessToken ? 'connected' : 'awaiting_install';
+    }
+    if (parent.platform === 'meta_ads') return (await metaConnected(ctx)) ? 'connected' : 'not_registered';
+    return 'connected';
+  },
+  installUrl: async (parent: IntegrationRow, _: unknown, ctx: Context) => {
+    if (!parent.enabled || parent.platform !== 'shopify' || !parent.shopifyCredential) return null;
+    if (!(await viewerIsAdmin(ctx))) return null;
+    // Installs need a publicly reachable app URL; without one there is no link to offer.
+    try { return shopifyInstallUrl(parent.sourceAccountId); } catch { return null; }
+  },
+};
 
 function pageSize(limit: number = 100) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) return badInput('limit must be 1..500');
@@ -54,6 +102,37 @@ function serializeNote(note: {
 }
 
 export const clientQueries = {
+  clientOverview: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const client = await prisma.client.findFirst({
+      where: { id: args.clientId, ...clientScope(user) },
+      select: { id: true, reportingTimezone: true, organizationId: true },
+    });
+    if (!client) return forbidden();
+
+    const { prevFrom, prevTo } = validateOverviewDates(args.from, args.to);
+
+    const integrations = await prisma.integration.findMany({
+      where: { clientId: client.id, enabled: true },
+      select: {
+        id: true,
+        platform: true,
+        sourceAccountId: true,
+        sourceTimezone: true,
+        currency: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+
+    return fetchClientOverview({
+      client,
+      from: args.from,
+      to: args.to,
+      prevFrom,
+      prevTo,
+      integrations,
+    });
+  },
   clients: async (_: unknown, args: { limit?: number; after?: string }, ctx: Context) => {
     const user = await actor(ctx);
     return prisma.client.findMany({
@@ -84,6 +163,13 @@ export const clientQueries = {
     return prisma.integration.findMany({
       where: { clientId: args.clientId, client: clientScope(user) }, select: safeIntegration,
       orderBy: { id: 'asc' }, take: 500,
+    });
+  },
+  allIntegrations: async (_: unknown, __: unknown, ctx: Context) => {
+    const user = await actor(ctx);
+    return prisma.integration.findMany({
+      where: { client: clientScope(user) }, select: safeIntegration,
+      orderBy: [{ clientId: 'asc' }, { id: 'asc' }], take: 500,
     });
   },
   metrics: async (_: unknown, args: {

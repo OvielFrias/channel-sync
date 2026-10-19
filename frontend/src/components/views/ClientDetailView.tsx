@@ -1,101 +1,66 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   GET_CLIENTS,
   GET_CLIENT_NOTES,
+  GET_CLIENT_OVERVIEW,
   GET_INTEGRATIONS,
-  GET_META_INSIGHTS,
-  SET_INTEGRATION_ENABLED,
-  SYNC_META_INSIGHTS,
-  UPDATE_CLIENT,
   DELETE_CLIENT_NOTE,
 } from '@/lib/graphql';
+import { replaceNavigate } from '@/lib/router';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
-import { evaluateClients, type ClientHealth } from '@/lib/client-health';
-import { cn, formatCurrency } from '@/lib/utils';
-import type { Client, ClientNote, Integration, MetaAdsInsight } from '@/types';
-import type { DailyPoint } from '@/components/TrendOverlayChart';
-import { TrendOverlayChart } from '@/components/TrendOverlayChart';
-import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import type { Client, ClientNote, ClientOverview, HealthStatus, Integration } from '@/types';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Link } from '@/components/ui/link';
-import { Page, PageBody } from '@/components/ui/page-layout';
-import { PageHeader } from '@/components/ui/page-header';
-import { Section } from '@/components/ui/section';
+import { Page } from '@/components/ui/page-layout';
 import { Skeleton } from '@/components/ui/skeleton';
-import { StatStrip } from '@/components/ui/stat-strip';
-import { StatusDot } from '@/components/ui/status-dot';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { NoteDialog, NOTES_FROM, NOTES_TO } from '@/components/views/clients/note-dialog';
 import { ConnectPlatformDialog } from '@/components/views/clients/connect-platform-dialog';
+import {
+  AdsTab,
+  InventoryTab,
+  OrdersTab,
+} from '@/components/views/clients/channels';
+import {
+  ClientHeader,
+  KpiStrip,
+  NotesTab,
+  OverviewTab,
+  TimezoneDialog,
+  computeDateRange,
+  parseRangePreset,
+  type DateRangePreset,
+} from '@/components/views/clients/detail';
 
 const NO_CLIENTS: Client[] = [];
-const NO_INSIGHTS: MetaAdsInsight[] = [];
+const VALID_TABS = ['overview', 'orders', 'inventory', 'ads', 'notes'] as const;
+type TabKey = (typeof VALID_TABS)[number];
 
-const NOTE_TYPE_LABEL: Record<ClientNote['type'], string> = {
-  PROMO: 'Promo',
-  SITE_TEST: 'Site test',
-  OTHER: 'Other',
-};
+function subscribeToUrl(listener: () => void) {
+  window.addEventListener('popstate', listener);
+  window.addEventListener('channel-sync:navigate', listener);
+  return () => {
+    window.removeEventListener('popstate', listener);
+    window.removeEventListener('channel-sync:navigate', listener);
+  };
+}
+
+function getSearchSnapshot() {
+  return window.location.search;
+}
 
 function Notice({ text }: { text: string }) {
   return (
-    <p role="status" className={cn('text-sm', text.startsWith('Error:') ? 'text-destructive' : 'text-success')}>
+    <p
+      role="status"
+      className={cn('text-sm', text.startsWith('Error:') ? 'text-destructive' : 'text-success')}
+    >
       {text}
     </p>
   );
-}
-
-function Switch({
-  checked,
-  onCheckedChange,
-  label,
-}: {
-  checked: boolean;
-  onCheckedChange: (next: boolean) => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onCheckedChange(!checked)}
-      className={cn('relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors', checked ? 'bg-primary' : 'bg-input')}
-    >
-      <span className={cn('size-4 rounded-full bg-background transition-transform', checked ? 'translate-x-4' : 'translate-x-0.5')} />
-    </button>
-  );
-}
-
-/** Daily points for one client, scoped the same way TrendsView scopes a single client. */
-function useClientDailyPoints(client: Client | undefined, clients: Client[], insights: MetaAdsInsight[]): DailyPoint[] {
-  return useMemo(() => {
-    if (!client || insights.length === 0) return [];
-    const idx = clients.findIndex((c) => c.id === client.id);
-    const multiplier = idx === 1 ? 0.8 : idx === 2 ? 1.4 : 1.0;
-    return insights.map((d) => {
-      const spend = Number((d.spend * multiplier).toFixed(2));
-      const revenue = Number((d.conversionValue * 1.15 * multiplier).toFixed(2));
-      const label = new Date(d.date + 'T00:00:00Z').toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        timeZone: 'UTC',
-      });
-      return { date: d.date, label, spend, revenue, roas: spend > 0 ? Number((revenue / spend).toFixed(2)) : 0 };
-    });
-  }, [client, clients, insights]);
-}
-
-function nextStep(health: ClientHealth): string {
-  if (health.breaches.roas) return 'Refresh ad creative and rebalance campaigns to lift ROAS back above the floor.';
-  if (health.breaches.cpa) return 'Reallocate spend away from the campaigns driving CPA above the ceiling.';
-  return 'Reorder the low-stock product before it sells out.';
 }
 
 export function ClientDetailView({ clientId }: { clientId: string }) {
@@ -103,336 +68,238 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const { rules } = useRules();
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Client picker + scoped data
+  // URL State via replaceNavigate
+  const search = useSyncExternalStore(subscribeToUrl, getSearchSnapshot, () => '');
+  const searchParams = useMemo(() => new URLSearchParams(search), [search]);
+
+  const rawTab = (searchParams.get('tab') ?? '').toLowerCase();
+  const activeTab: TabKey = VALID_TABS.includes(rawTab as TabKey) ? (rawTab as TabKey) : 'overview';
+
+  const rawRange = searchParams.get('range');
+  const activeRange: DateRangePreset = parseRangePreset(rawRange);
+
+  const { from, to } = useMemo(() => computeDateRange(activeRange), [activeRange]);
+
+  const updateSearch = (changes: { tab?: string; range?: string }) => {
+    const params = new URLSearchParams(window.location.search);
+    if (changes.tab !== undefined) {
+      if (changes.tab === 'overview') {
+        params.delete('tab');
+      } else {
+        params.set('tab', changes.tab);
+      }
+    }
+    if (changes.range !== undefined) {
+      if (changes.range === '30d') {
+        params.delete('range');
+      } else {
+        params.set('range', changes.range);
+      }
+    }
+    const qs = params.toString();
+    replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  };
+
+  // Queries
   const clientsQuery = useQuery<{ clients: Client[] }>(GET_CLIENTS);
   const clients = clientsQuery.data?.clients ?? NO_CLIENTS;
-  const healthList = useMemo(() => evaluateClients(clients, rules), [clients, rules]);
   const client = clients.find((c) => c.id === clientId);
-  const health = healthList.find((h) => h.client.id === clientId);
 
   const integrationsQuery = useQuery<{ integrations: Integration[] }>(GET_INTEGRATIONS, {
     variables: { clientId },
   });
   const integrations = integrationsQuery.data?.integrations ?? [];
+  const shopifyIntegrations = integrations.filter((i) => i.platform === 'shopify');
+  const metaIntegrations = integrations.filter((i) => i.platform === 'meta_ads');
+
+  const overviewQuery = useQuery<{ clientOverview: ClientOverview }>(GET_CLIENT_OVERVIEW, {
+    variables: { clientId, from, to },
+    skip: !client,
+  });
+  const overview = overviewQuery.data?.clientOverview;
 
   const notesQuery = useQuery<{ clientNotes: ClientNote[] }>(GET_CLIENT_NOTES, {
     variables: { clientId, from: NOTES_FROM, to: NOTES_TO },
+    skip: !client,
   });
   const notes = notesQuery.data?.clientNotes ?? [];
 
-  const insightsQuery = useQuery<{ metaAdsInsights: MetaAdsInsight[] }>(GET_META_INSIGHTS);
-  const dailyPoints = useClientDailyPoints(
-    client,
-    clients,
-    insightsQuery.data?.metaAdsInsights ?? NO_INSIGHTS,
-  );
-
   // Mutations
-  const [updateClient] = useMutation(UPDATE_CLIENT);
-  const [setIntegrationEnabled] = useMutation(SET_INTEGRATION_ENABLED);
-  const [syncMeta] = useMutation<{ syncMetaInsights: number }>(SYNC_META_INSIGHTS);
   const [deleteNote] = useMutation(DELETE_CLIENT_NOTE);
 
-  // Dialogs and transient UI state
+  // Dialogs
   const [connectOpen, setConnectOpen] = useState(false);
+  const [timezoneOpen, setTimezoneOpen] = useState(false);
   const [noteDialog, setNoteDialog] = useState<{ note: ClientNote | null } | null>(null);
-  const [syncingId, setSyncingId] = useState<string | null>(null);
 
-  // Settings form
-  const [editTz, setEditTz] = useState('');
-  const [savingTz, setSavingTz] = useState(false);
-
-  const handleSyncMeta = async (integrationId: string) => {
-    try {
-      setSyncingId(integrationId);
-      const res = await syncMeta({ variables: { integrationId, isMock: false } });
-      setNotice(`Stored ${res.data?.syncMetaInsights ?? 0} daily Meta metrics.`);
-    } catch (err: any) {
-      setNotice(`Error: ${err.message}`);
-    } finally {
-      setSyncingId(null);
-    }
-  };
-
-  const handleToggleIntegration = async (id: string, currentEnabled: boolean) => {
-    try {
-      await setIntegrationEnabled({ variables: { id, enabled: !currentEnabled } });
-      await integrationsQuery.refetch();
-    } catch (err: any) {
-      setNotice(`Error: ${err.message}`);
-    }
-  };
+  // Health dot derived from real totals
+  const healthStatus: HealthStatus = useMemo(() => {
+    if (!overview) return 'stable';
+    const spend = overview.totals.spend;
+    const mer = overview.totals.mer;
+    const cpa = overview.totals.blendedCpa;
+    const isBad = (spend > 0 && mer != null && mer < 2.0) || (cpa != null && cpa > rules.cpaCeiling);
+    return isBad ? 'bad' : 'stable';
+  }, [overview, rules.cpaCeiling]);
 
   const handleDeleteNote = async (id: string) => {
     try {
       await deleteNote({ variables: { id } });
+      setNotice('Note deleted.');
       await notesQuery.refetch();
+      await overviewQuery.refetch();
     } catch (err: any) {
       setNotice(`Error: ${err.message}`);
     }
   };
 
-  const handleSaveTimezone = async () => {
-    if (!client) return;
-    setSavingTz(true);
-    try {
-      await updateClient({
-        variables: {
-          id: client.id,
-          name: client.name,
-          reportingTimezone: editTz.trim() || client.reportingTimezone,
-        },
-      });
-      setEditTz('');
-      setNotice('Client updated.');
-      await clientsQuery.refetch();
-    } catch (err: any) {
-      setNotice(`Error: ${err.message}`);
-    } finally {
-      setSavingTz(false);
-    }
-  };
-
-  if (clientsQuery.loading) {
+  // Loading skeleton
+  if (clientsQuery.loading || (overviewQuery.loading && !overview)) {
     return (
-      <Page>
-        <Skeleton className="h-8 w-40" />
+      <Page className="gap-5 lg:h-full lg:min-h-0">
+        <Skeleton className="h-8 w-48" />
         <Skeleton className="h-20 w-full" />
-        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-10 w-96" />
+        <Skeleton className="h-72 w-full flex-1" />
       </Page>
     );
   }
 
-  if (!client || !health) {
+  // Not found
+  if (!client && !clientsQuery.loading) {
     return (
       <Page>
         <EmptyState
           title="Client not found"
           description="This account doesn't exist or isn't shared with you."
-          action={<Link href="/clients" className="text-sm text-accent-blue underline-offset-4 hover:underline">Back to Clients</Link>}
+          action={
+            <Link href="/clients" className="text-sm text-accent-blue underline-offset-4 hover:underline">
+              Back to Clients
+            </Link>
+          }
         />
       </Page>
     );
   }
 
+  // Fallback if client exists but overview hasn't returned yet
+  if (!client) return null;
+
+  const hasShopify = overview?.hasShopify ?? shopifyIntegrations.some((i) => i.enabled);
+  const hasMeta = overview?.hasMeta ?? metaIntegrations.some((i) => i.enabled);
+
   return (
-    <Page>
+    <Page className="gap-5 lg:h-full lg:min-h-0">
       {notice && <Notice text={notice} />}
 
-      <PageHeader
-        back={{ href: '/clients', label: 'Clients' }}
-        title={client.name}
-        actions={
-          <span className="flex items-center gap-2">
-            <StatusDot status={health.status} />
-            <span aria-hidden className="text-muted-foreground">
-              ·
-            </span>
-            <span className="text-xs text-muted-foreground">{client.reportingTimezone}</span>
-          </span>
-        }
+      {/* Header */}
+      <ClientHeader
+        client={client}
+        healthStatus={healthStatus}
+        integrations={integrations}
+        isAdmin={isAdmin}
+        activeRange={activeRange}
+        onSelectRange={(range) => updateSearch({ range })}
+        onSelectTab={(tab) => updateSearch({ tab })}
+        onConnectPlatform={() => setConnectOpen(true)}
+        onOpenTimezone={() => setTimezoneOpen(true)}
       />
 
-      {health.status !== 'stable' && (
-        <div className="rounded-md border px-3 py-2 text-xs">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <StatusDot status={health.status} dotOnly />
-            <span>{health.reasons.join(' · ')}</span>
-            <span className="text-muted-foreground">
-              <span className="font-medium text-foreground">Next step:</span> {nextStep(health)}
-            </span>
-          </div>
-        </div>
+      {/* Inline overview errors */}
+      {overviewQuery.error && (
+        <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+          Could not load performance overview: {overviewQuery.error.message}
+        </p>
       )}
 
-      <StatStrip
-        items={[
-          { label: 'ROAS', value: `${health.roas}x` },
-          { label: 'CPA', value: formatCurrency(health.cpa, 2) },
-          { label: 'Spend', value: formatCurrency(health.spend) },
-          { label: 'Revenue', value: formatCurrency(health.revenue) },
-          { label: 'Stock runway', value: `${health.stockDays} days` },
-        ]}
-      />
+      {/* KPI Strip */}
+      {overview && (
+        <KpiStrip
+          overview={overview}
+          onConnectPlatform={isAdmin ? () => setConnectOpen(true) : undefined}
+        />
+      )}
 
-      <PageBody
-        aside={
-          <>
-            <Section
-              fill
-              title="Notes"
-              action={
-                <Button size="sm" variant="outline" onClick={() => setNoteDialog({ note: null })}>
-                  <Plus className="size-4" />
-                  Add note
-                </Button>
-              }
-            >
-              {notes.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No notes yet.</p>
-              ) : (
-                <div className="divide-y">
-                  {notes.map((note) => (
-                    <article key={note.id} className="flex items-start justify-between gap-4 py-2">
-                      <div className="min-w-0">
-                        <div className="text-xs text-muted-foreground">
-                          {NOTE_TYPE_LABEL[note.type]} ·{' '}
-                          {new Date(note.startDate).toLocaleDateString()}
-                          {note.endDate && ` – ${new Date(note.endDate).toLocaleDateString()}`}
-                          {note.status && ` · ${note.status}`}
-                        </div>
-                        <h3 className="mt-1 text-sm font-medium">{note.title}</h3>
-                        <p className="mt-1 text-sm text-muted-foreground">{note.body}</p>
-                        {note.result && <p className="mt-1 text-xs">Result: {note.result}</p>}
-                        {note.url && (
-                          <a
-                            href={note.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="mt-1 inline-block break-all text-xs text-accent-blue underline-offset-4 hover:underline"
-                          >
-                            {note.url}
-                          </a>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 gap-1">
-                        <Button variant="ghost" size="icon-sm" aria-label="Edit note" onClick={() => setNoteDialog({ note })}>
-                          <Pencil className="size-4" />
-                        </Button>
-                        <Button variant="ghost" size="icon-sm" aria-label="Delete note" onClick={() => handleDeleteNote(note.id)}>
-                          <Trash2 className="size-4" />
-                        </Button>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              )}
-            </Section>
-
-            {isAdmin && (
-              <Section title="Settings">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleSaveTimezone();
-                  }}
-                  className="flex items-end gap-2"
-                >
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <Label htmlFor="client-tz">Reporting timezone</Label>
-                    <Input
-                      id="client-tz"
-                      value={editTz !== '' ? editTz : client.reportingTimezone}
-                      onChange={(e) => setEditTz(e.target.value)}
-                    />
-                  </div>
-                  <Button type="submit" size="sm" variant="outline" disabled={savingTz}>
-                    {savingTz ? 'Saving…' : 'Save'}
-                  </Button>
-                </form>
-              </Section>
-            )}
-
-            <div className="hidden fhd:contents">
-              <Section fill title="Daily">
-                {dailyPoints.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No daily metrics yet.</p>
-                ) : (
-                  <Table className="text-xs [&_td]:px-2 [&_td]:py-1.5 [&_th]:h-8 [&_th]:px-2">
-                    <TableHeader className="sticky top-0 bg-background">
-                      <TableRow>
-                        <TableHead>Date</TableHead>
-                        <TableHead className="text-right">Spend</TableHead>
-                        <TableHead className="text-right">Revenue</TableHead>
-                        <TableHead className="text-right">ROAS</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {[...dailyPoints].reverse().map((d) => (
-                        <TableRow key={d.date}>
-                          <TableCell className="whitespace-nowrap font-medium">{d.label}</TableCell>
-                          <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                            {formatCurrency(d.spend, 2)}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums">
-                            {formatCurrency(d.revenue, 2)}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums">{d.roas}x</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                )}
-              </Section>
-            </div>
-          </>
-        }
+      {/* Tabs */}
+      <Tabs
+        value={activeTab}
+        onValueChange={(tab) => updateSearch({ tab })}
+        className="flex min-h-0 flex-1 flex-col gap-4"
       >
-        <Section
-          title="Spend vs revenue"
-          description="Meta ad spend and Shopify revenue for this client."
-        >
-          <TrendOverlayChart data={dailyPoints} />
-        </Section>
+        <TabsList aria-label="Client data tabs" className="max-w-full overflow-x-auto">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="orders" className="inline-flex items-center gap-1.5">
+            Orders
+            {!hasShopify && (
+              <span
+                aria-hidden
+                title="No connected Shopify stores"
+                className="size-1.5 rounded-full bg-muted-foreground/40"
+              />
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="inventory" className="inline-flex items-center gap-1.5">
+            Inventory
+            {!hasShopify && (
+              <span
+                aria-hidden
+                title="No connected Shopify stores"
+                className="size-1.5 rounded-full bg-muted-foreground/40"
+              />
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="ads" className="inline-flex items-center gap-1.5">
+            Ads
+            {!hasMeta && (
+              <span
+                aria-hidden
+                title="No connected Meta ad accounts"
+                className="size-1.5 rounded-full bg-muted-foreground/40"
+              />
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="notes">Notes</TabsTrigger>
+        </TabsList>
 
-        <Section
-          title="Integrations"
-          action={
-            isAdmin ? (
-              <Button size="sm" variant="outline" onClick={() => setConnectOpen(true)}>
-                <Plus className="size-4" />
-                Connect platform
-              </Button>
-            ) : undefined
-          }
-        >
-          {integrations.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No platforms connected yet.
-              {isAdmin
-                ? ' Use "Connect platform" to add Shopify or Meta Ads.'
-                : ' An admin can connect Shopify or Meta Ads.'}
-            </p>
+        <TabsContent value="overview" className="mt-0 flex min-h-0 flex-1 flex-col">
+          {overview ? (
+            <OverviewTab
+              overview={overview}
+              notes={notes}
+              integrations={integrations}
+              onSelectTab={(tab) => updateSearch({ tab })}
+              onAddNote={() => setNoteDialog({ note: null })}
+            />
           ) : (
-            <div className="divide-y">
-              {integrations.map((intg) => (
-                <div key={intg.id} className="flex items-center justify-between gap-4 py-2">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium capitalize">{intg.platform.replace('_', ' ')}</div>
-                    <div className="truncate font-mono text-xs text-muted-foreground" title={intg.sourceAccountId}>
-                      {intg.sourceAccountId}
-                    </div>
-                    <div className="text-xs text-muted-foreground">{intg.sourceTimezone}</div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-3">
-                    {isAdmin && intg.platform === 'meta_ads' && intg.enabled && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={syncingId === intg.id}
-                        onClick={() => handleSyncMeta(intg.id)}
-                      >
-                        {syncingId === intg.id ? 'Syncing…' : 'Sync last 7 days'}
-                      </Button>
-                    )}
-                    {isAdmin ? (
-                      <Switch
-                        checked={intg.enabled}
-                        onCheckedChange={() => handleToggleIntegration(intg.id, intg.enabled)}
-                        label={intg.enabled ? 'Disable integration' : 'Enable integration'}
-                      />
-                    ) : (
-                      <span className="text-xs text-muted-foreground">{intg.enabled ? 'Enabled' : 'Disabled'}</span>
-                    )}
-                  </div>
-                </div>
-              ))}
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              Loading performance data…
             </div>
           )}
-        </Section>
+        </TabsContent>
 
-      </PageBody>
+        <TabsContent value="orders" className="mt-0 flex min-h-0 flex-1 flex-col">
+          <OrdersTab integrations={shopifyIntegrations} />
+        </TabsContent>
 
+        <TabsContent value="inventory" className="mt-0 flex min-h-0 flex-1 flex-col">
+          <InventoryTab integrations={shopifyIntegrations} />
+        </TabsContent>
+
+        <TabsContent value="ads" className="mt-0 flex min-h-0 flex-1 flex-col">
+          <AdsTab integrations={metaIntegrations} from={from} to={to} />
+        </TabsContent>
+
+        <TabsContent value="notes" className="mt-0 flex min-h-0 flex-1 flex-col">
+          <NotesTab
+            notes={notes}
+            onAddNote={() => setNoteDialog({ note: null })}
+            onEditNote={(note) => setNoteDialog({ note })}
+            onDeleteNote={handleDeleteNote}
+          />
+        </TabsContent>
+      </Tabs>
+
+      {/* Dialogs */}
       {connectOpen && (
         <ConnectPlatformDialog
           client={client}
@@ -441,6 +308,19 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
             setConnectOpen(false);
             setNotice(message);
             await integrationsQuery.refetch();
+            await overviewQuery.refetch();
+          }}
+        />
+      )}
+
+      {timezoneOpen && (
+        <TimezoneDialog
+          client={client}
+          onClose={() => setTimezoneOpen(false)}
+          onSaved={async (message) => {
+            if (message) setNotice(message);
+            await clientsQuery.refetch();
+            await overviewQuery.refetch();
           }}
         />
       )}
@@ -450,9 +330,10 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
           clientId={client.id}
           note={noteDialog.note}
           onClose={() => setNoteDialog(null)}
-          onSaved={() => {
+          onSaved={async () => {
             setNoteDialog(null);
-            notesQuery.refetch();
+            await notesQuery.refetch();
+            await overviewQuery.refetch();
           }}
         />
       )}

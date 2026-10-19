@@ -10,16 +10,19 @@ import { ClientAccountsView } from '@/components/views/ClientAccountsView';
 import { ClientDetailView } from '@/components/views/ClientDetailView';
 import { TrendsView } from '@/components/views/TrendsView';
 import { AlertsView } from '@/components/views/AlertsView';
-import { IntegrationsView } from '@/components/views/IntegrationsView';
+import { SettingsView } from '@/components/views/SettingsView';
 import { DeveloperView } from '@/components/views/DeveloperView';
 import { Skeleton } from '@/components/ui/skeleton';
 
 /**
- * Route aliases (per the redesign brief):
- * /rules → Alerts; /integrations, /shopify and /meta-ads → Integrations;
- * /metrics, /metrics-explorer, /analysis, /math-lab and /access → Developer.
- * All render without redirecting, so Shopify OAuth return-URL queries keep
- * working (/shopify).
+ * Settings owns agency connections. `/settings` and `/settings/connections`
+ * render the same screen (Connections is the only section so far).
+ *
+ * Legacy aliases still render here without redirecting so query strings survive:
+ * /integrations, /integrations/shopify, /integrations/meta, /shopify, /meta-ads.
+ * `/rules` → Alerts; /metrics, /metrics-explorer, /analysis, /math-lab and
+ * /access → Developer. The Shopify OAuth callback returns to
+ * `/settings/connections?shopify=…`, which Settings handles and then strips.
  */
 function CurrentView() {
   const { segments } = useRoute();
@@ -35,10 +38,12 @@ function CurrentView() {
     case 'alerts':
     case 'rules':
       return <AlertsView />;
+    case 'settings':
+      return <SettingsView />;
     case 'integrations':
     case 'shopify':
     case 'meta-ads':
-      return <IntegrationsView />;
+      return <SettingsView />;
     case 'developer':
     case 'metrics':
     case 'metrics-explorer':

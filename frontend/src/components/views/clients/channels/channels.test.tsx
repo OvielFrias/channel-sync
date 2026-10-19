@@ -1,0 +1,456 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  GET_META_INSIGHTS,
+  GET_SHOPIFY_INVENTORY,
+  GET_SHOPIFY_ORDERS,
+} from '@/lib/graphql';
+import type {
+  Integration,
+  MetaAdsInsight,
+  ShopifyInventoryItem,
+  ShopifyOrder,
+} from '@/types';
+import {
+  AdsTab,
+  InventoryTab,
+  OrdersTab,
+  shortAccountLabel,
+} from './index';
+
+const mockUseAuth = vi.fn();
+const mockUseQuery = vi.fn();
+const mockUseMutation = vi.fn();
+const mockNavigate = vi.fn();
+
+interface QueryOptions {
+  skip?: boolean;
+  variables?: { integrationId?: string; first?: number; after?: string | null };
+}
+
+const ordersCalls: QueryOptions[] = [];
+const inventoryCalls: QueryOptions[] = [];
+const insightsCalls: QueryOptions[] = [];
+
+let mockOrdersByIntegration: Record<string, ShopifyOrder[]> = {};
+let mockInventoryByIntegration: Record<string, ShopifyInventoryItem[]> = {};
+let mockInsightsByIntegration: Record<string, MetaAdsInsight[]> = {};
+
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => mockUseAuth(),
+}));
+
+vi.mock('@/lib/router', () => ({
+  navigate: (to: string) => mockNavigate(to),
+}));
+
+vi.mock('@/components/TrendOverlayChart', () => ({
+  TrendOverlayChart: () => <div data-testid="trend-chart" />,
+}));
+
+vi.mock('@apollo/client/react', async () => {
+  const actual = await vi.importActual<typeof import('@apollo/client/react')>('@apollo/client/react');
+  return {
+    ...actual,
+    useQuery: (query: unknown, options?: QueryOptions) => mockUseQuery(query, options),
+    useMutation: () => [mockUseMutation, { loading: false }],
+  };
+});
+
+function makeIntegration(overrides: Partial<Integration>): Integration {
+  return {
+    id: 'int-default',
+    clientId: 'client-1',
+    platform: 'shopify',
+    sourceAccountId: 'test-store.myshopify.com',
+    sourceTimezone: 'UTC',
+    enabled: true,
+    connectionStatus: 'connected',
+    installUrl: null,
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  ordersCalls.length = 0;
+  inventoryCalls.length = 0;
+  insightsCalls.length = 0;
+  mockOrdersByIntegration = {};
+  mockInventoryByIntegration = {};
+  mockInsightsByIntegration = {};
+
+  mockUseAuth.mockReturnValue({ isAdmin: true, user: { role: 'ADMIN' } });
+
+  mockUseQuery.mockImplementation((query: unknown, options?: QueryOptions) => {
+    if (query === GET_SHOPIFY_ORDERS) {
+      ordersCalls.push(options ?? {});
+      if (options?.skip) {
+        return { data: undefined, loading: false, error: undefined };
+      }
+      const intId = options?.variables?.integrationId ?? '';
+      const orders = mockOrdersByIntegration[intId] ?? [];
+      return { data: { shopifyOrders: orders }, loading: false, error: undefined };
+    }
+
+    if (query === GET_SHOPIFY_INVENTORY) {
+      inventoryCalls.push(options ?? {});
+      if (options?.skip) {
+        return { data: undefined, loading: false, error: undefined };
+      }
+      const intId = options?.variables?.integrationId ?? '';
+      const items = mockInventoryByIntegration[intId] ?? [];
+      return {
+        data: { shopifyInventory: { items, nextCursor: null } },
+        loading: false,
+        error: undefined,
+      };
+    }
+
+    if (query === GET_META_INSIGHTS) {
+      insightsCalls.push(options ?? {});
+      if (options?.skip) {
+        return { data: undefined, loading: false, error: undefined };
+      }
+      const intId = options?.variables?.integrationId ?? '';
+      const rows = mockInsightsByIntegration[intId] ?? [];
+      return { data: { metaAdsInsights: rows }, loading: false, error: undefined };
+    }
+
+    return { data: undefined, loading: false, error: undefined };
+  });
+});
+
+describe('shortAccountLabel', () => {
+  it('strips .myshopify.com for Shopify stores', () => {
+    const intg = makeIntegration({
+      platform: 'shopify',
+      sourceAccountId: 'move-fwd-brand-a.myshopify.com',
+    });
+    expect(shortAccountLabel(intg)).toBe('move-fwd-brand-a');
+  });
+
+  it('preserves Shopify store name without .myshopify.com', () => {
+    const intg = makeIntegration({
+      platform: 'shopify',
+      sourceAccountId: 'urban-apparel',
+    });
+    expect(shortAccountLabel(intg)).toBe('urban-apparel');
+  });
+
+  it('formats Meta ad accounts with act_… and last 4 digits', () => {
+    const withPrefix = makeIntegration({
+      platform: 'meta_ads',
+      sourceAccountId: 'act_1092837465',
+    });
+    expect(shortAccountLabel(withPrefix)).toBe('act_…7465');
+
+    const withoutPrefix = makeIntegration({
+      platform: 'meta_ads',
+      sourceAccountId: '9928172635',
+    });
+    expect(shortAccountLabel(withoutPrefix)).toBe('act_…2635');
+  });
+
+  it('falls back to raw id if Meta account id is short', () => {
+    expect(
+      shortAccountLabel(
+        makeIntegration({ platform: 'meta_ads', sourceAccountId: 'act_123' }),
+      ),
+    ).toBe('act_123');
+
+    expect(
+      shortAccountLabel(
+        makeIntegration({ platform: 'meta_ads', sourceAccountId: 'act_7465' }),
+      ),
+    ).toBe('act_7465');
+
+    expect(
+      shortAccountLabel(
+        makeIntegration({ platform: 'meta_ads', sourceAccountId: '123' }),
+      ),
+    ).toBe('123');
+  });
+});
+
+describe('OrdersTab', () => {
+  it('shows empty prompt with manage connections button when no Shopify stores connected', async () => {
+    render(<OrdersTab integrations={[]} />);
+
+    expect(screen.getByText('No Shopify store connected for this client')).toBeInTheDocument();
+    const btn = screen.getByRole('button', { name: 'Manage connections' });
+    expect(btn).toBeInTheDocument();
+
+    await userEvent.click(btn);
+    expect(mockNavigate).toHaveBeenCalledWith('/settings/connections');
+  });
+
+  it('renders recent orders for a single connected store without a store column', () => {
+    const intg = makeIntegration({
+      id: 'int-1',
+      sourceAccountId: 'brand-a.myshopify.com',
+    });
+    mockOrdersByIntegration['int-1'] = [
+      {
+        id: 'ord-101',
+        name: '#1001',
+        createdAt: '2026-01-10T12:00:00Z',
+        financialStatus: 'PAID',
+        totalPrice: '42.50',
+        totalDiscounts: '0.00',
+        currency: 'USD',
+      },
+    ];
+
+    render(<OrdersTab integrations={[intg]} />);
+
+    expect(screen.getByText('#1001')).toBeInTheDocument();
+    expect(screen.getByText('$42.50')).toBeInTheDocument();
+    expect(screen.getByText('paid')).toBeInTheDocument();
+    expect(screen.getByText(/1 recent order · \$42\.50/i)).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'Store' })).not.toBeInTheDocument();
+  });
+
+  it('merges two stores with a store column when "All" is active', async () => {
+    const store1 = makeIntegration({
+      id: 'int-1',
+      sourceAccountId: 'brand-a.myshopify.com',
+    });
+    const store2 = makeIntegration({
+      id: 'int-2',
+      sourceAccountId: 'brand-b.myshopify.com',
+    });
+
+    mockOrdersByIntegration['int-1'] = [
+      {
+        id: 'ord-1',
+        name: '#1001',
+        createdAt: '2026-01-01T10:00:00Z',
+        financialStatus: 'PAID',
+        totalPrice: '40.00',
+        totalDiscounts: '0.00',
+        currency: 'USD',
+      },
+    ];
+    mockOrdersByIntegration['int-2'] = [
+      {
+        id: 'ord-2',
+        name: '#2001',
+        createdAt: '2026-01-02T10:00:00Z',
+        financialStatus: 'PAID',
+        totalPrice: '60.00',
+        totalDiscounts: '0.00',
+        currency: 'USD',
+      },
+    ];
+
+    render(<OrdersTab integrations={[store1, store2]} />);
+
+    // When "All" is selected (default for multi-account)
+    expect(screen.getByRole('columnheader', { name: 'Store' })).toBeInTheDocument();
+    expect(screen.getByText('#1001')).toBeInTheDocument();
+    expect(screen.getByText('#2001')).toBeInTheDocument();
+
+    const table = screen.getByRole('table');
+    expect(within(table).getByText('brand-a')).toBeInTheDocument();
+    expect(within(table).getByText('brand-b')).toBeInTheDocument();
+    expect(screen.getByText(/2 recent orders · \$100\.00/i)).toBeInTheDocument();
+
+    // Verify newer order (#2001, Jan 2) appears before older (#1001, Jan 1)
+    const rows = screen.getAllByRole('row');
+    const row2001Index = rows.findIndex((r) => r.textContent?.includes('#2001'));
+    const row1001Index = rows.findIndex((r) => r.textContent?.includes('#1001'));
+    expect(row2001Index).toBeLessThan(row1001Index);
+  });
+
+  it('shows status card for awaiting_install Shopify store and does NOT query orders', async () => {
+    const awaitingStore = makeIntegration({
+      id: 'int-awaiting',
+      sourceAccountId: 'pending.myshopify.com',
+      connectionStatus: 'awaiting_install',
+    });
+
+    render(<OrdersTab integrations={[awaitingStore]} />);
+
+    expect(screen.getByText('Awaiting merchant install')).toBeInTheDocument();
+    expect(screen.getByText(/merchant still has to finish the Shopify install/i)).toBeInTheDocument();
+    expect(screen.queryByText(/recent orders/i)).not.toBeInTheDocument();
+    expect(ordersCalls).toHaveLength(0);
+
+    const btn = screen.getByRole('button', { name: 'Manage in Settings' });
+    await userEvent.click(btn);
+    expect(mockNavigate).toHaveBeenCalledWith('/settings/connections');
+  });
+});
+
+describe('InventoryTab', () => {
+  it('orders low stock first, filters by low stock toggle, and searches by product/SKU', async () => {
+    const store = makeIntegration({
+      id: 'int-shop',
+      sourceAccountId: 'shop.myshopify.com',
+    });
+
+    mockInventoryByIntegration['int-shop'] = [
+      {
+        productId: 'p1',
+        productTitle: 'Normal Stock Hoodie',
+        variantId: 'v1',
+        variantTitle: 'Large',
+        sku: 'SKU-HOODIE-20',
+        tracked: true,
+        quantity: 20,
+      },
+      {
+        productId: 'p2',
+        productTitle: 'Low Stock Cap',
+        variantId: 'v2',
+        variantTitle: 'OneSize',
+        sku: 'SKU-CAP-2',
+        tracked: true,
+        quantity: 2,
+      },
+      {
+        productId: 'p3',
+        productTitle: 'Out of Stock Socks',
+        variantId: 'v3',
+        variantTitle: 'White',
+        sku: 'SKU-SOCK-0',
+        tracked: true,
+        quantity: 0,
+      },
+      {
+        productId: 'p4',
+        productTitle: 'Untracked Sticker',
+        variantId: 'v4',
+        variantTitle: 'Standard',
+        sku: 'SKU-STICKER',
+        tracked: false,
+        quantity: null,
+      },
+    ];
+
+    render(<InventoryTab integrations={[store]} />);
+
+    // Check table headers
+    expect(screen.getByRole('columnheader', { name: 'Product' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Tracked' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'In stock' })).toBeInTheDocument();
+
+    // Verify low stock items come first (quantity 0 and quantity 2 appear before quantity 20)
+    const rows = screen.getAllByRole('row');
+    const outOfStockIndex = rows.findIndex((r) => r.textContent?.includes('Out of Stock Socks'));
+    const lowStockIndex = rows.findIndex((r) => r.textContent?.includes('Low Stock Cap'));
+    const normalStockIndex = rows.findIndex((r) => r.textContent?.includes('Normal Stock Hoodie'));
+
+    expect(outOfStockIndex).toBeLessThan(normalStockIndex);
+    expect(lowStockIndex).toBeLessThan(normalStockIndex);
+
+    // Click "Low stock" filter toggle
+    const lowStockBtn = screen.getByRole('button', { name: 'Low stock' });
+    await userEvent.click(lowStockBtn);
+
+    // Only low stock items should now appear
+    expect(screen.getByText('Low Stock Cap')).toBeInTheDocument();
+    expect(screen.getByText('Out of Stock Socks')).toBeInTheDocument();
+    expect(screen.queryByText('Normal Stock Hoodie')).not.toBeInTheDocument();
+    expect(screen.queryByText('Untracked Sticker')).not.toBeInTheDocument();
+
+    // Toggle low stock filter off
+    await userEvent.click(lowStockBtn);
+    expect(screen.getByText('Normal Stock Hoodie')).toBeInTheDocument();
+
+    // Search by SKU
+    const searchInput = screen.getByRole('searchbox', { name: 'Search product or SKU' });
+    await userEvent.type(searchInput, 'SKU-HOODIE');
+
+    expect(screen.getByText('Normal Stock Hoodie')).toBeInTheDocument();
+    expect(screen.queryByText('Low Stock Cap')).not.toBeInTheDocument();
+  });
+});
+
+describe('AdsTab', () => {
+  it('filters rows by from/to and computes CTR and CPA', () => {
+    const intg = makeIntegration({
+      id: 'int-meta',
+      platform: 'meta_ads',
+      sourceAccountId: 'act_1092837465',
+    });
+
+    mockInsightsByIntegration['int-meta'] = [
+      {
+        date: '2026-01-01',
+        spend: 50,
+        impressions: 500,
+        clicks: 25,
+        conversions: 2,
+        conversionValue: 100,
+        roas: 2,
+        cpa: 25,
+        isMock: false,
+      },
+      {
+        date: '2026-02-01',
+        spend: 200,
+        impressions: 2000,
+        clicks: 100,
+        conversions: 10,
+        conversionValue: 400,
+        roas: 2,
+        cpa: 20,
+        isMock: false,
+      },
+    ];
+
+    // Filter to Feb only
+    render(<AdsTab integrations={[intg]} from="2026-01-15" to="2026-02-15" />);
+
+    // Jan 1 row should not be in the table
+    expect(screen.queryByText('Jan 1')).not.toBeInTheDocument();
+    expect(screen.getByText('Feb 1')).toBeInTheDocument();
+
+    // Verify computed CTR: 100 / 2000 = 5.00%
+    expect(screen.getByText('5.00%')).toBeInTheDocument();
+
+    // Verify computed CPA: 200 / 10 = $20.00
+    // Spend is $200.00, CPA is $20.00
+    expect(screen.getAllByText('$20.00').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('$200.00').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('not_registered Meta shows stored data with disabled sync', () => {
+    const intg = makeIntegration({
+      id: 'int-meta-unregistered',
+      platform: 'meta_ads',
+      sourceAccountId: 'act_456',
+      connectionStatus: 'not_registered',
+    });
+
+    mockInsightsByIntegration['int-meta-unregistered'] = [
+      {
+        date: '2026-02-03',
+        spend: 42,
+        impressions: 1000,
+        clicks: 50,
+        conversions: 2,
+        conversionValue: 84,
+        roas: 2,
+        cpa: 21,
+        isMock: false,
+      },
+    ];
+
+    render(<AdsTab integrations={[intg]} from="2026-01-01" to="2026-02-28" />);
+
+    // Stored data notice
+    expect(screen.getByText('Showing stored data')).toBeInTheDocument();
+    expect(screen.getByText(/Add the agency Meta token in Settings/i)).toBeInTheDocument();
+
+    // Verify stored data row is rendered
+    expect(screen.getByText('Feb 3')).toBeInTheDocument();
+
+    // Sync button must be disabled
+    const syncBtn = screen.getByRole('button', { name: 'Sync to metrics' });
+    expect(syncBtn).toBeDisabled();
+  });
+});

@@ -159,14 +159,15 @@ model Metric {
   @@index([integrationId, metricKey, periodStart])
 }
 
-// Each store gets its own custom-distribution Shopify app, so the app's client
-// ID and secret are stored per integration rather than in env. Secrets are
-// encrypted at rest (src/services/secret-box.ts) and never exposed by GraphQL.
+// Per-store custom-distribution Shopify apps store their client ID and encrypted
+// secret here. A row with both app fields null means the store installed the
+// agency-wide platform app (SHOPIFY_APP_CLIENT_ID/SECRET). Secrets are encrypted
+// at rest (src/services/secret-box.ts) and never exposed by GraphQL.
 model ShopifyCredential {
   id                    String      @id @default(cuid())
   integrationId         String      @unique
-  clientId              String
-  encryptedClientSecret String
+  clientId              String?
+  encryptedClientSecret String?
   // Null until the merchant finishes the OAuth install.
   encryptedAccessToken  String?
   grantedScopes         String?

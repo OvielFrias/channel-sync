@@ -45,7 +45,75 @@ async function readableIntegration(ctx: Context, integrationId: string) {
   return integration ?? forbidden();
 }
 
+const INSIGHT_METRICS = [
+  ['ad_spend', 'spend'], ['impressions', 'impressions'], ['clicks', 'clicks'],
+  ['conversions', 'conversions'], ['conversion_value', 'conversionValue'],
+] as const;
+type InsightValues = Record<(typeof INSIGHT_METRICS)[number][1], number>;
+const insightField = new Map<string, keyof InsightValues>(INSIGHT_METRICS);
+
+function emptyInsightValues(): InsightValues {
+  return { spend: 0, impressions: 0, clicks: 0, conversions: 0, conversionValue: 0 };
+}
+
+/** Stored day rows in the legacy MetaAdsInsight shape: one row per day, real data preferred over mock. */
+async function storedInsights(integrationId: string) {
+  const rows = await prisma.metric.findMany({
+    where: {
+      integrationId, granularity: 'day', sourceKey: { startsWith: 'day:' },
+      metricKey: { in: INSIGHT_METRICS.map(([metric]) => metric) },
+      attributionKey: { in: [ATTRIBUTION_KEY, 'none'] },
+    },
+    orderBy: [{ sourceKey: 'asc' }, { id: 'asc' }], take: 5000,
+  });
+  const days = new Map<string, { values: InsightValues; isMock: boolean }>();
+  for (const row of rows) {
+    const day = row.sourceKey.slice('day:'.length);
+    let entry = days.get(day);
+    if (!entry) {
+      entry = { values: emptyInsightValues(), isMock: row.isMock };
+      days.set(day, entry);
+    } else if (entry.isMock && !row.isMock) {
+      // A real sync supersedes mock fixtures for the same day.
+      entry.values = emptyInsightValues();
+      entry.isMock = false;
+    } else if (!entry.isMock && row.isMock) {
+      continue;
+    }
+    entry.values[insightField.get(row.metricKey)!] = Number(decimalText(row.valueScaled, row.scale));
+  }
+  return [...days]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([date, { values, isMock }]) => ({
+      date, ...values, isMock,
+      roas: values.spend === 0 ? 0 : values.conversionValue / values.spend,
+      cpa: values.conversions === 0 ? 0 : values.spend / values.conversions,
+    }));
+}
+
+
 export const metaQueries = {
+  // Stored day totals for one integration, or the legacy fixture set scoped to a
+  // viewer who can see at least one Meta ad account.
+  metaAdsInsights: async (_: unknown, args: { integrationId?: string | null }, ctx: Context) => {
+    const user = await actor(ctx);
+    if (args.integrationId) {
+      const integration = await prisma.integration.findFirst({
+        where: { id: args.integrationId, platform: 'meta_ads', client: clientScope(user) },
+        select: { id: true },
+      });
+      if (!integration) return forbidden();
+      return storedInsights(integration.id);
+    }
+    const visible = await prisma.integration.findFirst({
+      where: { platform: 'meta_ads', client: clientScope(user) }, select: { id: true },
+    });
+    // Overview/Trends ask without an integration id for every viewer; an empty
+    // result is a normal "no Meta account" state, not an authorization error.
+    if (!visible) return [];
+    return getMetaAdsInsights();
+  },
+
   // Whether the agency token is set, and as whom. Never returns the token.
   metaConnection: async (_: unknown, __: unknown, ctx: Context) => {
     await admin(ctx);

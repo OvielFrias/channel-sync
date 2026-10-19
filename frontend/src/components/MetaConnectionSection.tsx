@@ -12,7 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 
 // Admin-only: the agency's Meta system-user token, entered once. The token is
 // write-only: the server checks it with Meta, stores it encrypted, and never returns it.
-export function MetaConnectionSection() {
+export function MetaConnectionSection({ title = 'Connection' }: { title?: string }) {
   const [token, setToken] = useState('');
   const [editing, setEditing] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -49,7 +49,7 @@ export function MetaConnectionSection() {
 
   return (
     <Section
-      title="Connection"
+      title={title}
       action={
         connection?.connected && !editing ? (
           <Button variant="outline" size="sm" onClick={() => setEditing(true)}>

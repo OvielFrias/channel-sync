@@ -1,0 +1,274 @@
+import { useState } from 'react';
+import { useMutation } from '@apollo/client/react';
+import { ExternalLink, Plug } from 'lucide-react';
+import { SET_INTEGRATION_ENABLED } from '@/lib/graphql';
+import type { Client, Integration, IntegrationConnectionStatus } from '@/types';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Section } from '@/components/ui/section';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+
+function StatusBadge({ status }: { status: IntegrationConnectionStatus }) {
+  switch (status) {
+    case 'connected':
+      return <Badge variant="success">Connected</Badge>;
+    case 'awaiting_install':
+      return <Badge variant="warning">Awaiting merchant install</Badge>;
+    case 'not_registered':
+      return <Badge variant="warning">Not registered</Badge>;
+    case 'disabled':
+      return <Badge variant="outline">Disabled</Badge>;
+  }
+}
+
+function platformLabel(integration: Integration) {
+  if (integration.platform === 'shopify') return 'Shopify';
+  if (integration.platform === 'meta_ads') return 'Meta Ads';
+  return integration.platform;
+}
+
+function isShopify(integration: Integration) {
+  return integration.platform === 'shopify';
+}
+
+export interface IntegrationConnectionsTableProps {
+  integrations: Integration[];
+  clients: Client[];
+  loading: boolean;
+  error: string | null;
+  isAdmin: boolean;
+  onAdd: () => void;
+  /** Navigate to the client's detail page, where the platform data now lives. */
+  onViewData: (integration: Integration) => void;
+  /** Reopen the connect dialog for a store that never finished registering. */
+  onFinishSetup: (integration: Integration) => void;
+  onChanged: () => void | Promise<unknown>;
+}
+
+/**
+ * One row per integration across every client. Rows are sorted by client name
+ * so an agency can scan a client's connections together without grouping
+ * markup. Status hints double as the next setup step.
+ */
+export function IntegrationConnectionsTable({
+  integrations,
+  clients,
+  loading,
+  error,
+  isAdmin,
+  onAdd,
+  onViewData,
+  onFinishSetup,
+  onChanged,
+}: IntegrationConnectionsTableProps) {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [setEnabled] = useMutation<{ setIntegrationEnabled: Integration }>(SET_INTEGRATION_ENABLED);
+
+  const clientNames = new Map(clients.map((client) => [client.id, client.name]));
+  const clientName = (integration: Integration) =>
+    clientNames.get(integration.clientId) ?? `Client ${integration.clientId}`;
+
+  const rows = [...integrations].sort((a, b) => {
+    const byClient = clientName(a).localeCompare(clientName(b));
+    if (byClient !== 0) return byClient;
+    const byPlatform = platformLabel(a).localeCompare(platformLabel(b));
+    if (byPlatform !== 0) return byPlatform;
+    return a.sourceAccountId.localeCompare(b.sourceAccountId);
+  });
+
+  const needsAction = integrations.filter((integration) => integration.connectionStatus !== 'connected').length;
+
+  const copyInstallLink = async (integration: Integration) => {
+    if (!integration.installUrl) return;
+    setActionError(null);
+    try {
+      await navigator.clipboard.writeText(integration.installUrl);
+      setCopiedId(integration.id);
+      window.setTimeout(() => {
+        setCopiedId((current) => (current === integration.id ? null : current));
+      }, 2000);
+    } catch {
+      setActionError('Could not copy the install link. Open it and copy the address from your browser.');
+    }
+  };
+
+  const toggleEnabled = async (integration: Integration) => {
+    setActionError(null);
+    setBusyId(integration.id);
+    try {
+      await setEnabled({ variables: { id: integration.id, enabled: !integration.enabled } });
+      await onChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const actionsFor = (integration: Integration) => {
+    const actions = [];
+
+    if (integration.connectionStatus === 'connected') {
+      actions.push(
+        <Button key="view" variant="ghost" size="sm" onClick={() => onViewData(integration)}>
+          View data
+        </Button>,
+      );
+    }
+
+    if (integration.connectionStatus === 'not_registered' && isAdmin && isShopify(integration)) {
+      actions.push(
+        <Button key="finish" variant="outline" size="sm" onClick={() => onFinishSetup(integration)}>
+          Finish setup
+        </Button>,
+      );
+    }
+
+    if (integration.connectionStatus === 'awaiting_install') {
+      if (isAdmin && isShopify(integration) && integration.installUrl) {
+        actions.push(
+          <Button
+            key="copy"
+            variant="outline"
+            size="sm"
+            onClick={() => void copyInstallLink(integration)}
+          >
+            {copiedId === integration.id ? 'Copied' : 'Copy install link'}
+          </Button>,
+          <Button key="open" variant="ghost" size="sm" asChild>
+            <a href={integration.installUrl} target="_blank" rel="noreferrer">
+              Open
+              <ExternalLink className="size-3.5" />
+            </a>
+          </Button>,
+        );
+      } else if (!isAdmin && isShopify(integration)) {
+        actions.push(
+          <span key="waiting" className="text-xs text-muted-foreground">
+            Waiting for the merchant
+          </span>,
+        );
+      }
+    }
+
+    if (isAdmin) {
+      actions.push(
+        <Button
+          key="toggle"
+          variant="ghost"
+          size="sm"
+          onClick={() => void toggleEnabled(integration)}
+          disabled={busyId === integration.id}
+        >
+          {busyId === integration.id ? 'Saving…' : integration.enabled ? 'Disable' : 'Enable'}
+        </Button>,
+      );
+    }
+
+    return actions;
+  };
+
+  return (
+    <Section
+      title="All connections"
+      description={
+        integrations.length === 0
+          ? 'Client stores and ad accounts appear here once they are connected.'
+          : `${integrations.length} connection${integrations.length === 1 ? '' : 's'} · ${
+              needsAction === 0 ? 'all healthy' : `${needsAction} need action`
+            }`
+      }
+    >
+      {(error || actionError) && (
+        <p className="mb-3 text-sm text-destructive">{actionError ?? error}</p>
+      )}
+
+      {loading && integrations.length === 0 ? (
+        <div className="space-y-2">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
+      ) : integrations.length === 0 ? (
+        error ? null : (
+          <EmptyState
+            icon={<Plug />}
+            title="No connections yet"
+            description={
+              isAdmin
+                ? 'Connect a client Shopify store or Meta ad account. Client data then appears on the client detail page.'
+                : 'Ask an admin to connect a client Shopify store or Meta ad account.'
+            }
+            action={
+              isAdmin ? (
+                <Button size="sm" onClick={onAdd}>
+                  Add connection
+                </Button>
+              ) : undefined
+            }
+          />
+        )
+      ) : (
+        <Table className="[&_td]:px-2 [&_td]:py-2 [&_th]:h-8 [&_th]:px-2">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Client</TableHead>
+              <TableHead>Platform</TableHead>
+              <TableHead>Account</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="text-right">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((integration) => (
+              <TableRow key={integration.id}>
+                <TableCell className="font-medium">{clientName(integration)}</TableCell>
+                <TableCell className="whitespace-nowrap">{platformLabel(integration)}</TableCell>
+                <TableCell className="font-mono text-xs text-muted-foreground">
+                  {integration.sourceAccountId}
+                </TableCell>
+                <TableCell>
+                  <div className="space-y-1">
+                    <StatusBadge status={integration.connectionStatus} />
+                    {integration.connectionStatus === 'not_registered' && (
+                      <p className="max-w-xs text-xs text-muted-foreground">
+                        {isShopify(integration) ? (
+                          isAdmin ? (
+                            'Create a new install link to finish setting up this store.'
+                          ) : (
+                            'Ask an admin to finish setting up this store.'
+                          )
+                        ) : isAdmin ? (
+                          'Add the agency Meta token above.'
+                        ) : (
+                          'Ask an admin to add the agency Meta token.'
+                        )}
+                      </p>
+                    )}
+                    {integration.connectionStatus === 'awaiting_install' &&
+                      isShopify(integration) &&
+                      !integration.installUrl && (
+                        <p className="max-w-xs text-xs text-muted-foreground">
+                          Set <code className="font-mono">SHOPIFY_OAUTH_PUBLIC_URL</code> to generate the install
+                          link.
+                        </p>
+                      )}
+                  </div>
+                </TableCell>
+                <TableCell className="text-right">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {actionsFor(integration)}
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </Section>
+  );
+}

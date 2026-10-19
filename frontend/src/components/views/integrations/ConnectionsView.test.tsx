@@ -1,0 +1,176 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { GET_ALL_INTEGRATIONS, GET_CLIENTS } from '@/lib/graphql';
+import type { Client, Integration } from '@/types';
+import { ConnectionsView } from './ConnectionsView';
+
+const mockUseAuth = vi.fn();
+const mockUseQuery = vi.fn();
+const mockRefetch = vi.fn();
+
+let mockClients: Client[] = [];
+let mockIntegrations: Integration[] = [];
+let integrationsLoading = false;
+let integrationsError: Error | null = null;
+const clientCalls: { variables?: { limit?: number } }[] = [];
+
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => mockUseAuth(),
+}));
+
+vi.mock('@apollo/client/react', async () => {
+  const actual = await vi.importActual<typeof import('@apollo/client/react')>('@apollo/client/react');
+  return {
+    ...actual,
+    useQuery: (query: unknown, options?: { skip?: boolean; variables?: { limit?: number } }) =>
+      mockUseQuery(query, options),
+    useMutation: () => [vi.fn(), { loading: false }],
+    useApolloClient: () => ({ query: vi.fn() }),
+  };
+});
+
+vi.mock('@/components/MetaConnectionSection', () => ({
+  MetaConnectionSection: ({ title }: { title?: string }) => <div>{title ?? 'Connection'}</div>,
+}));
+
+vi.mock('./ShopifyAppPanel', () => ({
+  ShopifyAppPanel: () => <div>Shopify app panel</div>,
+}));
+
+function integration(overrides: Partial<Integration>): Integration {
+  return {
+    id: 'int-shopify',
+    clientId: 'client-1',
+    platform: 'shopify',
+    sourceAccountId: 'shop.myshopify.com',
+    sourceTimezone: 'UTC',
+    enabled: true,
+    connectionStatus: 'connected',
+    installUrl: null,
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  clientCalls.length = 0;
+  mockClients = [{ id: 'client-1', name: 'Acme', reportingTimezone: 'UTC' }];
+  mockIntegrations = [];
+  integrationsLoading = false;
+  integrationsError = null;
+  mockUseAuth.mockReturnValue({ isAdmin: true });
+  window.history.replaceState({}, '', '/settings/connections');
+
+  mockUseQuery.mockImplementation(
+    (query: unknown, options?: { skip?: boolean; variables?: { limit?: number } }) => {
+      if (options?.skip) {
+        return { data: undefined, loading: false, error: undefined, refetch: mockRefetch };
+      }
+      if (query === GET_CLIENTS) {
+        clientCalls.push({ variables: options?.variables });
+        return { data: { clients: mockClients }, loading: false, error: undefined, refetch: mockRefetch };
+      }
+      if (query === GET_ALL_INTEGRATIONS) {
+        return {
+          data: { allIntegrations: mockIntegrations },
+          loading: integrationsLoading,
+          error: integrationsError,
+          refetch: mockRefetch,
+        };
+      }
+      return { data: undefined, loading: false, error: undefined, refetch: mockRefetch };
+    },
+  );
+});
+
+describe('ConnectionsView', () => {
+  it('shows a connections empty state and loads every client for name lookups', () => {
+    render(<ConnectionsView />);
+
+    expect(screen.getByText('No connections yet')).toBeInTheDocument();
+    expect(document.querySelector('.animate-pulse')).not.toBeInTheDocument();
+    expect(clientCalls[0]?.variables).toEqual({ limit: 500 });
+  });
+
+  it('offers an install link while a store waits for the merchant', async () => {
+    const awaiting = integration({
+      id: 'int-awaiting',
+      sourceAccountId: 'awaiting.myshopify.com',
+      connectionStatus: 'awaiting_install',
+      installUrl: 'https://oauth.example.com/shopify/install?shop=awaiting.myshopify.com',
+    });
+    mockIntegrations = [awaiting];
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    render(<ConnectionsView />);
+
+    expect(screen.getByText('Awaiting merchant install')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /open/i })).toHaveAttribute('href', awaiting.installUrl);
+
+    await user.click(screen.getByRole('button', { name: /copy install link/i }));
+    expect(writeText).toHaveBeenCalledWith(awaiting.installUrl);
+    expect(await screen.findByRole('button', { name: /copied/i })).toBeInTheDocument();
+  });
+
+  it('offers Finish setup for a Shopify store that was never registered', () => {
+    mockIntegrations = [
+      integration({
+        id: 'int-new',
+        sourceAccountId: 'new-store.myshopify.com',
+        connectionStatus: 'not_registered',
+      }),
+    ];
+
+    render(<ConnectionsView />);
+
+    expect(screen.getByText('Not registered')).toBeInTheDocument();
+    expect(screen.getByText(/create a new install link/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /finish setup/i })).toBeInTheDocument();
+    expect(screen.queryByText(/shopify:register/i)).not.toBeInTheDocument();
+  });
+
+  it('sends View data to the client detail page', async () => {
+    mockIntegrations = [integration({ id: 'int-connected' })];
+    const user = userEvent.setup();
+
+    render(<ConnectionsView />);
+
+    await user.click(screen.getByRole('button', { name: /view data/i }));
+    expect(window.location.pathname).toBe('/clients/client-1');
+  });
+
+  it('shows a success banner for the OAuth return and strips the query string', () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/settings/connections?shopify=connected&shop=acme.myshopify.com',
+    );
+
+    render(<ConnectionsView />);
+
+    expect(screen.getByRole('status')).toHaveTextContent(/shopify connected/i);
+    expect(screen.getByRole('status')).toHaveTextContent(/acme\.myshopify\.com/i);
+    expect(mockRefetch).toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/settings/connections');
+    expect(window.location.search).toBe('');
+  });
+
+  it('maps an install error reason to a human-readable banner', () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/settings/connections?shopify=error&reason=invalid_state',
+    );
+
+    render(<ConnectionsView />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/install link expired/i);
+    expect(window.location.search).toBe('');
+  });
+});

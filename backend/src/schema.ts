@@ -90,6 +90,8 @@ export const typeDefs = /* GraphQL */ `
     sourceAccountId: String!
     sourceTimezone: String!
     enabled: Boolean!
+    connectionStatus: String!
+    installUrl: String
   }
   type Metric {
     id: ID!
@@ -119,6 +121,13 @@ export const typeDefs = /* GraphQL */ `
     isMock: Boolean!
   }
   type MetaConnection { connected: Boolean! name: String updatedAt: String }
+  type ShopifySetup {
+    platformAppConfigured: Boolean!
+    oauthPublicUrl: String
+    appUrl: String
+    redirectUrl: String
+    webhookUrl: String
+  }
   type MetaAdAccount { id: ID! name: String! currency: String! timezone: String! linkedClientId: ID }
   type MetaDayStats {
     day: String!
@@ -179,10 +188,68 @@ export const typeDefs = /* GraphQL */ `
     cvr: Float
   }
 
+  type ClientOverviewDay {
+    date: String!
+    spend: Float!
+    metaRevenue: Float!
+    metaConversions: Float!
+    impressions: Float!
+    clicks: Float!
+    revenue: Float!
+    orders: Float!
+    sessions: Float
+  }
+
+  type ClientOverviewTotals {
+    spend: Float!
+    revenue: Float!
+    orders: Float!
+    metaRevenue: Float!
+    metaConversions: Float!
+    impressions: Float!
+    clicks: Float!
+    sessions: Float
+    mer: Float
+    blendedCpa: Float
+    aov: Float
+    metaRoas: Float
+    ctr: Float
+    cpm: Float
+    conversionRate: Float
+  }
+
+  type ClientChannelSummary {
+    integrationId: ID!
+    platform: String!
+    sourceAccountId: String!
+    spend: Float!
+    revenue: Float!
+    orders: Float!
+    lastDataAt: String
+  }
+
+  type ClientOverview {
+    clientId: ID!
+    from: String!
+    to: String!
+    currency: String
+    mixedCurrency: Boolean!
+    isMock: Boolean!
+    hasShopify: Boolean!
+    hasMeta: Boolean!
+    days: [ClientOverviewDay!]!
+    totals: ClientOverviewTotals!
+    previousTotals: ClientOverviewTotals!
+    channels: [ClientChannelSummary!]!
+  }
+
   type Query {
     clients(limit: Int, after: ID): [Client!]!
+    clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
     clientNotes(clientId: ID!, from: String!, to: String!): [ClientNote!]!
     integrations(clientId: ID!): [Integration!]!
+    allIntegrations: [Integration!]!
+    shopifySetup: ShopifySetup!
     metrics(integrationId: ID!, metricKey: String!, granularity: String!,
       attributionKey: String!, currency: String!, from: String!, to: String!,
       isMock: Boolean, limit: Int, after: ID): [Metric!]!
@@ -191,7 +258,7 @@ export const typeDefs = /* GraphQL */ `
     organizationMembers(organizationId: ID): [OrganizationMember!]!
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
-    metaAdsInsights: [MetaAdsInsight!]!
+    metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
     metaConnection: MetaConnection!
     metaAdAccounts: [MetaAdAccount!]!
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
@@ -206,6 +273,8 @@ export const typeDefs = /* GraphQL */ `
     updateClient(id: ID!, name: String!, reportingTimezone: String!): Client!
     setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
     createIntegration(clientId: ID!, platform: String!, sourceAccountId: String!, sourceTimezone: String!): Integration!
+    connectShopifyStore(clientId: ID!, shop: String!, sourceTimezone: String!,
+      appClientId: String, appClientSecret: String): Integration!
     setIntegrationEnabled(id: ID!, enabled: Boolean!): Integration!
     createClientNote(clientId: ID!, type: ClientNoteType!, title: String!, body: String!,
       startDate: String!, endDate: String, url: String, status: String, result: String): ClientNote!

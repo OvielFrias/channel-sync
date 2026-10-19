@@ -25,8 +25,8 @@ vi.mock('@/components/views/TrendsView', () => ({
 vi.mock('@/components/views/AlertsView', () => ({
   AlertsView: () => <div data-testid="alerts-view">Alerts</div>,
 }));
-vi.mock('@/components/views/IntegrationsView', () => ({
-  IntegrationsView: () => <div data-testid="integrations-view">Integrations</div>,
+vi.mock('@/components/views/SettingsView', () => ({
+  SettingsView: () => <div data-testid="settings-view">Settings</div>,
 }));
 vi.mock('@/components/views/DeveloperView', () => ({
   DeveloperView: () => <div data-testid="developer-view">Developer</div>,
@@ -166,5 +166,47 @@ describe('ApplicationRouter', () => {
     renderRouter();
     expect(screen.getByTestId('app-shell')).toBeInTheDocument();
     expect(screen.getByTestId('trends-view')).toBeInTheDocument();
+  });
+
+  it('renders Settings on both settings routes', () => {
+    mockUseAuth.mockReturnValue(
+      authState({
+        isLoggedIn: true,
+        isAdmin: true,
+        user: { id: '1', email: 'a@example.com', role: 'ADMIN' },
+      }),
+    );
+
+    setLocation('/settings');
+    const first = renderRouter();
+    expect(screen.getByTestId('settings-view')).toBeInTheDocument();
+    first.unmount();
+
+    setLocation('/settings/connections');
+    renderRouter();
+    expect(screen.getByTestId('settings-view')).toBeInTheDocument();
+  });
+
+  it('renders Settings → Connections for legacy integration aliases', () => {
+    mockUseAuth.mockReturnValue(
+      authState({
+        isLoggedIn: true,
+        isAdmin: true,
+        user: { id: '1', email: 'a@example.com', role: 'ADMIN' },
+      }),
+    );
+
+    for (const path of [
+      '/integrations',
+      '/integrations/shopify',
+      '/integrations/meta',
+      '/shopify',
+      '/meta-ads',
+    ]) {
+      setLocation(path);
+      const { unmount } = renderRouter();
+      expect(screen.getByTestId('settings-view')).toBeInTheDocument();
+      unmount();
+    }
   });
 });

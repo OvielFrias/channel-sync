@@ -17,7 +17,7 @@ docker compose -f compose.dev.yml up          # later runs
 
 Source is bind-mounted for hot reload. The database is SQLite at `/data/dev.db` on the `sqlite-data` volume. On every backend start the container runs migrations and an idempotent demo seed automatically. Only this development setup opts into `ALLOW_DEMO_SEED=true`; the web seed mutation still requires an authenticated administrator.
 
-Demo accounts: see [Demo Logins](#6-demo-logins) below.
+Demo accounts: see [Demo Logins](#7-demo-logins) below.
 
 **Stop:** `Ctrl+C`, or `docker compose -f compose.dev.yml down`.
 
@@ -126,7 +126,45 @@ ALLOW_DEMO_SEED. Without that explicit development flag, seeding fails closed.
 
 ---
 
-## 6. Demo Logins
+## 6. Shopify Setup in the Browser
+
+Admins connect stores under **Settings → Connections**; no per-store CLI step is
+required. The backend exposes the values to paste into the Shopify Dev Dashboard
+through the admin-only `shopifySetup` GraphQL query.
+
+### Environment
+
+| Variable | Purpose |
+| --- | --- |
+| `SHOPIFY_OAUTH_PUBLIC_URL` | Public HTTPS origin that reaches the OAuth server (for example a tunnel or the production proxy). Enables the install server and all callback/webhook URLs. |
+| `SHOPIFY_OAUTH_PORT` | Local port for the OAuth server (default `4001`). |
+| `SHOPIFY_APP_CLIENT_ID` / `SHOPIFY_APP_CLIENT_SECRET` | Credentials for one agency-wide public/unlisted Shopify app. When both are set, stores can be connected without entering custom app credentials. |
+| `FRONTEND_PUBLIC_URL` | Admin UI origin used for OAuth callback redirects. If empty, the existing `FRONTEND_ORIGIN` is used. Without either, callbacks return plain text. |
+| `CREDENTIAL_ENCRYPTION_KEY` | Encrypts app secrets and access tokens at rest. Keep it stable across backups. |
+
+With `SHOPIFY_OAUTH_PUBLIC_URL=https://sync.example.com`, configure the platform app
+in the Shopify Dev Dashboard with:
+
+- **App URL**: `https://sync.example.com/shopify/install`
+- **Allowed redirection URL**: `https://sync.example.com/shopify/callback`
+- **App uninstalled webhook**: `https://sync.example.com/shopify/webhooks`
+- **Compliance webhooks** (same URL): `customers/data_request`, `customers/redact`, `shop/redact`
+
+The app requests `read_orders,read_products,read_inventory,read_reports`. A public
+app must pass Shopify review, and `read_orders` requires Shopify's protected
+customer data approval before it can be installed on non-development stores. A
+per-store custom app (created by the store owner in their own admin) works without
+public-app review; admins paste that app's client ID and secret into the connect
+form. `npm run shopify:register` remains available as an optional operations tool
+but is not required by the browser flow.
+
+Webhook behaviour: `app/uninstalled` clears the store token, `shop/redact` deletes
+the store's metric data and clears the token, and `customers/*` topics are
+acknowledged without action because ChannelSync stores no customer-level PII.
+
+---
+
+## 7. Demo Logins
 
 Open http://localhost:5173 in your browser:
 
@@ -135,7 +173,7 @@ Open http://localhost:5173 in your browser:
 
 *(Tip: You can also use the **Quick Presets** tab in the login modal to switch between them with one click.)*
 
-## 7. Production Docker (Single VPS)
+## 8. Production Docker (Single VPS)
 
 Use Docker Engine/Desktop with Compose v2.24+. These operator procedures use a
 Linux shell on the VPS; run them from the repository root:

@@ -1,6 +1,10 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, badInput, clientScope, forbidden, managedClientScope } from './access.js';
+import { actor, admin, badInput, clientScope, forbidden, managedClient, managedClientScope, timezone } from './access.js';
+import { safeIntegration } from './client-resolvers.js';
+import {
+  isValidShopDomain, normalizeShopDomain, platformAppConfigured, registerShopifyApp, shopifySetupInfo,
+} from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
 import { fetchInventoryPage } from './services/shopify-inventory.js';
 import { shopifyOrderBatch } from './services/shopify-metric-mapping.js';
@@ -27,6 +31,11 @@ export function decimalText(scaled: bigint, scale: number): string {
 }
 
 export const shopifyQueries = {
+  // Admin-only setup values for the Shopify Dev Dashboard. Never contains a secret.
+  shopifySetup: async (_: unknown, __: unknown, ctx: Context) => {
+    await admin(ctx);
+    return shopifySetupInfo();
+  },
   // Live read straight from Shopify, scoped like stored metrics: members of the client or admins.
   shopifyOrders: async (_: unknown, args: { integrationId: string; first?: number }, ctx: Context) => {
     const user = await actor(ctx);
@@ -134,6 +143,41 @@ async function managedShopifyIntegration(ctx: Context, integrationId: string) {
 }
 
 export const shopifyMutations = {
+  // Browser-only onboarding: an admin stores either per-store custom app
+  // credentials or a reference to the agency-wide platform app. Secrets are
+  // write-only, encrypted at rest, and never included in the returned projection.
+  connectShopifyStore: async (_: unknown, args: {
+    clientId: string; shop: string; sourceTimezone: string;
+    appClientId?: string | null; appClientSecret?: string | null;
+  }, ctx: Context) => {
+    // Check the operator role before validating inputs so non-admins learn nothing.
+    await admin(ctx);
+    const shop = normalizeShopDomain(args.shop);
+    if (!isValidShopDomain(shop)) return badInput('Shop must look like my-store.myshopify.com');
+    const appClientId = args.appClientId?.trim() ?? '';
+    const appClientSecret = args.appClientSecret?.trim() ?? '';
+    if (!!appClientId !== !!appClientSecret) {
+      return badInput('Provide both appClientId and appClientSecret, or neither to use the platform app');
+    }
+    if (!appClientId && !platformAppConfigured()) {
+      return badInput('No platform Shopify app is configured. Enter the store\'s custom app client ID and secret.');
+    }
+    return prisma.$transaction(async db => {
+      await managedClient(ctx, args.clientId, db);
+      const existing = await db.integration.findUnique({
+        where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
+        select: { clientId: true },
+      });
+      // Never let one organization take over another's store binding.
+      if (existing && existing.clientId !== args.clientId) return forbidden();
+      const integrationId = await registerShopifyApp({
+        clientId: args.clientId, shop, sourceTimezone: timezone(args.sourceTimezone),
+        appClientId: appClientId || null, appClientSecret: appClientSecret || null,
+      }, db);
+      return db.integration.findUniqueOrThrow({ where: { id: integrationId }, select: safeIntegration });
+    });
+  },
+
   syncShopifyOrders: async (_: unknown, args: { integrationId: string; days?: number }, ctx: Context) => {
     const integration = await managedShopifyIntegration(ctx, args.integrationId);
     return syncShopifyOrdersFor(integration, boundedInt(args.days ?? 30, 'days', MAX_SYNC_DAYS));

@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { prisma } from '../prisma.js';
+import type { Prisma } from '../../generated/client.js';
 import { timezone } from '../access.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 
@@ -10,10 +11,42 @@ export function isValidShopDomain(shop: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9-]*\.myshopify\.com$/.test(shop);
 }
 
+/** Accepts a full admin URL, a myshopify domain, or a bare handle. */
+export function normalizeShopDomain(input: string): string {
+  let shop = input.trim().toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split(/[/?#]/, 1)[0]
+    .replace(/\.+$/, '');
+  if (shop && !shop.includes('.')) shop += '.myshopify.com';
+  return shop;
+}
+
+function oauthBase(): string | null {
+  const url = process.env.SHOPIFY_OAUTH_PUBLIC_URL?.trim();
+  return url ? url.replace(/\/+$/, '') : null;
+}
+
 function oauthUrl(path: string): string {
-  const publicUrl = process.env.SHOPIFY_OAUTH_PUBLIC_URL;
-  if (!publicUrl) throw new Error('SHOPIFY_OAUTH_PUBLIC_URL is not set');
-  return new URL(path, publicUrl).toString();
+  const base = oauthBase();
+  if (!base) throw new Error('SHOPIFY_OAUTH_PUBLIC_URL is not set');
+  return base + path;
+}
+
+/** Admin-facing values to paste into the Shopify Dev Dashboard. Null without a public URL. */
+export function shopifySetupInfo() {
+  const base = oauthBase();
+  return {
+    platformAppConfigured: platformAppConfigured(),
+    oauthPublicUrl: base,
+    appUrl: base ? base + '/shopify/install' : null,
+    redirectUrl: base ? base + '/shopify/callback' : null,
+    webhookUrl: base ? base + '/shopify/webhooks' : null,
+  };
+}
+
+/** The agency-wide public/unlisted app, configured once through env. */
+export function platformAppConfigured(): boolean {
+  return !!(process.env.SHOPIFY_APP_CLIENT_ID?.trim() && process.env.SHOPIFY_APP_CLIENT_SECRET?.trim());
 }
 
 /** Install link to give the merchant (also the app's "App URL" in the Dev Dashboard). */
@@ -21,11 +54,25 @@ export function installUrl(shop: string): string {
   return oauthUrl('/shopify/install?' + new URLSearchParams({ shop }));
 }
 
-/** The install link was opened for a store nobody has run `shopify:register` for yet. */
+/** The install link was opened for a store nobody has connected yet. */
 export class StoreNotRegisteredError extends Error {}
 
-// Each store has its own app, so credentials are looked up by shop domain.
-async function findStoreApp(shop: string) {
+export type ShopifyInstallReason = 'invalid_signature' | 'missing_scopes' | 'failed';
+export class ShopifyInstallError extends Error {
+  constructor(readonly reason: ShopifyInstallReason, message: string) {
+    super(message);
+  }
+}
+
+interface StoreApp {
+  credentialId: string;
+  clientId: string;
+  clientSecret: string;
+}
+
+// Per-store custom app when present, otherwise the platform app. A credential row
+// with both app fields null means the store uses the platform app.
+async function findStoreApp(shop: string): Promise<StoreApp> {
   const integration = await prisma.integration.findUnique({
     where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
     include: { shopifyCredential: true },
@@ -33,40 +80,97 @@ async function findStoreApp(shop: string) {
   if (!integration?.enabled || !integration.shopifyCredential) {
     throw new StoreNotRegisteredError('No enabled Shopify app is registered for ' + shop);
   }
-  return integration.shopifyCredential;
+  const credential = integration.shopifyCredential;
+  if (credential.clientId && credential.encryptedClientSecret) {
+    return {
+      credentialId: credential.id,
+      clientId: credential.clientId,
+      clientSecret: decryptSecret(credential.encryptedClientSecret),
+    };
+  }
+  if (credential.clientId || credential.encryptedClientSecret) {
+    throw new StoreNotRegisteredError('Shopify app credentials are incomplete for ' + shop);
+  }
+  if (!platformAppConfigured()) {
+    throw new StoreNotRegisteredError('No platform Shopify app is configured for ' + shop);
+  }
+  return {
+    credentialId: credential.id,
+    clientId: process.env.SHOPIFY_APP_CLIENT_ID!.trim(),
+    clientSecret: process.env.SHOPIFY_APP_CLIENT_SECRET!.trim(),
+  };
+}
+
+/** The app secret used to verify this store's webhooks, or null for an unknown store. */
+export async function shopifyWebhookSecret(shop: string): Promise<string | null> {
+  try {
+    return (await findStoreApp(shop)).clientSecret;
+  } catch (error) {
+    if (error instanceof StoreNotRegisteredError) return null;
+    throw error;
+  }
+}
+
+function storedSecretMatches(encrypted: string | null, secret: string | null): boolean {
+  if (!encrypted || !secret) return false;
+  try {
+    return decryptSecret(encrypted) === secret;
+  } catch {
+    // An unreadable stored secret cannot be assumed to match.
+    return false;
+  }
 }
 
 /**
- * Local operator workflow only (scripts/register-shopify-app.ts). Never route
- * this through GraphQL: the client secret must not travel through public inputs.
+ * Registers one store and its app credentials. Called by the admin mutation and
+ * the optional scripts/register-shopify-app.ts operations tool.
  */
 export async function registerShopifyApp(input: {
-  clientId: string; shop: string; sourceTimezone: string; appClientId: string; appClientSecret: string;
-}) {
+  clientId: string; shop: string; sourceTimezone: string;
+  appClientId?: string | null; appClientSecret?: string | null;
+}, db?: Prisma.TransactionClient) {
   if (!isValidShopDomain(input.shop)) throw new Error('Shop must look like my-store.myshopify.com');
-  return prisma.$transaction(async db => {
-    const integration = await db.integration.upsert({
+  const appClientId = input.appClientId?.trim() || null;
+  const appClientSecret = input.appClientSecret?.trim() || null;
+  if (!!appClientId !== !!appClientSecret) {
+    throw new Error('Provide both the Shopify app client ID and secret, or neither to use the platform app');
+  }
+  if (!appClientId && !platformAppConfigured()) {
+    throw new StoreNotRegisteredError('No platform Shopify app is configured');
+  }
+
+  const register = async (tx: Prisma.TransactionClient) => {
+    const integration = await tx.integration.upsert({
       where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: input.shop } },
       create: { clientId: input.clientId, platform: 'shopify', sourceAccountId: input.shop, sourceTimezone: timezone(input.sourceTimezone) },
       update: {},
     });
     if (integration.clientId !== input.clientId) throw new Error(input.shop + ' already belongs to another client');
-    const appCredentials = { clientId: input.appClientId, encryptedClientSecret: encryptSecret(input.appClientSecret) };
-    // Re-registering a store (e.g. a rotated secret) clears the old token until the merchant re-installs.
-    const credential = await db.shopifyCredential.upsert({
+    const existing = await tx.shopifyCredential.findUnique({ where: { integrationId: integration.id } });
+    const sameApp = !!existing && existing.clientId === appClientId
+      && (appClientId === null || storedSecretMatches(existing.encryptedClientSecret, appClientSecret));
+    // Only a changed app identity invalidates the install; re-creating the link for
+    // the same app must not silently disconnect a working store.
+    const appCredentials = {
+      clientId: appClientId,
+      encryptedClientSecret: appClientSecret ? encryptSecret(appClientSecret) : null,
+    };
+    const credential = await tx.shopifyCredential.upsert({
       where: { integrationId: integration.id },
       create: { integrationId: integration.id, ...appCredentials },
-      update: { ...appCredentials, encryptedAccessToken: null, grantedScopes: null },
+      update: sameApp ? appCredentials : { ...appCredentials, encryptedAccessToken: null, grantedScopes: null },
     });
-    await db.integration.update({ where: { id: integration.id }, data: { credentialRef: credential.id } });
+    await tx.integration.update({ where: { id: integration.id }, data: { credentialRef: credential.id } });
     return integration.id;
-  });
+  };
+
+  return db ? register(db) : prisma.$transaction(register);
 }
 
 export async function buildAuthorizeUrl(shop: string, state: string): Promise<string> {
-  const credential = await findStoreApp(shop);
+  const app = await findStoreApp(shop);
   return `https://${shop}/admin/oauth/authorize?` + new URLSearchParams({
-    client_id: credential.clientId, scope: SHOPIFY_SCOPES, redirect_uri: oauthUrl('/shopify/callback'), state,
+    client_id: app.clientId, scope: SHOPIFY_SCOPES, redirect_uri: oauthUrl('/shopify/callback'), state,
   });
 }
 
@@ -83,26 +187,70 @@ export function isValidShopifyHmac(query: URLSearchParams, clientSecret: string)
 /** Verifies the OAuth callback, trades the code for an offline token and stores it. The caller checks `state`. */
 export async function completeInstall(query: URLSearchParams): Promise<string> {
   const shop = query.get('shop') ?? '';
-  if (!isValidShopDomain(shop)) throw new Error('Invalid shop domain');
-  const credential = await findStoreApp(shop);
-  const clientSecret = decryptSecret(credential.encryptedClientSecret);
-  if (!isValidShopifyHmac(query, clientSecret)) throw new Error('Invalid Shopify signature');
+  if (!isValidShopDomain(shop)) throw new ShopifyInstallError('failed', 'Invalid shop domain');
+  const app = await findStoreApp(shop);
+  if (!isValidShopifyHmac(query, app.clientSecret)) {
+    throw new ShopifyInstallError('invalid_signature', 'Invalid Shopify signature');
+  }
 
   const response = await fetch(`https://${shop}/admin/oauth/access_token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-    body: new URLSearchParams({ client_id: credential.clientId, client_secret: clientSecret, code: query.get('code') ?? '' }),
+    body: new URLSearchParams({ client_id: app.clientId, client_secret: app.clientSecret, code: query.get('code') ?? '' }),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!response.ok) throw new Error('Shopify token exchange failed with HTTP ' + response.status);
+  if (!response.ok) throw new ShopifyInstallError('failed', 'Shopify token exchange failed with HTTP ' + response.status);
   const { access_token: accessToken, scope } = await response.json() as { access_token: string; scope: string };
   // A write scope implies its read scope, so accept either.
   const granted = new Set(scope.split(','));
   const missing = SHOPIFY_SCOPES.split(',').filter(read => !granted.has(read) && !granted.has(read.replace('read_', 'write_')));
-  if (missing.length) throw new Error('Store did not grant ' + missing.join(', '));
+  if (missing.length) throw new ShopifyInstallError('missing_scopes', 'Store did not grant ' + missing.join(', '));
   await prisma.shopifyCredential.update({
-    where: { id: credential.id },
+    where: { id: app.credentialId },
     data: { encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope },
   });
   return shop;
+}
+
+/** Verifies a webhook body with the app secret: base64 HMAC-SHA256 of the raw bytes. */
+export function isValidShopifyWebhookHmac(rawBody: Buffer, hmac: string | undefined, clientSecret: string): boolean {
+  if (!hmac) return false;
+  const received = Buffer.from(hmac);
+  const expected = Buffer.from(createHmac('sha256', clientSecret).update(rawBody).digest('base64'));
+  return received.length === expected.length && timingSafeEqual(received, expected);
+}
+
+/**
+ * Applies mandatory Shopify privacy/app-lifecycle webhooks. We store aggregate
+ * metrics and order/refund IDs, never customer names, emails or addresses.
+ * `shop/redact` therefore deletes the store's metrics plus its access token;
+ * the integration and its app configuration stay so an admin can reconnect.
+ */
+export async function applyShopifyWebhook(shop: string, topic: string): Promise<number> {
+  const integration = await prisma.integration.findUnique({
+    where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
+    select: { id: true },
+  });
+  if (!integration) return 0;
+
+  if (topic === 'shop/redact') {
+    const deleted = await prisma.$transaction(async db => {
+      const { count } = await db.metric.deleteMany({ where: { integrationId: integration.id } });
+      await db.shopifyCredential.updateMany({
+        where: { integrationId: integration.id },
+        data: { encryptedAccessToken: null, grantedScopes: null },
+      });
+      return count;
+    });
+    return deleted;
+  }
+
+  if (topic === 'app/uninstalled') {
+    await prisma.shopifyCredential.updateMany({
+      where: { integrationId: integration.id },
+      data: { encryptedAccessToken: null, grantedScopes: null },
+    });
+  }
+  // customers/*: no customer-level PII is stored, so acknowledging is enough.
+  return 0;
 }

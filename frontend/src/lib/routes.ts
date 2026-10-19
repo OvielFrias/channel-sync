@@ -2,7 +2,7 @@ import type { LucideIcon } from 'lucide-react';
 import {
   BellRing,
   LayoutDashboard,
-  Sparkles,
+  Plug,
   Terminal,
   TrendingUp,
   Users,
@@ -16,6 +16,9 @@ export const ROUTES = {
   clientDetail: (id: string) => `/clients/${id}`,
   trends: '/trends',
   alerts: '/alerts',
+  settings: '/settings',
+  connections: '/settings/connections',
+  /** Legacy alias; renders Settings → Connections. */
   integrations: '/integrations',
   developer: '/developer',
 } as const;
@@ -44,14 +47,41 @@ export const NAV_ITEMS: NavItem[] = [
     match: (p) => p === ROUTES.alerts || p === '/rules',
     alert: true,
   },
+];
+
+/** Legacy paths that still resolve to Settings → Connections. */
+export const CONNECTION_ALIAS_PATHS = ['/shopify', '/meta-ads'] as const;
+
+/** True when `path` is the Connections settings section or one of its aliases. */
+export function isConnectionsPath(path: string): boolean {
+  const pathname = path.split('?')[0] ?? path;
+  return (
+    pathname === ROUTES.settings ||
+    pathname === ROUTES.connections ||
+    pathname.startsWith(`${ROUTES.integrations}`) ||
+    (CONNECTION_ALIAS_PATHS as readonly string[]).includes(pathname)
+  );
+}
+
+/** Settings navigation items — single source of truth for settings pages. */
+export const SETTINGS_NAV_ITEMS: NavItem[] = [
   {
-    label: 'Integrations',
-    icon: Sparkles,
-    href: ROUTES.integrations,
-    match: (p) =>
-      p.startsWith(ROUTES.integrations) || p === '/shopify' || p === '/meta-ads',
+    label: 'Connections',
+    icon: Plug,
+    href: ROUTES.connections,
+    match: isConnectionsPath,
   },
 ];
+
+/** True when `path` is any settings section or legacy alias. */
+export function isSettingsPath(path: string): boolean {
+  const pathname = path.split('?')[0] ?? path;
+  return (
+    pathname === ROUTES.settings ||
+    pathname.startsWith(`${ROUTES.settings}/`) ||
+    isConnectionsPath(pathname)
+  );
+}
 
 export const DEVELOPER_NAV_ITEM: NavItem = {
   label: 'Developer',
