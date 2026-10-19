@@ -1,6 +1,9 @@
+import { useEffect } from 'react';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { RulesProvider } from '@/context/RulesContext';
-import { useRoute } from '@/lib/router';
+import { resolveAuthSessionStatus } from '@/lib/authSession';
+import { isLoginPath, loginRedirectUrl, validateSafeNextPath } from '@/lib/routes';
+import { replaceNavigate, useRoute } from '@/lib/router';
 import { AppShell } from '@/components/AppShell';
 import { LoginPage } from '@/components/LoginPage';
 import { OverviewView } from '@/components/views/OverviewView';
@@ -12,13 +15,6 @@ import { IntegrationsView } from '@/components/views/IntegrationsView';
 import { DeveloperView } from '@/components/views/DeveloperView';
 import { Skeleton } from '@/components/ui/skeleton';
 
-/**
- * Route aliases (per the redesign brief):
- * /rules → Alerts; /integrations, /shopify and /meta-ads → Integrations;
- * /metrics, /metrics-explorer, /analysis, /math-lab and /access → Developer.
- * All render without redirecting, so Shopify OAuth return-URL queries keep
- * working (/shopify).
- */
 function CurrentView() {
   const { segments } = useRoute();
   const [first, second] = segments;
@@ -57,18 +53,49 @@ function Content() {
   );
 }
 
-function Root() {
-  const { isLoggedIn, loading } = useAuth();
+function AuthLoadingBoundary() {
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center" data-testid="auth-loading">
+      <Skeleton className="h-8 w-40" />
+    </div>
+  );
+}
 
-  if (loading) {
-    return (
-      <div className="flex min-h-[60vh] items-center justify-center">
-        <Skeleton className="h-8 w-40" />
-      </div>
-    );
+export function ApplicationRouter() {
+  const { isLoggedIn, loading } = useAuth();
+  const { path } = useRoute();
+  const status = resolveAuthSessionStatus(loading, isLoggedIn);
+
+  useEffect(() => {
+    if (status === 'loading') return;
+
+    if (status === 'authenticated' && isLoginPath(path)) {
+      const next = validateSafeNextPath(new URLSearchParams(window.location.search).get('next'));
+      replaceNavigate(next);
+      return;
+    }
+
+    if (status === 'unauthenticated' && !isLoginPath(path)) {
+      const returnTo = `${path}${window.location.search}`;
+      replaceNavigate(loginRedirectUrl(returnTo));
+    }
+  }, [status, path]);
+
+  if (status === 'loading') {
+    return <AuthLoadingBoundary />;
   }
 
-  if (!isLoggedIn) return <LoginPage />;
+  if (status === 'unauthenticated' && !isLoginPath(path)) {
+    return <AuthLoadingBoundary />;
+  }
+
+  if (status === 'authenticated' && isLoginPath(path)) {
+    return <AuthLoadingBoundary />;
+  }
+
+  if (status === 'unauthenticated' && isLoginPath(path)) {
+    return <LoginPage />;
+  }
 
   return (
     <AppShell>
@@ -81,7 +108,7 @@ export default function App() {
   return (
     <AuthProvider>
       <RulesProvider>
-        <Root />
+        <ApplicationRouter />
       </RulesProvider>
     </AuthProvider>
   );

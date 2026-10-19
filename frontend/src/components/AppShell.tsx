@@ -1,25 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
-import {
-  BellRing,
-  ChevronRight,
-  Ellipsis,
-  LayoutDashboard,
-  LogOut,
-  Monitor,
-  Moon,
-  Sparkles,
-  Sun,
-  Terminal,
-  TrendingUp,
-  UserRound,
-  Users,
-  type LucideIcon,
-} from 'lucide-react';
+import { ChevronRight, Ellipsis, LogOut, Monitor, Moon, Sparkles, Sun, UserRound } from 'lucide-react';
 import { GET_CLIENTS, SEED_DEMO_DATA } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
-import { useRoute } from '@/lib/router';
+import { DEVELOPER_NAV_ITEM, NAV_ITEMS, ROUTES, type NavItem } from '@/lib/routes';
+import { replaceNavigate, useRoute } from '@/lib/router';
 import { evaluateClients } from '@/lib/client-health';
 import { cn } from '@/lib/utils';
 import { AuthDialog } from '@/components/AuthModal';
@@ -65,41 +51,7 @@ export function Wordmark() {
   );
 }
 
-interface NavItem {
-  label: string;
-  icon: LucideIcon;
-  href: string;
-  match: (path: string) => boolean;
-  alert?: boolean;
-}
-
-const NAV_ITEMS: NavItem[] = [
-  { label: 'Overview', icon: LayoutDashboard, href: '/', match: (p) => p === '/' },
-  { label: 'Clients', icon: Users, href: '/clients', match: (p) => p.startsWith('/clients') },
-  { label: 'Trends', icon: TrendingUp, href: '/trends', match: (p) => p === '/trends' },
-  {
-    label: 'Alerts',
-    icon: BellRing,
-    href: '/alerts',
-    match: (p) => p === '/alerts' || p === '/rules',
-    alert: true,
-  },
-  {
-    label: 'Integrations',
-    icon: Sparkles,
-    href: '/integrations',
-    match: (p) => p.startsWith('/integrations') || p === '/shopify' || p === '/meta-ads',
-  },
-];
-
 const MOBILE_TAB_ITEMS = NAV_ITEMS.filter((item) => item.label !== 'Integrations');
-
-const DEVELOPER_ITEM: NavItem = {
-  label: 'Developer',
-  icon: Terminal,
-  href: '/developer',
-  match: (p) => p.startsWith('/developer') || ['/metrics', '/analysis', '/access'].includes(p),
-};
 
 /** Count of clients whose status is not `stable`; only evaluated when signed in. */
 function useAlertCount() {
@@ -188,6 +140,11 @@ function AccountRow({ onSwitchAccount }: AccountRowProps) {
   );
 }
 
+async function signOut(logout: () => void | Promise<void>) {
+  await logout();
+  replaceNavigate(ROUTES.login);
+}
+
 function DesktopSidebarFooter({ onSwitchAccount }: AccountRowProps) {
   const { logout } = useAuth();
   return (
@@ -200,7 +157,7 @@ function DesktopSidebarFooter({ onSwitchAccount }: AccountRowProps) {
         <Button variant="ghost" size="icon-sm" aria-label="Switch account" onClick={onSwitchAccount}>
           <UserRound className="size-4" />
         </Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Log out" onClick={logout}>
+        <Button variant="ghost" size="icon-sm" aria-label="Log out" onClick={() => signOut(logout)}>
           <LogOut className="size-4" />
         </Button>
       </div>
@@ -246,7 +203,7 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
         ))}
       </nav>
       <div className="mt-auto flex flex-col gap-2.5 border-t px-3 py-3">
-        <DesktopNavLink item={DEVELOPER_ITEM} />
+        <DesktopNavLink item={DEVELOPER_NAV_ITEM} />
         <DesktopSidebarFooter onSwitchAccount={onSwitchAccount} />
       </div>
     </aside>
@@ -304,11 +261,11 @@ function MoreSheet({ onSwitchAccount }: AccountRowProps) {
           Integrations, developer tools and account
         </SheetDescription>
         <div className="-mx-4 divide-y">
-          <Link href="/integrations" className={rowClass} onClick={() => setOpen(false)}>
+          <Link href={ROUTES.integrations} className={rowClass} onClick={() => setOpen(false)}>
             Integrations
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
           </Link>
-          <Link href="/developer" className={rowClass} onClick={() => setOpen(false)}>
+          <Link href={ROUTES.developer} className={rowClass} onClick={() => setOpen(false)}>
             Developer
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
           </Link>
@@ -321,7 +278,7 @@ function MoreSheet({ onSwitchAccount }: AccountRowProps) {
           <Button variant="ghost" size="icon-sm" aria-label="Switch account" onClick={onSwitchAccount}>
             <UserRound className="size-4" />
           </Button>
-          <Button variant="ghost" size="icon-sm" aria-label="Log out" onClick={logout}>
+          <Button variant="ghost" size="icon-sm" aria-label="Log out" onClick={() => signOut(logout)}>
             <LogOut className="size-4" />
           </Button>
         </div>
