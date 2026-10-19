@@ -1,4 +1,4 @@
-import { clientQueries, clientMutations } from './client-resolvers.js';
+import { clientQueries, clientMutations, integrationResolvers } from './client-resolvers.js';
 import { shopifyQueries, shopifyMutations } from './shopify-resolvers.js';
 import { metaQueries, metaMutations } from './meta-resolvers.js';
 import { organizationQueries, organizationMutations } from './organization-resolvers.js';
@@ -13,7 +13,6 @@ import {
 } from './auth.js';
 import type { Context } from './context.js';
 import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
-import { getMetaAdsInsights } from './services/meta-ads.js';
 import { admin } from './access.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
 
@@ -46,6 +45,7 @@ const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REPLAY_GRACE_MS = 60_000;
 
 export const resolvers = {
+  Integration: integrationResolvers,
   Query: {
     ...clientQueries,
     ...shopifyQueries,
@@ -65,10 +65,6 @@ export const resolvers = {
       const uid = needAuth(ctx);
       const rows = await prisma.analysisJob.findMany({ where: { userId: uid }, orderBy: { createdAt: 'desc' }, take: 50 });
       return rows.map((j: { createdAt: Date }) => ({ ...j, createdAt: j.createdAt.toISOString() }));
-    },
-    metaAdsInsights: async (_: unknown, __: unknown, ctx: Context) => {
-      needAuth(ctx);
-      return getMetaAdsInsights();
     },
   },
   Mutation: {

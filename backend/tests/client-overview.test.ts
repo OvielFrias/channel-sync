@@ -1,0 +1,500 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { createClient } from '@libsql/client';
+import { ApolloServer } from '@apollo/server';
+
+const folder = process.env.CHANNELSYNC_TEST_DIR; if (!folder) throw new Error('Use npm test for an isolated database');
+process.env.DATABASE_URL = 'file:' + path.join(folder, 'client-overview.db').replaceAll('\\', '/');
+process.env.JWT_SECRET = 'test-only-secret-not-for-production';
+process.env.CREDENTIAL_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+const sql = createClient({ url: process.env.DATABASE_URL, intMode: 'bigint' });
+for (const migration of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort()) {
+  await sql.executeMultiple(await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
+}
+sql.close();
+
+const { prisma } = await import('../src/prisma.js');
+const { typeDefs } = await import('../src/schema.js');
+const { resolvers } = await import('../src/resolvers.js');
+const { signAccessToken } = await import('../src/auth.js');
+const { userIdFromAuthHeader } = await import('../src/context.js');
+
+const server = new ApolloServer({ typeDefs, resolvers });
+await server.start();
+after(async () => {
+  await server.stop();
+  await prisma.$disconnect();
+});
+
+async function request(query: string, userId: string | null = null, variables: Record<string, unknown> = {}) {
+  const response = await server.executeOperation({ query, variables }, {
+    contextValue: { userId: userId ? userIdFromAuthHeader('Bearer ' + signAccessToken(userId)) : null },
+  });
+  assert.equal(response.body.kind, 'single');
+  if (response.body.kind !== 'single') throw new Error('Expected single response');
+  return JSON.parse(JSON.stringify(response.body.singleResult)) as typeof response.body.singleResult;
+}
+function noErrors(result: Awaited<ReturnType<typeof request>>) { assert.equal(result.errors, undefined); }
+function denied(result: Awaited<ReturnType<typeof request>>) { assert.ok(result.errors?.length); }
+
+await prisma.user.createMany({ data: [
+  { id: 'owner-a', email: 'owner-a@example.test', passwordHash: 'x' },
+  { id: 'analyst-a', email: 'analyst-a@example.test', passwordHash: 'x' },
+  { id: 'owner-b', email: 'owner-b@example.test', passwordHash: 'x' },
+] });
+await prisma.organization.createMany({ data: [
+  { id: 'org-a', name: 'Org A' },
+  { id: 'org-b', name: 'Org B' },
+] });
+await prisma.organizationMembership.createMany({ data: [
+  { userId: 'owner-a', organizationId: 'org-a', role: 'OWNER' },
+  { userId: 'analyst-a', organizationId: 'org-a', role: 'ANALYST' },
+  { userId: 'owner-b', organizationId: 'org-b', role: 'OWNER' },
+] });
+await prisma.client.createMany({ data: [
+  { id: 'client-a', organizationId: 'org-a', name: 'Client A', reportingTimezone: 'America/New_York' },
+  { id: 'client-b', organizationId: 'org-b', name: 'Client B', reportingTimezone: 'UTC' },
+  { id: 'client-zero', organizationId: 'org-a', name: 'Client Zero', reportingTimezone: 'UTC' },
+  { id: 'client-mixed', organizationId: 'org-a', name: 'Client Mixed', reportingTimezone: 'UTC' },
+] });
+await prisma.clientMembership.create({ data: { userId: 'analyst-a', clientId: 'client-a' } });
+
+await prisma.integration.createMany({ data: [
+  { id: 'meta-a', clientId: 'client-a', platform: 'meta_ads', sourceAccountId: 'act_a', sourceTimezone: 'America/New_York', currency: 'USD', enabled: true },
+  { id: 'shop-a', clientId: 'client-a', platform: 'shopify', sourceAccountId: 'shop-a.myshopify.com', sourceTimezone: 'America/New_York', currency: 'USD', enabled: true },
+  { id: 'disabled-shop', clientId: 'client-a', platform: 'shopify', sourceAccountId: 'disabled.myshopify.com', sourceTimezone: 'America/New_York', currency: 'USD', enabled: false },
+  { id: 'meta-b', clientId: 'client-b', platform: 'meta_ads', sourceAccountId: 'act_b', sourceTimezone: 'UTC', currency: 'USD', enabled: true },
+  { id: 'mixed-meta', clientId: 'client-mixed', platform: 'meta_ads', sourceAccountId: 'act_mixed', sourceTimezone: 'UTC', currency: 'EUR', enabled: true },
+  { id: 'mixed-shop', clientId: 'client-mixed', platform: 'shopify', sourceAccountId: 'mixed.myshopify.com', sourceTimezone: 'UTC', currency: 'USD', enabled: true },
+] });
+
+let metricSeq = 1;
+async function insertMetric(m: {
+  integrationId: string;
+  metricKey: string;
+  granularity?: string;
+  sourceKey: string;
+  periodStart: Date | string;
+  valueScaled: bigint;
+  scale?: number;
+  currency?: string;
+  attributionKey?: string;
+  isMock?: boolean;
+}) {
+  const periodStart = typeof m.periodStart === 'string' ? new Date(m.periodStart) : m.periodStart;
+  await prisma.metric.create({
+    data: {
+      id: 'm-' + metricSeq++,
+      integrationId: m.integrationId,
+      metricKey: m.metricKey,
+      granularity: m.granularity ?? 'day',
+      sourceKey: m.sourceKey,
+      periodStart,
+      valueScaled: m.valueScaled,
+      scale: m.scale ?? 6,
+      unit: 'money',
+      currency: m.currency ?? 'USD',
+      attributionKey: m.attributionKey ?? (['conversions', 'conversion_value'].includes(m.metricKey) ? 'purchase:7d-click:1d-view:impression-time' : 'none'),
+      isMock: m.isMock ?? false,
+    },
+  });
+}
+
+const OVERVIEW_QUERY = `query($clientId: ID!, $from: String!, $to: String!) {
+  clientOverview(clientId: $clientId, from: $from, to: $to) {
+    clientId from to currency mixedCurrency isMock hasShopify hasMeta
+    days { date spend metaRevenue metaConversions impressions clicks revenue orders sessions }
+    totals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate }
+    previousTotals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate }
+    channels { integrationId platform sourceAccountId spend revenue orders lastDataAt }
+  }
+}`;
+
+test('scoping: cross-organization access is forbidden and unauthenticated callers are rejected', async () => {
+  // owner-a cannot query client-b (owned by org-b)
+  const forbiddenResult = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-b', from: '2026-06-01', to: '2026-06-02' });
+  denied(forbiddenResult);
+  assert.equal(forbiddenResult.errors?.[0]?.extensions?.code, 'FORBIDDEN');
+
+  // unassigned analyst cannot query client-zero
+  const analystForbidden = await request(OVERVIEW_QUERY, 'analyst-a', { clientId: 'client-zero', from: '2026-06-01', to: '2026-06-02' });
+  denied(analystForbidden);
+  assert.equal(analystForbidden.errors?.[0]?.extensions?.code, 'FORBIDDEN');
+
+  // assigned analyst can query client-a
+  const analystOk = await request(OVERVIEW_QUERY, 'analyst-a', { clientId: 'client-a', from: '2026-06-01', to: '2026-06-02' });
+  noErrors(analystOk);
+
+  // unauthenticated caller fails
+  const unauth = await request(OVERVIEW_QUERY, null, { clientId: 'client-a', from: '2026-06-01', to: '2026-06-02' });
+  denied(unauth);
+  assert.equal(unauth.errors?.[0]?.extensions?.code, 'UNAUTHENTICATED');
+});
+
+test('validation: rejects non-YYYY-MM-DD dates, inverted ranges, invalid calendar dates, and > 366 days', async () => {
+  const badFormat = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-6-1', to: '2026-06-02' });
+  denied(badFormat);
+  assert.equal(badFormat.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const inverted = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-06-05', to: '2026-06-01' });
+  denied(inverted);
+  assert.equal(inverted.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const invalidDate = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-02-31', to: '2026-03-01' });
+  denied(invalidDate);
+  assert.equal(invalidDate.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const tooLong = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2025-01-01', to: '2026-02-01' });
+  denied(tooLong);
+  assert.equal(tooLong.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+});
+
+test('zero-filled days and derived ratios return null on zero denominators', async () => {
+  const result = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-zero', from: '2026-05-01', to: '2026-05-03' });
+  noErrors(result);
+  const data = result.data?.clientOverview as Record<string, any>;
+  assert.equal(data.clientId, 'client-zero');
+  assert.equal(data.from, '2026-05-01');
+  assert.equal(data.to, '2026-05-03');
+  assert.equal(data.hasShopify, false);
+  assert.equal(data.hasMeta, false);
+  assert.equal(data.isMock, false);
+  assert.equal(data.currency, null);
+  assert.equal(data.mixedCurrency, false);
+  assert.equal(data.days.length, 3);
+  assert.deepEqual(data.days.map((d: any) => d.date), ['2026-05-01', '2026-05-02', '2026-05-03']);
+
+  for (const day of data.days) {
+    assert.equal(day.spend, 0);
+    assert.equal(day.metaRevenue, 0);
+    assert.equal(day.metaConversions, 0);
+    assert.equal(day.impressions, 0);
+    assert.equal(day.clicks, 0);
+    assert.equal(day.revenue, 0);
+    assert.equal(day.orders, 0);
+    assert.equal(day.sessions, null);
+  }
+
+  assert.equal(data.totals.spend, 0);
+  assert.equal(data.totals.revenue, 0);
+  assert.equal(data.totals.orders, 0);
+  assert.equal(data.totals.sessions, null);
+  assert.equal(data.totals.mer, null);
+  assert.equal(data.totals.blendedCpa, null);
+  assert.equal(data.totals.aov, null);
+  assert.equal(data.totals.metaRoas, null);
+  assert.equal(data.totals.ctr, null);
+  assert.equal(data.totals.cpm, null);
+  assert.equal(data.totals.conversionRate, null);
+
+  assert.equal(data.previousTotals.spend, 0);
+  assert.equal(data.previousTotals.revenue, 0);
+  assert.equal(data.previousTotals.mer, null);
+  assert.deepEqual(data.channels, []);
+});
+
+test('disabled integrations are excluded from days, totals, and channels', async () => {
+  await insertMetric({
+    integrationId: 'disabled-shop',
+    metricKey: 'net_sales',
+    sourceKey: 'day:2026-06-01',
+    periodStart: '2026-06-01T04:00:00Z',
+    valueScaled: 5000_000000n, // $5000
+    scale: 6,
+  });
+
+  const result = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-06-01', to: '2026-06-01' });
+  noErrors(result);
+  const data = result.data?.clientOverview as Record<string, any>;
+  assert.equal(data.totals.revenue, 0);
+  assert.ok(!data.channels.some((c: any) => c.integrationId === 'disabled-shop'));
+});
+
+test('totals, derived ratios, and channel summaries compute accurately with non-zero denominators', async () => {
+  // Meta daily data for 2026-06-01
+  await insertMetric({ integrationId: 'meta-a', metricKey: 'ad_spend', sourceKey: 'day:2026-06-01', periodStart: '2026-06-01T04:00:00Z', valueScaled: 100_000000n, scale: 6 });
+  await insertMetric({ integrationId: 'meta-a', metricKey: 'impressions', sourceKey: 'day:2026-06-01', periodStart: '2026-06-01T04:00:00Z', valueScaled: 2000n, scale: 0, unit: 'count' });
+  await insertMetric({ integrationId: 'meta-a', metricKey: 'clicks', sourceKey: 'day:2026-06-01', periodStart: '2026-06-01T04:00:00Z', valueScaled: 50n, scale: 0, unit: 'count' });
+  await insertMetric({ integrationId: 'meta-a', metricKey: 'conversion_value', sourceKey: 'day:2026-06-01', periodStart: '2026-06-01T04:00:00Z', valueScaled: 300_000000n, scale: 6 });
+  await insertMetric({ integrationId: 'meta-a', metricKey: 'conversions', sourceKey: 'day:2026-06-01', periodStart: '2026-06-01T04:00:00Z', valueScaled: 6_000000n, scale: 6, unit: 'count' });
+
+  // Shopify daily data for 2026-06-01
+  await insertMetric({ integrationId: 'shop-a', metricKey: 'net_sales', sourceKey: 'day:2026-06-01', periodStart: '2026-06-01T04:00:00Z', valueScaled: 500_000000n, scale: 6 });
+  await insertMetric({ integrationId: 'shop-a', metricKey: 'orders', sourceKey: 'day:2026-06-01', periodStart: '2026-06-01T04:00:00Z', valueScaled: 10n, scale: 0, unit: 'count' });
+  await insertMetric({ integrationId: 'shop-a', metricKey: 'sessions', sourceKey: 'day:2026-06-01', periodStart: '2026-06-01T04:00:00Z', valueScaled: 200n, scale: 0, unit: 'count' });
+
+  const result = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-06-01', to: '2026-06-01' });
+  noErrors(result);
+  const data = result.data?.clientOverview as Record<string, any>;
+
+  assert.equal(data.hasShopify, true);
+  assert.equal(data.hasMeta, true);
+  assert.equal(data.currency, 'USD');
+  assert.equal(data.mixedCurrency, false);
+  assert.equal(data.isMock, false);
+
+  const t = data.totals;
+  assert.equal(t.spend, 100);
+  assert.equal(t.revenue, 500);
+  assert.equal(t.orders, 10);
+  assert.equal(t.metaRevenue, 300);
+  assert.equal(t.metaConversions, 6);
+  assert.equal(t.impressions, 2000);
+  assert.equal(t.clicks, 50);
+  assert.equal(t.sessions, 200);
+
+  // Ratios
+  assert.equal(t.mer, 5); // 500 / 100
+  assert.equal(t.blendedCpa, 10); // 100 / 10
+  assert.equal(t.aov, 50); // 500 / 10
+  assert.equal(t.metaRoas, 3); // 300 / 100
+  assert.equal(t.ctr, 2.5); // (50 / 2000) * 100
+  assert.equal(t.cpm, 50); // (100 / 2000) * 1000
+  assert.equal(t.conversionRate, 5); // (10 / 200) * 100
+
+  // Channels
+  assert.equal(data.channels.length, 2);
+  const metaChan = data.channels.find((c: any) => c.platform === 'meta_ads');
+  assert.equal(metaChan.spend, 100);
+  assert.equal(metaChan.revenue, 0);
+  assert.equal(metaChan.orders, 0);
+  assert.ok(metaChan.lastDataAt);
+
+  const shopChan = data.channels.find((c: any) => c.platform === 'shopify');
+  assert.equal(shopChan.spend, 0);
+  assert.equal(shopChan.revenue, 500);
+  assert.equal(shopChan.orders, 10);
+  assert.ok(shopChan.lastDataAt);
+});
+
+test('timezone bucketing of a Shopify order near midnight', async () => {
+  // client-a is America/New_York (EDT = UTC-4)
+  // An order created at 2026-06-03T02:30:00Z is 2026-06-02 22:30:00 in New York
+  await insertMetric({
+    integrationId: 'shop-a',
+    metricKey: 'order_revenue',
+    granularity: 'event',
+    sourceKey: 'order:1001',
+    periodStart: '2026-06-03T02:30:00.000Z',
+    valueScaled: 125_500000n, // $125.50
+    scale: 6,
+  });
+  await insertMetric({
+    integrationId: 'shop-a',
+    metricKey: 'order_count',
+    granularity: 'event',
+    sourceKey: 'order:1001',
+    periodStart: '2026-06-03T02:30:00.000Z',
+    valueScaled: 1n,
+    scale: 0,
+    unit: 'count',
+  });
+
+  // Querying for 2026-06-02 in client's timezone includes this order
+  const resultJune2 = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-06-02', to: '2026-06-02' });
+  noErrors(resultJune2);
+  const dataJune2 = resultJune2.data?.clientOverview as Record<string, any>;
+  assert.equal(dataJune2.totals.revenue, 125.5);
+  assert.equal(dataJune2.totals.orders, 1);
+  assert.equal(dataJune2.days[0].date, '2026-06-02');
+  assert.equal(dataJune2.days[0].revenue, 125.5);
+  assert.equal(dataJune2.days[0].orders, 1);
+
+  // Querying for 2026-06-03 does NOT include this order
+  const resultJune3 = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-06-03', to: '2026-06-03' });
+  noErrors(resultJune3);
+  const dataJune3 = resultJune3.data?.clientOverview as Record<string, any>;
+  assert.equal(dataJune3.totals.revenue, 0);
+  assert.equal(dataJune3.totals.orders, 0);
+});
+
+test('daily net_sales preferred over order events for the same day, with refund deduction', async () => {
+  // On 2026-06-04, insert both order events and daily rows
+  await insertMetric({
+    integrationId: 'shop-a',
+    metricKey: 'order_revenue',
+    granularity: 'event',
+    sourceKey: 'order:2001',
+    periodStart: '2026-06-04T15:00:00.000Z',
+    valueScaled: 80_000000n,
+    scale: 6,
+  });
+  await insertMetric({
+    integrationId: 'shop-a',
+    metricKey: 'order_count',
+    granularity: 'event',
+    sourceKey: 'order:2001',
+    periodStart: '2026-06-04T15:00:00.000Z',
+    valueScaled: 1n,
+    scale: 0,
+    unit: 'count',
+  });
+  // Daily rows for the same day
+  await insertMetric({
+    integrationId: 'shop-a',
+    metricKey: 'net_sales',
+    granularity: 'day',
+    sourceKey: 'day:2026-06-04',
+    periodStart: '2026-06-04T04:00:00.000Z',
+    valueScaled: 350_000000n,
+    scale: 6,
+  });
+  await insertMetric({
+    integrationId: 'shop-a',
+    metricKey: 'orders',
+    granularity: 'day',
+    sourceKey: 'day:2026-06-04',
+    periodStart: '2026-06-04T04:00:00.000Z',
+    valueScaled: 4n,
+    scale: 0,
+    unit: 'count',
+  });
+
+  const result = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-06-04', to: '2026-06-04' });
+  noErrors(result);
+  const data = result.data?.clientOverview as Record<string, any>;
+  // Should use daily net_sales 350 and orders 4, NOT the event 80 and 1
+  assert.equal(data.totals.revenue, 350);
+  assert.equal(data.totals.orders, 4);
+});
+
+test('order events subtract refunds when no daily rows exist', async () => {
+  // On 2026-06-15, order of $100 and refund of $25
+  await insertMetric({
+    integrationId: 'shop-a',
+    metricKey: 'order_revenue',
+    granularity: 'event',
+    sourceKey: 'order:3001',
+    periodStart: '2026-06-15T16:00:00.000Z',
+    valueScaled: 100_000000n,
+    scale: 6,
+  });
+  await insertMetric({
+    integrationId: 'shop-a',
+    metricKey: 'order_count',
+    granularity: 'event',
+    sourceKey: 'order:3001',
+    periodStart: '2026-06-15T16:00:00.000Z',
+    valueScaled: 1n,
+    scale: 0,
+    unit: 'count',
+  });
+  await insertMetric({
+    integrationId: 'shop-a',
+    metricKey: 'refund_amount',
+    granularity: 'event',
+    sourceKey: 'refund:3001',
+    periodStart: '2026-06-15T18:00:00.000Z',
+    valueScaled: 25_000000n,
+    scale: 6,
+  });
+
+  const result = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-06-15', to: '2026-06-15' });
+  noErrors(result);
+  const data = result.data?.clientOverview as Record<string, any>;
+  // 100 - 25 = 75
+  assert.equal(data.totals.revenue, 75);
+  assert.equal(data.totals.orders, 1);
+});
+
+test('real-over-mock: real data supersedes mock on the same day; isMock reflects if any mock row was used', async () => {
+  // On 2026-06-05, both mock and real Meta ad_spend exist
+  await insertMetric({
+    integrationId: 'meta-a',
+    metricKey: 'ad_spend',
+    sourceKey: 'day:2026-06-05',
+    periodStart: '2026-06-05T04:00:00Z',
+    valueScaled: 999_000000n,
+    scale: 6,
+    isMock: true,
+  });
+  await insertMetric({
+    integrationId: 'meta-a',
+    metricKey: 'ad_spend',
+    sourceKey: 'day:2026-06-05',
+    periodStart: '2026-06-05T04:00:00Z',
+    valueScaled: 45_000000n,
+    scale: 6,
+    isMock: false,
+  });
+
+  const realOnly = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-06-05', to: '2026-06-05' });
+  noErrors(realOnly);
+  const dataReal = realOnly.data?.clientOverview as Record<string, any>;
+  assert.equal(dataReal.totals.spend, 45); // 45 supersedes 999
+  assert.equal(dataReal.isMock, false);
+
+  // On 2026-06-06, only mock data exists
+  await insertMetric({
+    integrationId: 'meta-a',
+    metricKey: 'ad_spend',
+    sourceKey: 'day:2026-06-06',
+    periodStart: '2026-06-06T04:00:00Z',
+    valueScaled: 77_000000n,
+    scale: 6,
+    isMock: true,
+  });
+
+  const mockUsed = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-06-06', to: '2026-06-06' });
+  noErrors(mockUsed);
+  const dataMock = mockUsed.data?.clientOverview as Record<string, any>;
+  assert.equal(dataMock.totals.spend, 77);
+  assert.equal(dataMock.isMock, true);
+});
+
+test('previousTotals window matches the exact same length immediately before from', async () => {
+  // Query 2-day window: 2026-07-22 to 2026-07-23
+  // Previous window is 2026-07-20 to 2026-07-21
+  await insertMetric({
+    integrationId: 'meta-a',
+    metricKey: 'ad_spend',
+    sourceKey: 'day:2026-07-21',
+    periodStart: '2026-07-21T04:00:00Z',
+    valueScaled: 60_000000n,
+    scale: 6,
+  });
+  await insertMetric({
+    integrationId: 'meta-a',
+    metricKey: 'ad_spend',
+    sourceKey: 'day:2026-07-22',
+    periodStart: '2026-07-22T04:00:00Z',
+    valueScaled: 20_000000n,
+    scale: 6,
+  });
+
+  const result = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '2026-07-22', to: '2026-07-23' });
+  noErrors(result);
+  const data = result.data?.clientOverview as Record<string, any>;
+  assert.equal(data.totals.spend, 20);
+  assert.equal(data.previousTotals.spend, 60);
+});
+
+test('mixedCurrency reports true and uses Shopify currency when Meta and Shopify currencies differ', async () => {
+  // client-mixed has mixed-meta (EUR) and mixed-shop (USD)
+  await insertMetric({
+    integrationId: 'mixed-meta',
+    metricKey: 'ad_spend',
+    sourceKey: 'day:2026-07-01',
+    periodStart: '2026-07-01T00:00:00Z',
+    valueScaled: 50_000000n,
+    scale: 6,
+    currency: 'EUR',
+  });
+  await insertMetric({
+    integrationId: 'mixed-shop',
+    metricKey: 'net_sales',
+    sourceKey: 'day:2026-07-01',
+    periodStart: '2026-07-01T00:00:00Z',
+    valueScaled: 150_000000n,
+    scale: 6,
+    currency: 'USD',
+  });
+
+  const result = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-mixed', from: '2026-07-01', to: '2026-07-01' });
+  noErrors(result);
+  const data = result.data?.clientOverview as Record<string, any>;
+  assert.equal(data.mixedCurrency, true);
+  assert.equal(data.currency, 'USD'); // Shopify's currency reported without conversion
+});

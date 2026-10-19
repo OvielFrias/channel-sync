@@ -19,7 +19,8 @@ export function syncAllIntegrations(): Promise<void> {
 async function runSync() {
   const started = Date.now();
   const shopify = await prisma.integration.findMany({
-    where: { platform: 'shopify', enabled: true, shopifyCredential: { isNot: null } },
+    where: { platform: 'shopify', enabled: true,
+      shopifyCredential: { is: { encryptedAccessToken: { not: null } } } },
     select: { id: true, sourceAccountId: true, sourceTimezone: true },
   });
   // Live Meta reads need the agency token and a registered account currency.

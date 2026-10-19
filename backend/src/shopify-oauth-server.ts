@@ -1,14 +1,33 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { buildAuthorizeUrl, completeInstall, isValidShopDomain, StoreNotRegisteredError } from './services/shopify-oauth.js';
+import {
+  applyShopifyWebhook, buildAuthorizeUrl, completeInstall, isValidShopDomain,
+  isValidShopifyWebhookHmac, ShopifyInstallError, shopifyWebhookSecret, StoreNotRegisteredError,
+} from './services/shopify-oauth.js';
 
 // Shopify's install flow needs plain HTTP redirects, which Apollo's standalone
 // server cannot serve. A small separate server keeps GraphQL untouched and means
 // only this port has to be reachable from Shopify (e.g. through a tunnel).
 const STATE_COOKIE = 'shopify_oauth_state';
+const MAX_WEBHOOK_BYTES = 1024 * 1024;
 
 function send(res: http.ServerResponse, status: number, text: string) {
   res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(text);
+}
+
+/** Reuse the existing frontend-origin setting; FRONTEND_PUBLIC_URL can override it. */
+function frontendPublicUrl(): string | null {
+  const url = process.env.FRONTEND_PUBLIC_URL?.trim() || process.env.FRONTEND_ORIGIN?.trim();
+  return url ? url.replace(/\/+$/, '') : null;
+}
+
+function sendRedirect(res: http.ServerResponse, location: string) {
+  res.writeHead(302, { Location: location }).end();
+}
+
+function connectionsRedirect(params: Record<string, string>): string | null {
+  const base = frontendPublicUrl();
+  return base ? `${base}/settings/connections?${new URLSearchParams(params)}` : null;
 }
 
 function readCookie(req: http.IncomingMessage, name: string): string | undefined {
@@ -16,11 +35,82 @@ function readCookie(req: http.IncomingMessage, name: string): string | undefined
     .find(([key]) => key === name)?.[1];
 }
 
+class WebhookTooLargeError extends Error {}
+
+function readRawBody(req: http.IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_WEBHOOK_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => tooLarge ? reject(new WebhookTooLargeError()) : resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function header(req: http.IncomingMessage, name: string): string | undefined {
+  const value = req.headers[name];
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function callbackFailure(res: http.ServerResponse, reason: string, status: number, text: string) {
+  const location = connectionsRedirect({ shopify: 'error', reason });
+  if (location) return sendRedirect(res, location);
+  send(res, status, text);
+}
+
+async function handleWebhook(req: http.IncomingMessage, res: http.ServerResponse) {
+  const length = Number(header(req, 'content-length') ?? 0);
+  if (length > MAX_WEBHOOK_BYTES) {
+    req.resume();
+    return send(res, 413, 'Webhook body too large');
+  }
+  const shop = header(req, 'x-shopify-shop-domain') ?? '';
+  if (!isValidShopDomain(shop)) return send(res, 200, 'ok');
+  const secret = await shopifyWebhookSecret(shop);
+  // Unknown stores (and stores without any configured app) get a 200 without
+  // revealing whether we know them.
+  if (!secret) {
+    req.resume();
+    return send(res, 200, 'ok');
+  }
+  let rawBody: Buffer;
+  try {
+    rawBody = await readRawBody(req);
+  } catch (error) {
+    if (error instanceof WebhookTooLargeError) return send(res, 413, 'Webhook body too large');
+    throw error;
+  }
+  if (!isValidShopifyWebhookHmac(rawBody, header(req, 'x-shopify-hmac-sha256'), secret)) {
+    return send(res, 401, 'Invalid webhook signature');
+  }
+  const topic = header(req, 'x-shopify-topic') ?? '';
+  await applyShopifyWebhook(shop, topic);
+  send(res, 200, 'ok');
+}
+
 export function createShopifyOAuthServer() {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     try {
       if (req.method === 'GET' && url.pathname === '/shopify/health') return send(res, 200, 'ok');
+      if (req.method === 'POST' && url.pathname === '/shopify/webhooks') {
+        try {
+          return await handleWebhook(req, res);
+        } catch (error) {
+          console.error('Shopify webhook failed:', error);
+          if (!res.headersSent) send(res, 500, 'Webhook failed');
+          return;
+        }
+      }
       if (req.method === 'GET' && url.pathname === '/shopify/install') {
         const shop = url.searchParams.get('shop') ?? '';
         if (!isValidShopDomain(shop)) return send(res, 400, 'Invalid shop domain');
@@ -34,18 +124,26 @@ export function createShopifyOAuthServer() {
       }
       if (req.method === 'GET' && url.pathname === '/shopify/callback') {
         const state = url.searchParams.get('state');
-        if (!state || state !== readCookie(req, STATE_COOKIE)) return send(res, 403, 'Invalid or expired install state');
+        if (!state || state !== readCookie(req, STATE_COOKIE)) {
+          return callbackFailure(res, 'invalid_state', 403, 'Invalid or expired install state');
+        }
         res.setHeader('Set-Cookie', `${STATE_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/shopify; Max-Age=0`);
         const shop = await completeInstall(url.searchParams);
+        const location = connectionsRedirect({ shopify: 'connected', shop });
+        if (location) return sendRedirect(res, location);
         return send(res, 200, `Connected ${shop}. You can close this tab.`);
       }
       send(res, 404, 'Not found');
     } catch (error) {
-      console.error('Shopify OAuth request failed:', error);
+      console.error('Shopify request failed:', error);
       if (error instanceof StoreNotRegisteredError) {
-        return send(res, 404, "This store isn't registered yet. Run npm run shopify:register for it, then open the install link again.");
+        return callbackFailure(res, 'not_registered', 404,
+          "This store isn't registered yet. Connect it from Settings > Connections, then open the install link again.");
       }
-      send(res, 400, 'Shopify connection failed. Check the server log for details.');
+      if (error instanceof ShopifyInstallError) {
+        return callbackFailure(res, error.reason, 400, 'Shopify connection failed. Check the server log for details.');
+      }
+      callbackFailure(res, 'failed', 400, 'Shopify connection failed. Check the server log for details.');
     }
   });
 }

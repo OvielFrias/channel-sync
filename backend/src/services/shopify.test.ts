@@ -12,6 +12,9 @@ const folder = process.env.CHANNELSYNC_TEST_DIR; if (!folder) throw new Error('U
 process.env.DATABASE_URL = 'file:' + path.join(folder, 'shopify.db').replaceAll('\\', '/');
 process.env.CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
 process.env.SHOPIFY_OAUTH_PUBLIC_URL = 'https://oauth.example.test';
+// These tests cover the plain-text responses; redirect tests set a frontend URL explicitly.
+process.env.FRONTEND_ORIGIN = '';
+process.env.FRONTEND_PUBLIC_URL = '';
 const sql = createClient({ url: process.env.DATABASE_URL, intMode: 'bigint' });
 for (const migration of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort()) {
   await sql.executeMultiple(await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
