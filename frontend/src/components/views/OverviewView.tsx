@@ -196,11 +196,6 @@ export function OverviewView() {
       <PageHeader
         title={title}
         description={`Based on your rules: ROAS drop ${rules.roasDrop}% · CPA ceiling ${formatCurrency(rules.cpaCeiling)} · Stock ${rules.stockDays} days`}
-        actions={
-          <Link href="/alerts" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
-            Edit rules
-          </Link>
-        }
       />
 
       <StatStrip

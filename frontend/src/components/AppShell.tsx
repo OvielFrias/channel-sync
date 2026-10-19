@@ -44,10 +44,13 @@ function useTheme() {
 
 export function Wordmark() {
   return (
-    <div className="flex items-center gap-2">
-      <span aria-hidden className="size-2.5 rounded-[3px] bg-foreground" />
-      <span className="text-sm font-semibold tracking-tight">ChannelSync</span>
-    </div>
+    <Link
+      href={ROUTES.home}
+      className="-mx-1 flex items-center gap-2.5 rounded-md px-1 py-0.5 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <span aria-hidden className="size-3 rounded-[3px] bg-foreground" />
+      <span className="text-lg font-semibold tracking-tight">ChannelSync</span>
+    </Link>
   );
 }
 
