@@ -1,10 +1,28 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
-import { ChevronRight, Ellipsis, LogOut, Monitor, Moon, Sparkles, Sun, UserRound } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Ellipsis,
+  LogOut,
+  Monitor,
+  Moon,
+  Settings,
+  Sparkles,
+  Sun,
+  UserRound,
+} from 'lucide-react';
 import { GET_CLIENTS, SEED_DEMO_DATA } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
-import { DEVELOPER_NAV_ITEM, NAV_ITEMS, ROUTES, type NavItem } from '@/lib/routes';
+import {
+  DEVELOPER_NAV_ITEM,
+  NAV_ITEMS,
+  ROUTES,
+  SETTINGS_NAV_ITEMS,
+  isSettingsPath,
+  type NavItem,
+} from '@/lib/routes';
 import { replaceNavigate, useRoute } from '@/lib/router';
 import { evaluateClients } from '@/lib/client-health';
 import { cn } from '@/lib/utils';
@@ -54,7 +72,33 @@ export function Wordmark() {
   );
 }
 
-const MOBILE_TAB_ITEMS = NAV_ITEMS.filter((item) => item.label !== 'Integrations');
+const MOBILE_TAB_ITEMS = NAV_ITEMS;
+
+/** Gear link to Settings, shared by the desktop footer and the mobile header. */
+function SettingsLink() {
+  const { path } = useRoute();
+  const active = isSettingsPath(path);
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className={cn(
+        active
+          ? 'bg-muted text-foreground'
+          : 'text-muted-foreground hover:text-foreground',
+      )}
+      asChild
+    >
+      <Link
+        href={ROUTES.settings}
+        aria-label="Settings"
+        aria-current={active ? 'page' : undefined}
+      >
+        <Settings className="size-4" />
+      </Link>
+    </Button>
+  );
+}
 
 /** Count of clients whose status is not `stable`; only evaluated when signed in. */
 function useAlertCount() {
@@ -160,6 +204,7 @@ function DesktopSidebarFooter({ onSwitchAccount }: AccountRowProps) {
         <Button variant="ghost" size="icon-sm" aria-label="Switch account" onClick={onSwitchAccount}>
           <UserRound className="size-4" />
         </Button>
+        <SettingsLink />
         <Button variant="ghost" size="icon-sm" aria-label="Log out" onClick={() => signOut(logout)}>
           <LogOut className="size-4" />
         </Button>
@@ -194,19 +239,48 @@ function AlertCount() {
 }
 
 function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
+  const { path } = useRoute();
+  const inSettings = isSettingsPath(path);
+
   return (
-    <aside className="hidden h-dvh w-56 shrink-0 flex-col border-r bg-background lg:flex">
+    <aside
+      aria-label="Sidebar"
+      data-testid="desktop-sidebar"
+      className="hidden h-dvh w-56 shrink-0 flex-col border-r bg-background lg:flex"
+    >
       <div className="flex items-center justify-between px-3 py-4">
         <Wordmark />
         <NotificationCenter />
       </div>
-      <nav className="flex flex-1 flex-col gap-0.5 px-3">
-        {NAV_ITEMS.map((item) => (
-          <DesktopNavLink key={item.href} item={item} />
-        ))}
-      </nav>
+      {inSettings ? (
+        <div className="flex flex-1 flex-col gap-3 px-3">
+          <Link
+            href={ROUTES.home}
+            className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-sm text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+          >
+            <ChevronLeft className="size-4 shrink-0" />
+            <span>Back to app</span>
+          </Link>
+          <div className="flex flex-col gap-1">
+            <h2 className="px-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Settings
+            </h2>
+            <nav aria-label="Settings" className="flex flex-col gap-0.5">
+              {SETTINGS_NAV_ITEMS.map((item) => (
+                <DesktopNavLink key={item.href} item={item} />
+              ))}
+            </nav>
+          </div>
+        </div>
+      ) : (
+        <nav aria-label="Main" className="flex flex-1 flex-col gap-0.5 px-3">
+          {NAV_ITEMS.map((item) => (
+            <DesktopNavLink key={item.href} item={item} />
+          ))}
+        </nav>
+      )}
       <div className="mt-auto flex flex-col gap-2.5 border-t px-3 py-3">
-        <DesktopNavLink item={DEVELOPER_NAV_ITEM} />
+        {!inSettings && <DesktopNavLink item={DEVELOPER_NAV_ITEM} />}
         <DesktopSidebarFooter onSwitchAccount={onSwitchAccount} />
       </div>
     </aside>
@@ -214,10 +288,60 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
 }
 
 function MobileTopBar() {
+  const { path } = useRoute();
+  const inSettings = isSettingsPath(path);
+
+  if (inSettings) {
+    return (
+      <header className="sticky top-0 z-40 border-b bg-background lg:hidden">
+        <div className="flex h-12 items-center justify-between px-4">
+          <div className="flex items-center gap-2">
+            <Link
+              href={ROUTES.home}
+              className="-ml-1 flex items-center gap-1.5 rounded-md px-1.5 py-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+              aria-label="Back to app"
+            >
+              <ChevronLeft className="size-4 shrink-0" />
+              <span>Back to app</span>
+            </Link>
+          </div>
+          <span className="text-sm font-semibold">Settings</span>
+          <div className="flex items-center gap-1">
+            <NotificationCenter />
+          </div>
+        </div>
+        <nav aria-label="Settings sections" className="flex gap-1.5 overflow-x-auto border-t px-4 py-2">
+          {SETTINGS_NAV_ITEMS.map((item) => {
+            const active = item.match(path);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  'flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                  active
+                    ? 'bg-foreground text-background'
+                    : 'bg-muted text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <item.icon className="size-3.5 shrink-0" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+      </header>
+    );
+  }
+
   return (
     <header className="sticky top-0 z-40 flex h-12 items-center justify-between border-b bg-background px-4 lg:hidden">
       <Wordmark />
-      <NotificationCenter />
+      <div className="flex items-center gap-1">
+        <SettingsLink />
+        <NotificationCenter />
+      </div>
     </header>
   );
 }
@@ -261,11 +385,11 @@ function MoreSheet({ onSwitchAccount }: AccountRowProps) {
       <SheetContent side="bottom">
         <SheetTitle className="sr-only">More navigation</SheetTitle>
         <SheetDescription className="sr-only">
-          Integrations, developer tools and account
+          Settings, developer tools and account
         </SheetDescription>
         <div className="-mx-4 divide-y">
-          <Link href={ROUTES.integrations} className={rowClass} onClick={() => setOpen(false)}>
-            Integrations
+          <Link href={ROUTES.settings} className={rowClass} onClick={() => setOpen(false)}>
+            Settings
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
           </Link>
           <Link href={ROUTES.developer} className={rowClass} onClick={() => setOpen(false)}>

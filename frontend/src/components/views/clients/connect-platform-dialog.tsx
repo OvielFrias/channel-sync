@@ -1,11 +1,15 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
+import { Check, Copy, ExternalLink } from 'lucide-react';
 import {
-  CREATE_INTEGRATION,
+  CONNECT_SHOPIFY_STORE,
+  GET_CLIENTS,
   GET_META_AD_ACCOUNTS,
+  GET_SHOPIFY_SETUP,
   LINK_META_AD_ACCOUNT,
 } from '@/lib/graphql';
-import type { Client, MetaAdAccount } from '@/types';
+import { useAuth } from '@/context/AuthContext';
+import type { Client, Integration, MetaAdAccount, ShopifySetup } from '@/types';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -27,22 +31,75 @@ const TIMEZONES = [
   { value: 'America/Los_Angeles', label: 'America/Los_Angeles (Pacific)' },
 ];
 
-export function ConnectPlatformDialog({
-  client,
-  onClose,
-  onSaved,
-}: {
-  client: Client;
+type Platform = 'shopify' | 'meta_ads';
+
+interface CreatedConnection {
+  clientName: string;
+  installUrl: string | null;
+}
+
+export interface ConnectPlatformDialogProps {
+  /** Preselected client; omit to render a client picker. */
+  client?: Client;
+  /** Client picker options when `client` is omitted. */
+  clients?: Client[];
+  /** Prefill the Shopify store domain (used by "Finish setup" on a pending row). */
+  prefillShop?: string;
+  /** Preselect the platform tab; defaults to Shopify. */
+  initialPlatform?: Platform;
   onClose: () => void;
   onSaved: (message: string) => void;
-}) {
-  const [platform, setPlatform] = useState('shopify');
-  const [account, setAccount] = useState('');
+}
+
+/**
+ * Connects one Shopify store or Meta ad account. Kept compatible with the
+ * Client detail page (`client` + `onClose` + `onSaved`) while Settings adds a
+ * client picker and can prefill a pending Shopify store.
+ */
+export function ConnectPlatformDialog({
+  client,
+  clients,
+  prefillShop,
+  initialPlatform = 'shopify',
+  onClose,
+  onSaved,
+}: ConnectPlatformDialogProps) {
+  const { isAdmin } = useAuth();
+  const [platform, setPlatform] = useState<Platform>(initialPlatform);
+  const [selectedClientId, setSelectedClientId] = useState('');
+  const [store, setStore] = useState(prefillShop ?? '');
   const [timezone, setTimezone] = useState('UTC');
+  const [appClientId, setAppClientId] = useState('');
+  const [appClientSecret, setAppClientSecret] = useState('');
+  const [showCustomApp, setShowCustomApp] = useState(false);
   const [metaAccountId, setMetaAccountId] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [created, setCreated] = useState<CreatedConnection | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+
+  const needsClientList = !client && !clients;
+  const { data: clientsData, loading: clientsLoading } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
+    skip: !needsClientList,
+    variables: { limit: 500 },
+  });
+  const clientOptions = client ? [] : (clients ?? clientsData?.clients ?? []);
+  const selectedClient = client ?? clientOptions.find((entry) => entry.id === selectedClientId);
 
   const isMeta = platform === 'meta_ads';
+
+  const {
+    data: setupData,
+    loading: setupLoading,
+    error: setupError,
+  } = useQuery<{ shopifySetup: ShopifySetup }>(GET_SHOPIFY_SETUP, {
+    skip: isMeta || !isAdmin,
+  });
+  const setup = setupData?.shopifySetup;
+  const platformAppConfigured = setup?.platformAppConfigured ?? false;
+  /** False only while the first setup query is still in flight. */
+  const platformStatusKnown = !setupLoading || !!setupData || !!setupError;
+
   // Meta ad accounts come from the agency token, so the admin picks one instead of typing IDs.
   const { data: metaData, error: metaError } = useQuery<{ metaAdAccounts: MetaAdAccount[] }>(
     GET_META_AD_ACCOUNTS,
@@ -50,34 +107,145 @@ export function ConnectPlatformDialog({
   );
   const metaAccounts = metaData?.metaAdAccounts ?? [];
 
-  const [createIntegration, { loading: creating }] = useMutation(CREATE_INTEGRATION);
+  const [connectShopifyStore, { loading: connectingShopify }] = useMutation<{
+    connectShopifyStore: Integration;
+  }>(CONNECT_SHOPIFY_STORE);
   const [linkMetaAdAccount, { loading: linking }] = useMutation(LINK_META_AD_ACCOUNT);
-  const saving = creating || linking;
+  const saving = connectingShopify || linking;
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const clearSecret = () => setAppClientSecret('');
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
     setError(null);
-    try {
-      if (isMeta) {
-        if (!metaAccountId) return;
-        await linkMetaAdAccount({ variables: { clientId: client.id, adAccountId: metaAccountId } });
-        onSaved('Meta ad account linked. Use "Sync last 7 days" to pull data.');
-      } else {
-        if (!account.trim()) return;
-        await createIntegration({
-          variables: {
-            clientId: client.id,
-            platform,
-            sourceAccountId: account.trim(),
-            sourceTimezone: timezone,
-          },
-        });
-        onSaved('Integration created.');
+
+    const target = selectedClient;
+    if (!target) {
+      setError('Choose a client first.');
+      return;
+    }
+
+    if (isMeta) {
+      if (!metaAccountId) {
+        setError('Choose a Meta ad account.');
+        return;
       }
-    } catch (err: any) {
-      setError(err.message);
+      try {
+        await linkMetaAdAccount({ variables: { clientId: target.id, adAccountId: metaAccountId } });
+        onSaved('Meta ad account linked. Use "Sync last 7 days" to pull data.');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
+    if (!store.trim()) {
+      setError('Enter the Shopify store domain.');
+      return;
+    }
+
+    const hasAnyCredential = appClientId.trim() !== '' || appClientSecret !== '';
+    const useCustomApp = !platformAppConfigured || (showCustomApp && hasAnyCredential);
+
+    if (useCustomApp && (!appClientId.trim() || !appClientSecret.trim())) {
+      setError(
+        platformAppConfigured
+          ? 'Enter both the app client ID and secret, or clear them to use the platform app.'
+          : 'Enter the store’s custom app client ID and secret.',
+      );
+      return;
+    }
+
+    try {
+      const { data } = await connectShopifyStore({
+        variables: {
+          clientId: target.id,
+          shop: store.trim(),
+          sourceTimezone: timezone,
+          ...(useCustomApp
+            ? { appClientId: appClientId.trim(), appClientSecret: appClientSecret.trim() }
+            : {}),
+        },
+      });
+      clearSecret();
+      setCreated({
+        clientName: target.name,
+        installUrl: data?.connectShopifyStore?.installUrl ?? null,
+      });
+    } catch (err) {
+      clearSecret();
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
+
+  const copyInstallLink = async () => {
+    if (!created?.installUrl) return;
+    setCopyError(null);
+    try {
+      await navigator.clipboard.writeText(created.installUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopyError('Could not copy. Open the link and copy the address from your browser.');
+    }
+  };
+
+  const finish = () => {
+    onSaved(
+      created?.installUrl
+        ? 'Shopify store connected. Send the install link to the merchant.'
+        : 'Shopify store saved. Set SHOPIFY_OAUTH_PUBLIC_URL on the server to generate its install link.',
+    );
+  };
+
+  if (created) {
+    return (
+      <Dialog open onOpenChange={(next) => !next && onClose()}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Send this link to the merchant</DialogTitle>
+            <DialogDescription>
+              {created.clientName} still needs to authorize the app. Share this link with the store
+              owner; the connection stays pending until they finish the install.
+            </DialogDescription>
+          </DialogHeader>
+
+          {created.installUrl ? (
+            <div className="space-y-2">
+              <p className="break-all rounded-md border bg-muted/40 p-3 font-mono text-xs">
+                {created.installUrl}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => void copyInstallLink()}>
+                  {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                  {copied ? 'Copied' : 'Copy link'}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" asChild>
+                  <a href={created.installUrl} target="_blank" rel="noreferrer">
+                    Open
+                    <ExternalLink className="size-3.5" />
+                  </a>
+                </Button>
+              </div>
+              {copyError && <p className="text-sm text-destructive">{copyError}</p>}
+            </div>
+          ) : (
+            <p className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-warning">
+              No install link was generated. Set{' '}
+              <code className="font-mono text-xs">SHOPIFY_OAUTH_PUBLIC_URL</code> on the server, then
+              reopen this connection to copy the link.
+            </p>
+          )}
+
+          <DialogFooter>
+            <Button type="button" onClick={finish}>
+              Done
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
@@ -85,14 +253,55 @@ export function ConnectPlatformDialog({
         <DialogHeader>
           <DialogTitle>Connect platform</DialogTitle>
           <DialogDescription>
-            Register an external data source for {client.name}.
+            {selectedClient
+              ? `Connect a data source for ${selectedClient.name}.`
+              : 'Choose a client, then connect its Shopify store or Meta ad account.'}
           </DialogDescription>
         </DialogHeader>
+
         <form onSubmit={handleSubmit} className="space-y-4">
           {error && <p className="text-sm text-destructive">Error: {error}</p>}
+
+          {!client && (
+            <div className="space-y-1.5">
+              <Label htmlFor="int-client">Client</Label>
+              <Select
+                id="int-client"
+                value={selectedClientId}
+                onChange={(event) => setSelectedClientId(event.target.value)}
+                required
+              >
+                <option value="">
+                  {clientsLoading
+                    ? 'Loading clients…'
+                    : clientOptions.length === 0
+                      ? 'No clients yet'
+                      : 'Choose a client'}
+                </option>
+                {clientOptions.map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.name}
+                  </option>
+                ))}
+              </Select>
+              {!clientsLoading && clientOptions.length === 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Create a client first, then connect its accounts here.
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <Label htmlFor="int-platform">Platform</Label>
-            <Select id="int-platform" value={platform} onChange={(e) => setPlatform(e.target.value)}>
+            <Select
+              id="int-platform"
+              value={platform}
+              onChange={(event) => {
+                setPlatform(event.target.value as Platform);
+                setError(null);
+              }}
+            >
               <option value="shopify">Shopify store</option>
               <option value="meta_ads">Meta Ads (Facebook / Instagram)</option>
             </Select>
@@ -104,24 +313,28 @@ export function ConnectPlatformDialog({
               {metaError ? (
                 <p className="text-sm text-destructive">
                   {metaError.message.includes('not connected')
-                    ? 'Meta is not connected yet. Add the agency token on the Meta Ads page first.'
+                    ? 'Meta is not connected yet. Add the agency token on the Connections page first.'
                     : metaError.message}
                 </p>
               ) : (
                 <Select
                   id="int-meta"
                   value={metaAccountId}
-                  onChange={(e) => setMetaAccountId(e.target.value)}
+                  onChange={(event) => setMetaAccountId(event.target.value)}
                   required
                 >
                   <option value="">{metaData ? 'Choose an ad account' : 'Loading ad accounts…'}</option>
-                  {metaAccounts.map((acct) => {
+                  {metaAccounts.map((account) => {
                     const takenElsewhere =
-                      !!acct.linkedClientId && acct.linkedClientId !== client.id;
+                      !!account.linkedClientId && account.linkedClientId !== selectedClient?.id;
                     return (
-                      <option key={acct.id} value={acct.id} disabled={takenElsewhere}>
-                        {acct.name} ({acct.id}) · {acct.currency}
-                        {takenElsewhere ? ' · linked to another client' : acct.linkedClientId ? ' · already linked' : ''}
+                      <option key={account.id} value={account.id} disabled={takenElsewhere}>
+                        {account.name} ({account.id}) · {account.currency}
+                        {takenElsewhere
+                          ? ' · linked to another client'
+                          : account.linkedClientId
+                            ? ' · already linked'
+                            : ''}
                       </option>
                     );
                   })}
@@ -135,25 +348,100 @@ export function ConnectPlatformDialog({
           ) : (
             <>
               <div className="space-y-1.5">
-                <Label htmlFor="int-store">Store domain (.myshopify.com)</Label>
+                <Label htmlFor="int-store">Store domain</Label>
                 <Input
                   id="int-store"
                   placeholder="my-brand.myshopify.com"
-                  value={account}
-                  onChange={(e) => setAccount(e.target.value)}
+                  value={store}
+                  onChange={(event) => setStore(event.target.value)}
                   required
                 />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="int-tz">Source timezone</Label>
-                <Select id="int-tz" value={timezone} onChange={(e) => setTimezone(e.target.value)}>
-                  {TIMEZONES.map((tz) => (
-                    <option key={tz.value} value={tz.value}>
-                      {tz.label}
+                <Select id="int-tz" value={timezone} onChange={(event) => setTimezone(event.target.value)}>
+                  {TIMEZONES.map((zone) => (
+                    <option key={zone.value} value={zone.value}>
+                      {zone.label}
                     </option>
                   ))}
                 </Select>
               </div>
+
+              {setupLoading && !setupError ? (
+                <p className="text-xs text-muted-foreground">Checking the platform Shopify app…</p>
+              ) : platformAppConfigured && !showCustomApp ? (
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">
+                    The agency platform app handles this install.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="h-auto p-0"
+                    aria-expanded={false}
+                    onClick={() => setShowCustomApp(true)}
+                  >
+                    Use this store&apos;s own custom app instead
+                  </Button>
+                </div>
+              ) : null}
+
+              {platformStatusKnown && (!platformAppConfigured || showCustomApp) && (
+                <div className="space-y-3 rounded-md border p-3">
+                  {platformAppConfigured && (
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-medium">Store custom app</p>
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="h-auto p-0"
+                        aria-expanded
+                        onClick={() => {
+                          setShowCustomApp(false);
+                          setAppClientId('');
+                          clearSecret();
+                        }}
+                      >
+                        Use the platform app instead
+                      </Button>
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <Label htmlFor="int-app-client-id">App client ID</Label>
+                    <Input
+                      id="int-app-client-id"
+                      autoComplete="off"
+                      value={appClientId}
+                      onChange={(event) => setAppClientId(event.target.value)}
+                      required={!platformAppConfigured}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="int-app-secret">App client secret</Label>
+                    <Input
+                      id="int-app-secret"
+                      type="password"
+                      autoComplete="off"
+                      value={appClientSecret}
+                      onChange={(event) => setAppClientSecret(event.target.value)}
+                      required={!platformAppConfigured}
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Find these in the Shopify Dev Dashboard → the store&apos;s custom-distribution app
+                    → Settings.
+                  </p>
+                  {setupError && (
+                    <p className="text-xs text-muted-foreground">
+                      Could not check the platform app status, so the store&apos;s own credentials are
+                      required.
+                    </p>
+                  )}
+                </div>
+              )}
             </>
           )}
 
@@ -161,8 +449,17 @@ export function ConnectPlatformDialog({
             <Button type="button" variant="ghost" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? 'Saving…' : 'Save integration'}
+            <Button
+              type="submit"
+              disabled={saving || (platform === 'shopify' && !platformStatusKnown)}
+            >
+              {saving
+                ? isMeta
+                  ? 'Saving…'
+                  : 'Creating…'
+                : isMeta
+                  ? 'Save integration'
+                  : 'Create install link'}
             </Button>
           </DialogFooter>
         </form>

@@ -35,6 +35,12 @@ export interface ClientNote {
   updatedAt: string;
 }
 
+export type IntegrationConnectionStatus =
+  | 'connected'
+  | 'awaiting_install'
+  | 'not_registered'
+  | 'disabled';
+
 export interface Integration {
   id: string;
   clientId: string;
@@ -42,6 +48,19 @@ export interface Integration {
   sourceAccountId: string;
   sourceTimezone: string;
   enabled: boolean;
+  /** Server-computed state, including whether the merchant finished the OAuth install. */
+  connectionStatus: IntegrationConnectionStatus;
+  /** Shopify install link for admins; null unless the store is registered and the OAuth URL is set. */
+  installUrl: string | null;
+}
+
+/** Admin-only Shopify app configuration surfaced on Settings → Connections. */
+export interface ShopifySetup {
+  platformAppConfigured: boolean;
+  oauthPublicUrl: string | null;
+  appUrl: string | null;
+  redirectUrl: string | null;
+  webhookUrl: string | null;
 }
 
 export interface MetaConnection {
@@ -182,3 +201,58 @@ export type ActiveTab =
   | 'rules'
   | 'math-lab'
   | 'access';
+
+export interface ClientOverviewDay {
+  date: string;
+  spend: number;
+  metaRevenue: number;
+  metaConversions: number;
+  impressions: number;
+  clicks: number;
+  revenue: number;
+  orders: number;
+  sessions: number | null;
+}
+
+export interface ClientOverviewTotals {
+  spend: number;
+  revenue: number;
+  orders: number;
+  metaRevenue: number;
+  metaConversions: number;
+  impressions: number;
+  clicks: number;
+  sessions: number | null;
+  mer: number | null;
+  blendedCpa: number | null;
+  aov: number | null;
+  metaRoas: number | null;
+  ctr: number | null;
+  cpm: number | null;
+  conversionRate: number | null;
+}
+
+export interface ClientOverviewChannel {
+  integrationId: string;
+  platform: 'shopify' | 'meta_ads' | string;
+  sourceAccountId: string;
+  spend: number;
+  revenue: number;
+  orders: number;
+  lastDataAt: string | null;
+}
+
+export interface ClientOverview {
+  clientId: string;
+  from: string;
+  to: string;
+  currency: string | null;
+  mixedCurrency: boolean;
+  isMock: boolean;
+  hasShopify: boolean;
+  hasMeta: boolean;
+  days: ClientOverviewDay[];
+  totals: ClientOverviewTotals;
+  previousTotals: ClientOverviewTotals;
+  channels: ClientOverviewChannel[];
+}

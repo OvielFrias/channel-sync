@@ -107,6 +107,62 @@ export const GET_INTEGRATIONS = gql`
       sourceAccountId
       sourceTimezone
       enabled
+      connectionStatus
+      installUrl
+    }
+  }
+`;
+
+export const GET_ALL_INTEGRATIONS = gql`
+  query GetAllIntegrations {
+    allIntegrations {
+      id
+      clientId
+      platform
+      sourceAccountId
+      sourceTimezone
+      enabled
+      connectionStatus
+      installUrl
+    }
+  }
+`;
+
+export const GET_SHOPIFY_SETUP = gql`
+  query GetShopifySetup {
+    shopifySetup {
+      platformAppConfigured
+      oauthPublicUrl
+      appUrl
+      redirectUrl
+      webhookUrl
+    }
+  }
+`;
+
+export const CONNECT_SHOPIFY_STORE = gql`
+  mutation ConnectShopifyStore(
+    $clientId: ID!
+    $shop: String!
+    $sourceTimezone: String!
+    $appClientId: String
+    $appClientSecret: String
+  ) {
+    connectShopifyStore(
+      clientId: $clientId
+      shop: $shop
+      sourceTimezone: $sourceTimezone
+      appClientId: $appClientId
+      appClientSecret: $appClientSecret
+    ) {
+      id
+      clientId
+      platform
+      sourceAccountId
+      sourceTimezone
+      enabled
+      connectionStatus
+      installUrl
     }
   }
 `;
@@ -184,6 +240,8 @@ export const CREATE_INTEGRATION = gql`
       sourceAccountId
       sourceTimezone
       enabled
+      connectionStatus
+      installUrl
     }
   }
 `;
@@ -197,6 +255,8 @@ export const SET_INTEGRATION_ENABLED = gql`
       sourceAccountId
       sourceTimezone
       enabled
+      connectionStatus
+      installUrl
     }
   }
 `;
@@ -245,8 +305,8 @@ export const GET_METRICS = gql`
 `;
 
 export const GET_META_INSIGHTS = gql`
-  query GetMetaAdsInsights {
-    metaAdsInsights {
+  query GetMetaAdsInsights($integrationId: ID) {
+    metaAdsInsights(integrationId: $integrationId) {
       date
       spend
       impressions
@@ -307,6 +367,8 @@ export const LINK_META_AD_ACCOUNT = gql`
       sourceAccountId
       sourceTimezone
       enabled
+      connectionStatus
+      installUrl
     }
   }
 `;
@@ -423,5 +485,74 @@ export const GET_JOBS = gql`
 export const SEED_DEMO_DATA = gql`
   mutation SeedDemoData {
     seedDemoData
+  }
+`;
+
+export const GET_CLIENT_OVERVIEW = gql`
+  query GetClientOverview($clientId: ID!, $from: String!, $to: String!) {
+    clientOverview(clientId: $clientId, from: $from, to: $to) {
+      clientId
+      from
+      to
+      currency
+      mixedCurrency
+      isMock
+      hasShopify
+      hasMeta
+      days {
+        date
+        spend
+        metaRevenue
+        metaConversions
+        impressions
+        clicks
+        revenue
+        orders
+        sessions
+      }
+      totals {
+        spend
+        revenue
+        orders
+        metaRevenue
+        metaConversions
+        impressions
+        clicks
+        sessions
+        mer
+        blendedCpa
+        aov
+        metaRoas
+        ctr
+        cpm
+        conversionRate
+      }
+      previousTotals {
+        spend
+        revenue
+        orders
+        metaRevenue
+        metaConversions
+        impressions
+        clicks
+        sessions
+        mer
+        blendedCpa
+        aov
+        metaRoas
+        ctr
+        cpm
+        conversionRate
+      }
+      channels {
+        integrationId
+        platform
+        sourceAccountId
+        spend
+        revenue
+        orders
+        lastDataAt
+      }
+    }
   }
 `;

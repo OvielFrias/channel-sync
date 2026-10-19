@@ -1,0 +1,408 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  GET_CLIENTS,
+  GET_CLIENT_NOTES,
+  GET_CLIENT_OVERVIEW,
+  GET_INTEGRATIONS,
+  GET_META_INSIGHTS,
+  GET_SHOPIFY_ORDERS,
+} from '@/lib/graphql';
+import type { Client, ClientNote, ClientOverview, Integration } from '@/types';
+import { ClientDetailView } from './ClientDetailView';
+
+const mockUseAuth = vi.fn();
+const mockUseRules = vi.fn();
+const mockUseQuery = vi.fn();
+const mockRefetch = vi.fn();
+
+interface QueryOptions {
+  skip?: boolean;
+  variables?: Record<string, any>;
+}
+
+const overviewCalls: QueryOptions[] = [];
+const ordersCalls: QueryOptions[] = [];
+const insightsCalls: QueryOptions[] = [];
+
+let mockIntegrations: Integration[] = [];
+let mockNotes: ClientNote[] = [];
+let mockOverviewData: ClientOverview | null = null;
+let overviewLoading = false;
+let overviewError: Error | null = null;
+let clientsLoading = false;
+
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => mockUseAuth(),
+}));
+
+vi.mock('@/context/RulesContext', () => ({
+  useRules: () => mockUseRules(),
+}));
+
+vi.mock('@apollo/client/react', async () => {
+  const actual = await vi.importActual<typeof import('@apollo/client/react')>('@apollo/client/react');
+  return {
+    ...actual,
+    useQuery: (query: unknown, options?: QueryOptions) => mockUseQuery(query, options),
+    useMutation: () => [vi.fn().mockResolvedValue({}), { loading: false }],
+  };
+});
+
+function integration(overrides: Partial<Integration>): Integration {
+  return {
+    id: 'int-shopify',
+    clientId: 'client-1',
+    platform: 'shopify',
+    sourceAccountId: 'move-fwd-brand-a.myshopify.com',
+    sourceTimezone: 'UTC',
+    enabled: true,
+    connectionStatus: 'connected',
+    installUrl: null,
+    ...overrides,
+  };
+}
+
+function createOverview(overrides: Partial<ClientOverview> = {}): ClientOverview {
+  return {
+    clientId: 'client-1',
+    from: '2026-09-20',
+    to: '2026-10-19',
+    currency: 'USD',
+    mixedCurrency: false,
+    isMock: false,
+    hasShopify: true,
+    hasMeta: true,
+    days: [
+      {
+        date: '2026-10-15',
+        spend: 100,
+        metaRevenue: 300,
+        metaConversions: 5,
+        impressions: 1000,
+        clicks: 50,
+        revenue: 400,
+        orders: 8,
+        sessions: 200,
+      },
+      {
+        date: '2026-10-16',
+        spend: 120,
+        metaRevenue: 360,
+        metaConversions: 6,
+        impressions: 1200,
+        clicks: 60,
+        revenue: 480,
+        orders: 10,
+        sessions: 250,
+      },
+    ],
+    totals: {
+      spend: 220,
+      revenue: 880,
+      orders: 18,
+      metaRevenue: 660,
+      metaConversions: 11,
+      impressions: 2200,
+      clicks: 110,
+      sessions: 450,
+      mer: 4.0,
+      blendedCpa: 12.22,
+      aov: 48.89,
+      metaRoas: 3.0,
+      ctr: 5.0,
+      cpm: 100.0,
+      conversionRate: 4.0,
+    },
+    previousTotals: {
+      spend: 200,
+      revenue: 800,
+      orders: 16,
+      metaRevenue: 600,
+      metaConversions: 10,
+      impressions: 2000,
+      clicks: 100,
+      sessions: 400,
+      mer: 4.0,
+      blendedCpa: 12.5,
+      aov: 50.0,
+      metaRoas: 3.0,
+      ctr: 5.0,
+      cpm: 100.0,
+      conversionRate: 4.0,
+    },
+    channels: [
+      {
+        integrationId: 'int-shopify',
+        platform: 'shopify',
+        sourceAccountId: 'move-fwd-brand-a.myshopify.com',
+        spend: 0,
+        revenue: 880,
+        orders: 18,
+        lastDataAt: '2026-10-19T10:00:00Z',
+      },
+      {
+        integrationId: 'int-meta',
+        platform: 'meta_ads',
+        sourceAccountId: 'act_1092837465',
+        spend: 220,
+        revenue: 0,
+        orders: 0,
+        lastDataAt: '2026-10-19T10:00:00Z',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+const clients: Client[] = [{ id: 'client-1', name: 'Move Forward Brand', reportingTimezone: 'UTC' }];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  overviewCalls.length = 0;
+  ordersCalls.length = 0;
+  insightsCalls.length = 0;
+  mockIntegrations = [
+    integration({ id: 'int-shopify', sourceAccountId: 'move-fwd-brand-a.myshopify.com' }),
+    integration({
+      id: 'int-meta',
+      platform: 'meta_ads',
+      sourceAccountId: 'act_1092837465',
+    }),
+  ];
+  mockNotes = [];
+  mockOverviewData = createOverview();
+  overviewLoading = false;
+  overviewError = null;
+  clientsLoading = false;
+
+  mockUseAuth.mockReturnValue({ isAdmin: true });
+  mockUseRules.mockReturnValue({ rules: { roasDrop: 20, cpaCeiling: 35, stockDays: 14 } });
+  window.history.replaceState({}, '', '/clients/client-1');
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+  mockUseQuery.mockImplementation((query: unknown, options?: QueryOptions) => {
+    if (query === GET_CLIENTS) {
+      return {
+        data: clientsLoading ? undefined : { clients },
+        loading: clientsLoading,
+        error: undefined,
+        refetch: mockRefetch,
+      };
+    }
+    if (query === GET_INTEGRATIONS) {
+      return {
+        data: { integrations: mockIntegrations },
+        loading: false,
+        error: undefined,
+        refetch: mockRefetch,
+      };
+    }
+    if (query === GET_CLIENT_NOTES) {
+      return {
+        data: { clientNotes: mockNotes },
+        loading: false,
+        error: undefined,
+        refetch: mockRefetch,
+      };
+    }
+    if (query === GET_CLIENT_OVERVIEW) {
+      overviewCalls.push(options ?? {});
+      return {
+        data: overviewLoading ? undefined : mockOverviewData ? { clientOverview: mockOverviewData } : undefined,
+        loading: overviewLoading,
+        error: overviewError,
+        refetch: mockRefetch,
+      };
+    }
+    if (query === GET_SHOPIFY_ORDERS) {
+      ordersCalls.push(options ?? {});
+      return {
+        data: { shopifyOrders: [] },
+        loading: false,
+        error: undefined,
+        refetch: mockRefetch,
+      };
+    }
+    if (query === GET_META_INSIGHTS) {
+      insightsCalls.push(options ?? {});
+      return {
+        data: { metaAdsInsights: [] },
+        loading: false,
+        error: undefined,
+        refetch: mockRefetch,
+      };
+    }
+    return { data: undefined, loading: false, error: undefined, refetch: mockRefetch };
+  });
+});
+
+describe('ClientDetailView', () => {
+  it('renders KPIs from clientOverview with deltas and "—" for null ratios', () => {
+    mockOverviewData = createOverview({
+      totals: {
+        spend: 220,
+        revenue: 880,
+        orders: 18,
+        metaRevenue: 0,
+        metaConversions: 0,
+        impressions: 2200,
+        clicks: 110,
+        sessions: null,
+        mer: null,
+        blendedCpa: null,
+        aov: null,
+        metaRoas: null,
+        ctr: null,
+        cpm: null,
+        conversionRate: null,
+      },
+    });
+
+    render(<ClientDetailView clientId="client-1" />);
+
+    // Primary values
+    expect(screen.getAllByText('$880').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('$220').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('18')).toBeInTheDocument();
+
+    // Null ratios show —
+    const dashes = screen.getAllByText('—');
+    expect(dashes.length).toBeGreaterThanOrEqual(2);
+
+    // Delta indicator (+10.0% revenue vs previous 800)
+    expect(screen.getAllByText(/10\.0%/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('renders channel chips with short labels and clicking a Shopify chip switches to Orders tab (?tab=orders)', async () => {
+    const user = userEvent.setup();
+    render(<ClientDetailView clientId="client-1" />);
+
+    const header = screen.getByRole('banner');
+    const shopifyChip = within(header).getByTitle('move-fwd-brand-a.myshopify.com');
+    const metaChip = within(header).getByTitle('act_1092837465');
+    expect(shopifyChip).toBeInTheDocument();
+    expect(metaChip).toBeInTheDocument();
+
+    expect(within(shopifyChip).getByText('move-fwd-brand-a')).toBeInTheDocument();
+    expect(within(metaChip).getByText('act_…7465')).toBeInTheDocument();
+
+    // Click Shopify chip -> switches to Orders tab
+    await user.click(shopifyChip);
+    expect(window.location.search).toContain('tab=orders');
+    expect(screen.getByRole('tab', { name: /orders/i })).toHaveAttribute('data-state', 'active');
+  });
+
+  it('refetches with new from/to when range control is clicked', async () => {
+    const user = userEvent.setup();
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(overviewCalls).toHaveLength(1);
+    const initialFrom = overviewCalls[0].variables?.from;
+    const initialTo = overviewCalls[0].variables?.to;
+    expect(initialFrom).toBeDefined();
+    expect(initialTo).toBeDefined();
+
+    // Click 7D
+    const btn7d = screen.getByRole('button', { name: '7D' });
+    await user.click(btn7d);
+
+    expect(window.location.search).toContain('range=7d');
+    expect(overviewCalls.length).toBeGreaterThan(1);
+    const lastCall = overviewCalls[overviewCalls.length - 1];
+    expect(lastCall.variables?.from).not.toBe(initialFrom);
+  });
+
+  it('shows "Connect Shopify" hint instead of 0 when client has no Shopify', () => {
+    mockOverviewData = createOverview({
+      hasShopify: false,
+      totals: {
+        ...createOverview().totals,
+        revenue: 0,
+        orders: 0,
+        mer: null,
+        aov: null,
+      },
+    });
+    mockIntegrations = [
+      integration({
+        id: 'int-meta',
+        platform: 'meta_ads',
+        sourceAccountId: 'act_1092837465',
+      }),
+    ];
+
+    render(<ClientDetailView clientId="client-1" />);
+
+    const connectShopifyHints = screen.getAllByRole('button', { name: 'Connect Shopify' });
+    expect(connectShopifyHints.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('renders note markers for a note in range', () => {
+    mockNotes = [
+      {
+        id: 'note-1',
+        clientId: 'client-1',
+        type: 'PROMO',
+        title: 'Fall Flash Sale 25% Off',
+        body: 'Seasonal promotion across email and Meta campaigns',
+        startDate: '2026-10-15T00:00:00Z',
+        endDate: '2026-10-16T00:00:00Z',
+        url: null,
+        status: 'running',
+        result: null,
+        createdBy: 'user-1',
+        createdAt: '2026-10-15T00:00:00Z',
+        updatedAt: '2026-10-15T00:00:00Z',
+      },
+    ];
+
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(screen.getByTestId('note-marker-note-1')).toBeInTheDocument();
+    expect(screen.getAllByText('Fall Flash Sale 25% Off').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('renders not-found state when client does not exist', () => {
+    render(<ClientDetailView clientId="non-existent" />);
+
+    expect(screen.getByText('Client not found')).toBeInTheDocument();
+    expect(screen.getByText('Back to Clients')).toBeInTheDocument();
+  });
+
+  it('shows warning when mixedCurrency is true', () => {
+    mockOverviewData = createOverview({
+      mixedCurrency: true,
+      currency: 'USD',
+    });
+
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/Multiple currencies detected/i);
+  });
+
+  it('shows Sample data badge when isMock is true', () => {
+    mockOverviewData = createOverview({
+      isMock: true,
+    });
+
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(screen.getByText('Sample data')).toBeInTheDocument();
+  });
+
+  it('derives healthStatus as bad when MER is below 2 with spend > 0', () => {
+    mockOverviewData = createOverview({
+      totals: {
+        ...createOverview().totals,
+        spend: 500,
+        mer: 1.5,
+      },
+    });
+
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(screen.getByText('Needs attention')).toBeInTheDocument();
+  });
+});
