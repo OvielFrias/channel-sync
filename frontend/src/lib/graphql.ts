@@ -56,6 +56,12 @@ export const REFRESH = gql`
   }
 `;
 
+export const LOGOUT = gql`
+  mutation Logout($refreshToken: String) {
+    logout(refreshToken: $refreshToken)
+  }
+`;
+
 export const GET_CLIENTS = gql`
   query GetClients($limit: Int, $after: ID) {
     clients(limit: $limit, after: $after) {
