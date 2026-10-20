@@ -1,8 +1,18 @@
 import { prisma } from '../prisma.js';
 import { hashPassword } from '../auth.js';
-import { importMetrics } from './metric-import.js';
+import { importMetrics, type MetricBatch } from './metric-import.js';
 import { metaDailyBatch, type MetaDailyInput } from './meta-metric-mapping.js';
 import { shopifyOrderBatch } from './shopify-metric-mapping.js';
+
+function createPrng(seed: number) {
+  let s = seed >>> 0;
+  return function next() {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 export async function seedDemoEnvironment() {
   const demoOrganizationId = 'org-channelsync-demo';
@@ -79,32 +89,58 @@ export async function seedDemoEnvironment() {
     });
   }
 
-  // 5. Integrations for each client
+  // 5. Seed PROMO note for Urban Apparel Co lining up with the promo spike
+  const urbanApparelClient = clients[1];
+  const now = new Date();
+  const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const promoStartDate = new Date(todayUtc.getTime() - 18 * 86_400_000);
+  const promoEndDate = new Date(todayUtc.getTime() - 16 * 86_400_000 + 86_399_000);
+  const promoTitle = 'End of Summer Flash Sale';
+  const existingPromo = await prisma.clientNote.findFirst({
+    where: { clientId: urbanApparelClient.id, title: promoTitle },
+  });
+  if (!existingPromo) {
+    await prisma.clientNote.create({
+      data: {
+        clientId: urbanApparelClient.id,
+        type: 'PROMO',
+        title: promoTitle,
+        body: 'Sitewide 20% discount promotion with scaled Meta ad spend.',
+        startDate: promoStartDate,
+        endDate: promoEndDate,
+        status: 'COMPLETED',
+        result: '+65% order volume with steady MER ~3.3x',
+        createdBy: adminUser.id,
+      },
+    });
+  }
+
+  // 6. Integrations and 90-day realistic DTC metric history for each client
   const integrationsConfig = [
     {
       clientIndex: 0,
+      clientName: 'Move Fwd Brand A',
       shopifyShop: 'move-fwd-brand-a.myshopify.com',
       metaAccount: 'act_1092837465',
-      dailySpendBase: 440,
-      dailyRevBase: 1500,
     },
     {
       clientIndex: 1,
+      clientName: 'Urban Apparel Co',
       shopifyShop: 'urban-apparel.myshopify.com',
       metaAccount: 'act_9928172635',
-      dailySpendBase: 360,
-      dailyRevBase: 1250,
     },
     {
       clientIndex: 2,
+      clientName: 'Keto Snacks Direct',
       shopifyShop: 'keto-snacks.myshopify.com',
       metaAccount: 'act_4472819203',
-      dailySpendBase: 650,
-      dailyRevBase: 1100, // Lower ROAS (~1.7x), triggers action needed
     },
   ];
 
-  const now = new Date();
+  // Sunday to Saturday multipliers for weekly seasonality
+  const DOW_MULTIPLIERS = [1.10, 0.95, 0.92, 0.95, 0.98, 1.05, 1.12];
+  const TOTAL_DAYS = 90;
+
   for (const cfg of integrationsConfig) {
     const client = clients[cfg.clientIndex];
 
@@ -123,7 +159,6 @@ export async function seedDemoEnvironment() {
         },
       });
     }
-
     if (shopifyInt.clientId !== client.id) throw new Error('Demo Shopify account belongs to another client');
 
     // Meta Ads integration
@@ -141,10 +176,13 @@ export async function seedDemoEnvironment() {
         },
       });
     }
-
     if (metaInt.clientId !== client.id) throw new Error('Demo Meta account belongs to another client');
 
-    // 6. Generate 14 days of realistic historical metrics
+    // Replace, don't append: older seeds used different order/refund keys, and
+    // leftover rows would be summed into the new history.
+    await prisma.metric.deleteMany({ where: { integrationId: { in: [shopifyInt.id, metaInt.id] } } });
+
+    const prng = createPrng(98765 + cfg.clientIndex * 4321);
     const metaDays: MetaDailyInput[] = [];
     const shopifyOrdersList: Array<{
       id: string;
@@ -155,21 +193,122 @@ export async function seedDemoEnvironment() {
       totalDiscounts: string;
       currency: string;
     }> = [];
+    const shopifyRefundsList: Array<{
+      id: string;
+      createdAt: string;
+      amount: string;
+    }> = [];
 
-    for (let i = 13; i >= 0; i--) {
-      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));
+    for (let i = TOTAL_DAYS - 1; i >= 0; i--) {
+      const d = new Date(todayUtc.getTime() - i * 86_400_000);
       const dateStr = d.toISOString().slice(0, 10);
-      const nextD = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i + 1));
+      const nextD = new Date(d.getTime() + 86_400_000);
       const periodStart = `${dateStr}T00:00:00Z`;
       const periodEnd = `${nextD.toISOString().slice(0, 10)}T00:00:00Z`;
+      const dayOfWeek = d.getUTCDay();
+      const dowFactor = DOW_MULTIPLIERS[dayOfWeek];
 
-      // Fluctuation factor
-      const factor = 0.85 + ((i * 17) % 30) / 100;
-      const spend = (cfg.dailySpendBase * factor).toFixed(2);
-      const impressions = Math.round(spend ? Number(spend) * 44 : 10000);
-      const clicks = Math.round(impressions * 0.028);
-      const conversions = (clicks * 0.045).toFixed(6);
-      const conversionValue = (cfg.dailyRevBase * factor * 0.9).toFixed(2);
+      let baseAov: number;
+      let targetCpa: number;
+      let targetMer: number;
+      let baseOrders: number;
+      let cpmBase: number;
+      let ctrBase: number;
+      let roasMultiplier: number;
+      let isPromo = false;
+
+      if (cfg.clientIndex === 1) {
+        // Urban Apparel Co -> stable
+        // Last 30D & Prev 30D: MER ~3.0-3.5x, blended CPA ~$22-28, AOV ~$75-90, steady.
+        isPromo = i >= 16 && i <= 18;
+        baseAov = 84.0;
+        targetCpa = 25.0;
+        targetMer = 3.32;
+        baseOrders = isPromo ? 15 : 9;
+        cpmBase = 17.50;
+        ctrBase = 0.0155;
+        roasMultiplier = 1.30;
+      } else if (cfg.clientIndex === 0) {
+        // Move Fwd Brand A -> warn
+        // Last 30D (i < 30): healthy CPA (~$28-32), MER above 2x (~2.4x).
+        // Prev 30D (i >= 30): MER was ~3.38x. Drop in MER >= 25% (ad fatigue).
+        if (i < 30) {
+          baseAov = 73.0;
+          targetCpa = 29.8;
+          targetMer = 2.40;
+          baseOrders = 8;
+          cpmBase = 19.50;
+          ctrBase = 0.0130;
+          roasMultiplier = 1.30;
+        } else {
+          baseAov = 84.0;
+          targetCpa = 24.8;
+          targetMer = 3.38;
+          baseOrders = 9;
+          cpmBase = 15.50;
+          ctrBase = 0.0165;
+          roasMultiplier = 1.30;
+        }
+      } else {
+        // Keto Snacks Direct -> bad
+        // Last 30D: MER ~1.6-1.9x (~1.72x), blended CPA ~$40-48 (~$44.0).
+        baseAov = 76.5;
+        targetCpa = 44.0;
+        targetMer = 1.72;
+        baseOrders = 8;
+        cpmBase = 22.00;
+        ctrBase = 0.0120;
+        roasMultiplier = 1.34;
+      }
+
+      const dailyNoise = 0.94 + prng() * 0.12;
+      const ordersToday = Math.max(8, Math.round(baseOrders * dowFactor * dailyNoise));
+
+      // Daily orders and discounts
+      for (let o = 1; o <= ordersToday; o++) {
+        // Use padStart(2, '0') for day index up to 90
+        const orderId = `${cfg.clientIndex + 1}${String(i).padStart(2, '0')}${String(o).padStart(2, '0')}`;
+        const orderNoise = 0.92 + prng() * 0.16;
+        const orderPrice = (baseAov * orderNoise).toFixed(2);
+        const discount = isPromo ? (12 + prng() * 6).toFixed(2) : (3 + prng() * 4).toFixed(2);
+        const hour = 8 + Math.floor((o / (ordersToday + 1)) * 14);
+        const minute = Math.floor(prng() * 60);
+        const createdAt = `${dateStr}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00Z`;
+
+        shopifyOrdersList.push({
+          id: `gid://shopify/Order/${orderId}`,
+          name: `#${orderId}`,
+          createdAt,
+          financialStatus: 'PAID',
+          totalPrice: orderPrice,
+          totalDiscounts: discount,
+          currency: 'USD',
+        });
+      }
+
+      // Occasional refund every 5 days
+      if (i % 5 === (cfg.clientIndex + 1) % 5) {
+        const refundId = `9${cfg.clientIndex + 1}${String(i).padStart(2, '0')}`;
+        const refundAmount = (baseAov * (0.75 + prng() * 0.35)).toFixed(2);
+        shopifyRefundsList.push({
+          id: refundId,
+          createdAt: `${dateStr}T19:30:00Z`,
+          amount: refundAmount,
+        });
+      }
+
+      // Meta ad metrics
+      const dayRevenueTarget = ordersToday * baseAov;
+      const expectedSpend = dayRevenueTarget / targetMer;
+      const spendNoise = 0.97 + prng() * 0.06;
+      const spend = (expectedSpend * spendNoise).toFixed(2);
+      const cpm = cpmBase * (0.95 + prng() * 0.10);
+      const impressions = Math.round((Number(spend) / cpm) * 1000);
+      const ctr = ctrBase * (0.95 + prng() * 0.10);
+      const clicks = Math.round(impressions * ctr);
+      const metaRoas = targetMer * roasMultiplier * (0.98 + prng() * 0.04);
+      const conversionValue = (Number(spend) * metaRoas).toFixed(2);
+      const conversions = (clicks * 0.035 * (0.9 + prng() * 0.2)).toFixed(6);
 
       metaDays.push({
         date: dateStr,
@@ -181,50 +320,63 @@ export async function seedDemoEnvironment() {
         conversions,
         conversionValue,
       });
+    }
 
-      // 3 orders per day for Shopify
-      for (let orderNum = 1; orderNum <= 3; orderNum++) {
-        const orderId = `${cfg.clientIndex + 1}${14 - i}${orderNum}`;
-        const orderAmount = ((cfg.dailyRevBase * factor) / 3).toFixed(2);
-        const hour = 8 + orderNum * 4;
-        shopifyOrdersList.push({
-          id: `gid://shopify/Order/${orderId}`,
-          name: `#${orderId}`,
-          createdAt: `${dateStr}T${String(hour).padStart(2, '0')}:30:00Z`,
-          financialStatus: 'PAID',
-          totalPrice: orderAmount,
-          totalDiscounts: '5.00',
-          currency: 'USD',
-        });
+    // Import Meta metrics (both isMock: false and isMock: true, chunked into batches <= 500)
+    for (const isMock of [false, true]) {
+      for (let c = 0; c < metaDays.length; c += 45) {
+        const chunk = metaDays.slice(c, c + 45);
+        const metaBatch = metaDailyBatch(
+          {
+            integrationId: metaInt.id,
+            sourceAccountId: metaInt.sourceAccountId,
+            currency: 'USD',
+            attributionKey: 'purchase:7d-click:1d-view:impression-time',
+            isMock,
+          },
+          chunk,
+        );
+        await importMetrics(metaBatch);
       }
     }
 
-    // Import Meta metrics (both isMock: false and isMock: true so queries find them)
+    // Import Shopify order metrics in chunks of 100 orders (300 observations <= 500)
     for (const isMock of [false, true]) {
-      const metaBatch = metaDailyBatch(
-        {
-          integrationId: metaInt.id,
-          sourceAccountId: metaInt.sourceAccountId,
-          currency: 'USD',
-          attributionKey: 'purchase:7d-click:1d-view:impression-time',
-          isMock,
-        },
-        metaDays,
-      );
-      await importMetrics(metaBatch);
-    }
+      for (let c = 0; c < shopifyOrdersList.length; c += 100) {
+        const chunk = shopifyOrdersList.slice(c, c + 100);
+        const shopifyBatch = shopifyOrderBatch(
+          {
+            integrationId: shopifyInt.id,
+            sourceAccountId: shopifyInt.sourceAccountId,
+            isMock,
+          },
+          chunk,
+        );
+        await importMetrics(shopifyBatch);
+      }
 
-    // Import Shopify order metrics
-    for (const isMock of [false, true]) {
-      const shopifyBatch = shopifyOrderBatch(
-        {
-          integrationId: shopifyInt.id,
-          sourceAccountId: shopifyInt.sourceAccountId,
-          isMock,
-        },
-        shopifyOrdersList,
-      );
-      await importMetrics(shopifyBatch);
+      // Import Shopify refunds in chunks <= 500
+      if (shopifyRefundsList.length > 0) {
+        for (let c = 0; c < shopifyRefundsList.length; c += 100) {
+          const chunk = shopifyRefundsList.slice(c, c + 100);
+          const refundBatch: MetricBatch = {
+            integrationId: shopifyInt.id,
+            sourceAccountId: shopifyInt.sourceAccountId,
+            platform: 'shopify',
+            isMock,
+            observations: chunk.map(r => ({
+              metricKey: 'refund_amount',
+              granularity: 'event',
+              sourceKey: `refund:${r.id}`,
+              periodStart: r.createdAt,
+              attributionKey: 'none',
+              value: r.amount,
+              currency: 'USD',
+            })),
+          };
+          await importMetrics(refundBatch);
+        }
+      }
     }
   }
 

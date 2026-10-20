@@ -1,4 +1,4 @@
-import type { ClientHealth } from '@/lib/client-health';
+import type { ClientHealthItem } from '@/lib/client-health';
 import { formatCurrency } from '@/lib/utils';
 import { BarList, type BarListItem } from '@/components/ui/bar-list';
 import { Link } from '@/components/ui/link';
@@ -13,20 +13,34 @@ function clientLink(id: string, name: string) {
   );
 }
 
-/** One ranked row per client: revenue bar, with its share of revenue and spend and its ROAS. */
-export function PortfolioMix({ health }: { health: ClientHealth[] }) {
-  const totalRevenue = health.reduce((acc, c) => acc + c.revenue, 0);
-  const totalSpend = health.reduce((acc, c) => acc + c.spend, 0);
+export interface PortfolioMixProps {
+  items?: ClientHealthItem[];
+  // Fallback prop name for compatibility
+  health?: ClientHealthItem[];
+}
 
-  const items: BarListItem[] = [...health]
-    .sort((a, b) => b.revenue - a.revenue)
-    .map((c) => ({
-      key: c.client.id,
-      label: clientLink(c.client.id, c.client.name),
-      value: c.revenue,
-      display: formatCurrency(c.revenue),
-      hint: `${share(c.revenue, totalRevenue)}% of revenue · ${share(c.spend, totalSpend)}% of spend · ROAS ${c.roas.toFixed(2)}x`,
-    }));
+/** One ranked row per client: revenue bar, with its share of revenue and spend and its MER. */
+export function PortfolioMix({ items, health }: PortfolioMixProps) {
+  const healthItems = items ?? health ?? [];
+  const totalRevenue = healthItems.reduce((acc, c) => acc + c.summary.totals.revenue, 0);
+  const totalSpend = healthItems.reduce((acc, c) => acc + c.summary.totals.spend, 0);
 
-  return <BarList items={items} />;
+  const barItems: BarListItem[] = [...healthItems]
+    .sort((a, b) => b.summary.totals.revenue - a.summary.totals.revenue)
+    .map((c) => {
+      const revenue = c.summary.totals.revenue;
+      const spend = c.summary.totals.spend;
+      const mer = c.summary.totals.mer;
+      const merDisplay = mer != null ? `${mer.toFixed(2)}x` : '—';
+
+      return {
+        key: c.client.id,
+        label: clientLink(c.client.id, c.client.name),
+        value: revenue,
+        display: formatCurrency(revenue),
+        hint: `${share(revenue, totalRevenue)}% of revenue · ${share(spend, totalSpend)}% of spend · MER ${merDisplay}`,
+      };
+    });
+
+  return <BarList items={barItems} />;
 }

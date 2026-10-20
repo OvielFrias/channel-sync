@@ -243,9 +243,22 @@ export const typeDefs = /* GraphQL */ `
     channels: [ClientChannelSummary!]!
   }
 
+  type ClientOverviewSummary {
+    clientId: ID!
+    currency: String
+    mixedCurrency: Boolean!
+    isMock: Boolean!
+    hasShopify: Boolean!
+    hasMeta: Boolean!
+    totals: ClientOverviewTotals!
+    previousTotals: ClientOverviewTotals!
+    lastDataAt: String     # latest lastDataAt across the client's enabled integrations, null if none
+  }
+
   type Query {
     clients(limit: Int, after: ID): [Client!]!
     clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
+    clientsOverview(from: String!, to: String!): [ClientOverviewSummary!]!
     clientNotes(clientId: ID!, from: String!, to: String!): [ClientNote!]!
     integrations(clientId: ID!): [Integration!]!
     allIntegrations: [Integration!]!

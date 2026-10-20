@@ -80,6 +80,33 @@ export interface ClientOverviewResult {
   totals: ClientOverviewTotals;
   previousTotals: ClientOverviewTotals;
   channels: ClientChannelSummary[];
+  lastDataAt: string | null;
+}
+
+export interface ClientOverviewSummary {
+  clientId: string;
+  currency: string | null;
+  mixedCurrency: boolean;
+  isMock: boolean;
+  hasShopify: boolean;
+  hasMeta: boolean;
+  totals: ClientOverviewTotals;
+  previousTotals: ClientOverviewTotals;
+  lastDataAt: string | null;
+}
+
+export function toClientOverviewSummary(overview: ClientOverviewResult): ClientOverviewSummary {
+  return {
+    clientId: overview.clientId,
+    currency: overview.currency,
+    mixedCurrency: overview.mixedCurrency,
+    isMock: overview.isMock,
+    hasShopify: overview.hasShopify,
+    hasMeta: overview.hasMeta,
+    totals: overview.totals,
+    previousTotals: overview.previousTotals,
+    lastDataAt: overview.lastDataAt,
+  };
 }
 
 export function cleanNum(n: number): number {
@@ -444,6 +471,18 @@ export function buildClientOverview(params: {
     };
   });
 
+  let latestLastDataAt: string | null = null;
+  let latestMs = -Infinity;
+  for (const ch of channels) {
+    if (ch.lastDataAt) {
+      const ms = Date.parse(ch.lastDataAt);
+      if (ms > latestMs) {
+        latestMs = ms;
+        latestLastDataAt = ch.lastDataAt;
+      }
+    }
+  }
+
   const allCurrencies = new Set([...shopifyCurrencies, ...metaCurrencies]);
   let currency: string | null = null;
   let mixedCurrency = false;
@@ -472,36 +511,71 @@ export function buildClientOverview(params: {
     totals,
     previousTotals,
     channels,
+    lastDataAt: latestLastDataAt,
   };
 }
 
-export async function fetchClientOverview(params: {
-  client: { id: string; reportingTimezone: string };
+export async function fetchClientsOverviewInternal(params: {
+  clients: Array<{ id: string; reportingTimezone: string }>;
   from: string;
   to: string;
   prevFrom: string;
   prevTo: string;
-  integrations: EnabledIntegration[];
-}): Promise<ClientOverviewResult> {
-  const { client, from, to, prevFrom, prevTo, integrations } = params;
+  integrations?: Array<EnabledIntegration & { clientId: string }>;
+}): Promise<ClientOverviewResult[]> {
+  const { clients, from, to, prevFrom, prevTo } = params;
 
-  if (integrations.length === 0) {
-    return buildClientOverview({
-      clientId: client.id,
-      reportingTimezone: client.reportingTimezone,
-      from,
-      to,
-      prevFrom,
-      prevTo,
-      integrations: [],
-      metaRows: [],
-      shopifyDailyRows: [],
-      shopifyEventRows: [],
-      lastDataAtByIntegration: new Map(),
-    });
+  if (clients.length === 0) {
+    return [];
   }
 
-  const integrationIds = integrations.map(i => i.id);
+  const clientIds = clients.map(c => c.id);
+
+  const allIntegrations: Array<EnabledIntegration & { clientId: string }> =
+    params.integrations ??
+    (await prisma.integration.findMany({
+      where: { clientId: { in: clientIds }, enabled: true },
+      select: {
+        id: true,
+        clientId: true,
+        platform: true,
+        sourceAccountId: true,
+        sourceTimezone: true,
+        currency: true,
+      },
+      orderBy: { id: 'asc' },
+    }));
+
+  const integrationsByClientId = new Map<string, Array<EnabledIntegration & { clientId: string }>>();
+  for (const client of clients) {
+    integrationsByClientId.set(client.id, []);
+  }
+  for (const integration of allIntegrations) {
+    const list = integrationsByClientId.get(integration.clientId);
+    if (list) {
+      list.push(integration);
+    }
+  }
+
+  if (allIntegrations.length === 0) {
+    return clients.map(client =>
+      buildClientOverview({
+        clientId: client.id,
+        reportingTimezone: client.reportingTimezone,
+        from,
+        to,
+        prevFrom,
+        prevTo,
+        integrations: [],
+        metaRows: [],
+        shopifyDailyRows: [],
+        shopifyEventRows: [],
+        lastDataAtByIntegration: new Map(),
+      })
+    );
+  }
+
+  const integrationIds = allIntegrations.map(i => i.id);
 
   const [realLastRows, mockLastRows] = await Promise.all([
     prisma.metric.groupBy({
@@ -528,11 +602,22 @@ export async function fetchClientOverview(params: {
     }
   }
 
-  const metaIntegrations = integrations.filter(i => i.platform === 'meta_ads');
-  const shopifyIntegrations = integrations.filter(i => i.platform === 'shopify');
+  const metaIntegrations = allIntegrations.filter(i => i.platform === 'meta_ads');
+  const shopifyIntegrations = allIntegrations.filter(i => i.platform === 'shopify');
 
-  const startInstant = new Date(localMidnightInstant(prevFrom, client.reportingTimezone));
-  const endInstant = new Date(localMidnightInstant(addDays(to, 1), client.reportingTimezone));
+  const clientsWithShopify = clients.filter(c => {
+    const ints = integrationsByClientId.get(c.id);
+    return ints && ints.some(i => i.platform === 'shopify');
+  });
+
+  let minStartMs = Infinity;
+  let maxEndMs = -Infinity;
+  for (const c of clientsWithShopify) {
+    const startMs = Date.parse(localMidnightInstant(prevFrom, c.reportingTimezone));
+    const endMs = Date.parse(localMidnightInstant(addDays(to, 1), c.reportingTimezone));
+    if (startMs < minStartMs) minStartMs = startMs;
+    if (endMs > maxEndMs) maxEndMs = endMs;
+  }
 
   const [metaRows, shopifyDailyRows, shopifyEventRows] = await Promise.all([
     metaIntegrations.length > 0
@@ -545,7 +630,6 @@ export async function fetchClientOverview(params: {
             sourceKey: { gte: 'day:' + prevFrom, lte: 'day:' + to },
           },
           orderBy: [{ sourceKey: 'asc' }, { id: 'asc' }],
-          take: 50000,
         })
       : Promise.resolve([]),
     shopifyIntegrations.length > 0
@@ -557,34 +641,140 @@ export async function fetchClientOverview(params: {
             sourceKey: { gte: 'day:' + prevFrom, lte: 'day:' + to },
           },
           orderBy: [{ sourceKey: 'asc' }, { id: 'asc' }],
-          take: 50000,
         })
       : Promise.resolve([]),
-    shopifyIntegrations.length > 0
+    shopifyIntegrations.length > 0 && Number.isFinite(minStartMs) && Number.isFinite(maxEndMs)
       ? prisma.metric.findMany({
           where: {
             integrationId: { in: shopifyIntegrations.map(i => i.id) },
             granularity: 'event',
             metricKey: { in: ['order_revenue', 'order_count', 'refund_amount'] },
-            periodStart: { gte: startInstant, lt: endInstant },
+            periodStart: { gte: new Date(minStartMs), lt: new Date(maxEndMs) },
           },
           orderBy: [{ periodStart: 'asc' }, { id: 'asc' }],
-          take: 50000,
         })
       : Promise.resolve([]),
   ]);
 
-  return buildClientOverview({
-    clientId: client.id,
-    reportingTimezone: client.reportingTimezone,
-    from,
-    to,
-    prevFrom,
-    prevTo,
-    integrations,
-    metaRows,
-    shopifyDailyRows,
-    shopifyEventRows,
-    lastDataAtByIntegration: lastDataAtMap,
+  const metaRowsByIntegrationId = new Map<string, MetricRowData[]>();
+  for (const row of metaRows) {
+    let list = metaRowsByIntegrationId.get(row.integrationId);
+    if (!list) {
+      list = [];
+      metaRowsByIntegrationId.set(row.integrationId, list);
+    }
+    list.push(row);
+  }
+
+  const shopifyDailyRowsByIntegrationId = new Map<string, MetricRowData[]>();
+  for (const row of shopifyDailyRows) {
+    let list = shopifyDailyRowsByIntegrationId.get(row.integrationId);
+    if (!list) {
+      list = [];
+      shopifyDailyRowsByIntegrationId.set(row.integrationId, list);
+    }
+    list.push(row);
+  }
+
+  const shopifyEventRowsByIntegrationId = new Map<string, MetricRowData[]>();
+  for (const row of shopifyEventRows) {
+    let list = shopifyEventRowsByIntegrationId.get(row.integrationId);
+    if (!list) {
+      list = [];
+      shopifyEventRowsByIntegrationId.set(row.integrationId, list);
+    }
+    list.push(row);
+  }
+
+  return clients.map(client => {
+    const clientIntegrations = integrationsByClientId.get(client.id) ?? [];
+    if (clientIntegrations.length === 0) {
+      return buildClientOverview({
+        clientId: client.id,
+        reportingTimezone: client.reportingTimezone,
+        from,
+        to,
+        prevFrom,
+        prevTo,
+        integrations: [],
+        metaRows: [],
+        shopifyDailyRows: [],
+        shopifyEventRows: [],
+        lastDataAtByIntegration: lastDataAtMap,
+      });
+    }
+
+    const clientMetaRows: MetricRowData[] = [];
+    const clientShopifyDailyRows: MetricRowData[] = [];
+    const clientShopifyEventRows: MetricRowData[] = [];
+
+    const clientStartMs = Date.parse(localMidnightInstant(prevFrom, client.reportingTimezone));
+    const clientEndMs = Date.parse(localMidnightInstant(addDays(to, 1), client.reportingTimezone));
+
+    for (const integration of clientIntegrations) {
+      const mRows = metaRowsByIntegrationId.get(integration.id);
+      if (mRows) clientMetaRows.push(...mRows);
+
+      const dRows = shopifyDailyRowsByIntegrationId.get(integration.id);
+      if (dRows) clientShopifyDailyRows.push(...dRows);
+
+      const eRows = shopifyEventRowsByIntegrationId.get(integration.id);
+      if (eRows) {
+        for (const row of eRows) {
+          const t = row.periodStart.getTime();
+          if (t >= clientStartMs && t < clientEndMs) {
+            clientShopifyEventRows.push(row);
+          }
+        }
+      }
+    }
+
+    return buildClientOverview({
+      clientId: client.id,
+      reportingTimezone: client.reportingTimezone,
+      from,
+      to,
+      prevFrom,
+      prevTo,
+      integrations: clientIntegrations,
+      metaRows: clientMetaRows,
+      shopifyDailyRows: clientShopifyDailyRows,
+      shopifyEventRows: clientShopifyEventRows,
+      lastDataAtByIntegration: lastDataAtMap,
+    });
   });
+}
+
+export async function fetchClientOverview(params: {
+  client: { id: string; reportingTimezone: string };
+  from: string;
+  to: string;
+  prevFrom: string;
+  prevTo: string;
+  integrations: EnabledIntegration[];
+}): Promise<ClientOverviewResult> {
+  const integrationsWithClientId = params.integrations.map(i => ({
+    ...i,
+    clientId: params.client.id,
+  }));
+  const [result] = await fetchClientsOverviewInternal({
+    clients: [params.client],
+    from: params.from,
+    to: params.to,
+    prevFrom: params.prevFrom,
+    prevTo: params.prevTo,
+    integrations: integrationsWithClientId,
+  });
+  return result;
+}
+
+export async function fetchClientsOverview(params: {
+  clients: Array<{ id: string; reportingTimezone: string }>;
+  from: string;
+  to: string;
+  prevFrom: string;
+  prevTo: string;
+}): Promise<ClientOverviewSummary[]> {
+  const results = await fetchClientsOverviewInternal(params);
+  return results.map(toClientOverviewSummary);
 }

@@ -1,13 +1,12 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
-import { ChevronRight, Plus } from 'lucide-react';
-import { CREATE_CLIENT, GET_CLIENTS, GET_INTEGRATIONS } from '@/lib/graphql';
+import { ArrowUpDown, ChevronRight, Plus } from 'lucide-react';
+import { CREATE_CLIENT, GET_INTEGRATIONS } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
-import { useRules } from '@/context/RulesContext';
-import { evaluateClients } from '@/lib/client-health';
+import { useClientsHealth } from '@/lib/use-clients-health';
 import { navigate } from '@/lib/router';
-import { formatCurrency } from '@/lib/utils';
-import type { Client, HealthStatus, Integration } from '@/types';
+import { cn, formatCurrency } from '@/lib/utils';
+import type { HealthStatus, Integration } from '@/types';
 import { BarList } from '@/components/ui/bar-list';
 import { Button } from '@/components/ui/button';
 import {
@@ -46,8 +45,6 @@ const TIMEZONES = [
   { value: 'America/Los_Angeles', label: 'America/Los_Angeles (Pacific)' },
   { value: 'UTC', label: 'UTC' },
 ];
-
-const NO_CLIENTS: Client[] = [];
 
 function Notice({ text }: { text: string }) {
   return (
@@ -143,34 +140,62 @@ function PlatformNames({ clientId }: { clientId: string }) {
   );
 }
 
+function MerDelta({ pct }: { pct: number | null }) {
+  if (pct == null || !Number.isFinite(pct)) return null;
+  const isUp = pct > 0;
+  const isDown = pct < 0;
+  if (!isUp && !isDown) return <span className="font-mono text-xs text-muted-foreground">0%</span>;
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center font-mono text-xs',
+        isUp ? 'text-success' : 'text-destructive',
+      )}
+      title={`${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% vs previous period`}
+    >
+      {isUp ? '↑' : '↓'}
+      {Math.abs(pct).toFixed(0)}%
+    </span>
+  );
+}
+
+const STATUS_ORDER: Record<HealthStatus, number> = { bad: 0, warn: 1, stable: 2 };
+
+type SortOrder = 'none' | 'attention-first' | 'stable-first';
+
 export function ClientAccountsView() {
   const { isAdmin } = useAuth();
-  const { rules } = useRules();
   const [notice, setNotice] = useState<string | null>(null);
   const [showNewClient, setShowNewClient] = useState(false);
+  const [statusSort, setStatusSort] = useState<SortOrder>('none');
 
-  const { data, loading, refetch } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
-    variables: { limit: 100 },
-  });
-  const clients = data?.clients ?? NO_CLIENTS;
-  const health = useMemo(() => evaluateClients(clients, rules), [clients, rules]);
+  const { items, loading, error, refetch } = useClientsHealth('30d');
+
+  const sortedItems = useMemo(() => {
+    if (statusSort === 'none') return items;
+    return [...items].sort((a, b) => {
+      const orderA = STATUS_ORDER[a.health.status];
+      const orderB = STATUS_ORDER[b.health.status];
+      return statusSort === 'attention-first' ? orderA - orderB : orderB - orderA;
+    });
+  }, [items, statusSort]);
 
   const summary = useMemo(() => {
-    const spend = health.reduce((acc, entry) => acc + entry.spend, 0);
-    const revenue = health.reduce((acc, entry) => acc + entry.revenue, 0);
+    const spend = items.reduce((acc, entry) => acc + entry.summary.totals.spend, 0);
+    const revenue = items.reduce((acc, entry) => acc + entry.summary.totals.revenue, 0);
     return {
-      needsAttention: health.filter((entry) => entry.status !== 'stable').length,
+      needsAttention: items.filter((entry) => entry.health.status !== 'stable').length,
       spend,
       revenue,
-      roas: spend > 0 ? revenue / spend : 0,
+      mer: spend > 0 ? revenue / spend : 0,
     };
-  }, [health]);
+  }, [items]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<HealthStatus, number> = { bad: 0, warn: 0, stable: 0 };
-    for (const entry of health) counts[entry.status] += 1;
+    for (const entry of items) counts[entry.health.status] += 1;
     return counts;
-  }, [health]);
+  }, [items]);
 
   const handleNewClientDialogClosed = async (message?: string) => {
     setShowNewClient(false);
@@ -178,6 +203,14 @@ export function ClientAccountsView() {
       setNotice(message);
       await refetch();
     }
+  };
+
+  const toggleStatusSort = () => {
+    setStatusSort((current) => {
+      if (current === 'none') return 'attention-first';
+      if (current === 'attention-first') return 'stable-first';
+      return 'none';
+    });
   };
 
   return (
@@ -202,28 +235,34 @@ export function ClientAccountsView() {
         }
       />
 
-      {!loading && clients.length > 0 && (
+      {!loading && items.length > 0 && (
         <StatStrip
           items={[
-            { label: 'Clients', value: health.length },
+            { label: 'Clients', value: items.length },
             { label: 'Needs attention', value: summary.needsAttention },
             { label: 'Ad spend', value: formatCurrency(summary.spend) },
             { label: 'Store revenue', value: formatCurrency(summary.revenue) },
-            { label: 'Blended ROAS', value: `${summary.roas.toFixed(2)}x` },
+            { label: 'MER (blended ROAS)', value: `${summary.mer.toFixed(2)}x` },
           ]}
         />
       )}
 
       {notice && <Notice text={notice} />}
 
-      {loading ? (
+      {error && (
+        <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+          Could not load client health: {error.message}
+        </p>
+      )}
+
+      {loading && items.length === 0 ? (
         <div className="space-y-2">
           <Skeleton className="h-12 w-full" />
           <Skeleton className="h-12 w-full" />
           <Skeleton className="h-12 w-full" />
           <Skeleton className="h-12 w-full" />
         </div>
-      ) : clients.length === 0 ? (
+      ) : items.length === 0 ? (
         <EmptyState
           title="No clients yet"
           description={isAdmin ? 'Add your first client to start tracking metrics.' : 'No clients are shared with you.'}
@@ -250,7 +289,7 @@ export function ClientAccountsView() {
                     },
                     {
                       key: 'warn',
-                      label: <StatusLabel status="warn" label="Stock warning" />,
+                      label: <StatusLabel status="warn" label="MER drop" />,
                       value: statusCounts.warn,
                     },
                     {
@@ -264,7 +303,7 @@ export function ClientAccountsView() {
 
               <div className="hidden fhd:contents">
                 <Section title="Portfolio mix">
-                  <PortfolioMix health={health} />
+                  <PortfolioMix items={items} />
                 </Section>
               </div>
             </>
@@ -272,19 +311,32 @@ export function ClientAccountsView() {
         >
           <Section fill title="All clients">
             <ul className="divide-y sm:hidden">
-              {health.map((entry) => {
-                const href = `/clients/${entry.client.id}`;
+              {sortedItems.map(({ client, summary: clientSummary, health }) => {
+                const href = `/clients/${client.id}`;
+                const merDisplay = clientSummary.totals.mer != null ? `${clientSummary.totals.mer.toFixed(2)}x` : '—';
+                const cpaDisplay =
+                  clientSummary.totals.blendedCpa != null ? formatCurrency(clientSummary.totals.blendedCpa, 2) : '—';
+
                 return (
-                  <li key={entry.client.id}>
+                  <li key={client.id}>
                     <Link
                       href={href}
-                      className="flex items-center gap-3 py-2 transition-colors hover:bg-muted/50"
+                      className={cn(
+                        'flex items-center gap-3 py-2 transition-colors hover:bg-muted/50',
+                        health.noData && 'opacity-60',
+                      )}
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-foreground">{entry.client.name}</div>
-                        <StatusDot status={entry.status} className="mt-1" />
+                        <div className="truncate text-sm font-medium text-foreground">{client.name}</div>
+                        <div className="flex items-center gap-1.5 mt-1">
+                          <StatusDot status={health.status} />
+                          {health.noData && (
+                            <span className="text-xs text-muted-foreground">No data</span>
+                          )}
+                        </div>
                         <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
-                          ROAS {entry.roas.toFixed(2)}x · CPA {formatCurrency(entry.cpa, 2)}
+                          MER {merDisplay}{' '}
+                          <MerDelta pct={health.merChangePct} /> · CPA {cpaDisplay}
                         </p>
                       </div>
                       <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -298,8 +350,23 @@ export function ClientAccountsView() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Name</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">ROAS</TableHead>
+                    <TableHead>
+                      <button
+                        type="button"
+                        onClick={toggleStatusSort}
+                        className="inline-flex items-center gap-1 hover:text-foreground"
+                      >
+                        Status
+                        <ArrowUpDown className="size-3 text-muted-foreground" />
+                        {statusSort === 'attention-first' && (
+                          <span className="text-[10px] text-muted-foreground">(warn/bad)</span>
+                        )}
+                        {statusSort === 'stable-first' && (
+                          <span className="text-[10px] text-muted-foreground">(stable)</span>
+                        )}
+                      </button>
+                    </TableHead>
+                    <TableHead className="text-right">MER</TableHead>
                     <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
                     <TableHead className="hidden text-right sm:table-cell">Spend</TableHead>
                     <TableHead className="hidden text-right sm:table-cell">Revenue</TableHead>
@@ -309,32 +376,43 @@ export function ClientAccountsView() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {health.map((entry) => {
-                    const href = `/clients/${entry.client.id}`;
+                  {sortedItems.map(({ client, summary: clientSummary, health }) => {
+                    const href = `/clients/${client.id}`;
+                    const merDisplay = clientSummary.totals.mer != null ? `${clientSummary.totals.mer.toFixed(2)}x` : '—';
+                    const cpaDisplay =
+                      clientSummary.totals.blendedCpa != null ? formatCurrency(clientSummary.totals.blendedCpa, 2) : '—';
+
                     return (
                       <TableRow
-                        key={entry.client.id}
-                        className="cursor-pointer"
+                        key={client.id}
+                        className={cn('cursor-pointer', health.noData && 'opacity-60')}
                         onClick={() => navigate(href)}
                       >
                         <TableCell className="p-2 font-medium text-foreground">
                           <div className="min-w-0">
-                            <div className="truncate">{entry.client.name}</div>
-                            <PlatformNames clientId={entry.client.id} />
+                            <div className="truncate">{client.name}</div>
+                            <PlatformNames clientId={client.id} />
                           </div>
                         </TableCell>
                         <TableCell className="p-2">
-                          <StatusDot status={entry.status} />
+                          <div className="flex items-center gap-1.5">
+                            <StatusDot status={health.status} />
+                            {health.noData && (
+                              <span className="text-xs text-muted-foreground">No data</span>
+                            )}
+                          </div>
                         </TableCell>
-                        <TableCell className="p-2 text-right font-mono tabular-nums">{entry.roas}x</TableCell>
-                        <TableCell className="hidden p-2 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
-                          {formatCurrency(entry.cpa, 2)}
+                        <TableCell className="p-2 text-right font-mono tabular-nums">
+                          {merDisplay} <MerDelta pct={health.merChangePct} />
                         </TableCell>
                         <TableCell className="hidden p-2 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
-                          {formatCurrency(entry.spend)}
+                          {cpaDisplay}
+                        </TableCell>
+                        <TableCell className="hidden p-2 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
+                          {formatCurrency(clientSummary.totals.spend)}
                         </TableCell>
                         <TableCell className="hidden p-2 text-right font-mono tabular-nums sm:table-cell">
-                          {formatCurrency(entry.revenue)}
+                          {formatCurrency(clientSummary.totals.revenue)}
                         </TableCell>
                         <TableCell className="p-2 text-right">
                           <ChevronRight aria-hidden className="ml-auto size-4 text-muted-foreground" />

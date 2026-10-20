@@ -556,3 +556,51 @@ export const GET_CLIENT_OVERVIEW = gql`
     }
   }
 `;
+
+export const GET_CLIENTS_OVERVIEW = gql`
+  query GetClientsOverview($from: String!, $to: String!) {
+    clientsOverview(from: $from, to: $to) {
+      clientId
+      currency
+      mixedCurrency
+      isMock
+      hasShopify
+      hasMeta
+      lastDataAt
+      totals {
+        spend
+        revenue
+        orders
+        metaRevenue
+        metaConversions
+        impressions
+        clicks
+        sessions
+        mer
+        blendedCpa
+        aov
+        metaRoas
+        ctr
+        cpm
+        conversionRate
+      }
+      previousTotals {
+        spend
+        revenue
+        orders
+        metaRevenue
+        metaConversions
+        impressions
+        clicks
+        sessions
+        mer
+        blendedCpa
+        aov
+        metaRoas
+        ctr
+        cpm
+        conversionRate
+      }
+    }
+  }
+`;

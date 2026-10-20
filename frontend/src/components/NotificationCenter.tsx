@@ -1,15 +1,13 @@
 import { useMemo, useState } from 'react';
-import { useQuery } from '@apollo/client/react';
 import { Bell, Check } from 'lucide-react';
-import { GET_CLIENTS } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
-import { evaluateClients } from '@/lib/client-health';
+import { useClientsHealth } from '@/lib/use-clients-health';
 import { cn } from '@/lib/utils';
 import { buildAlerts } from '@/components/AlertsFeed';
 import { Link } from '@/components/ui/link';
 import { StatusDot } from '@/components/ui/status-dot';
-import type { AlertItem, Client, HealthStatus } from '@/types';
+import type { AlertItem, HealthStatus } from '@/types';
 
 const SEVERITY_STATUS: Record<AlertItem['severity'], HealthStatus> = {
   bad: 'bad',
@@ -23,11 +21,11 @@ export function NotificationCenter() {
   const [readIds, setReadIds] = useState<string[]>([]);
   const { isLoggedIn } = useAuth();
   const { rules } = useRules();
-  const { data } = useQuery<{ clients: Client[] }>(GET_CLIENTS, { skip: !isLoggedIn });
+  const { items } = useClientsHealth('30d', { skip: !isLoggedIn });
 
   const notifications = useMemo(
-    () => buildAlerts(evaluateClients(data?.clients ?? [], rules), rules),
-    [data?.clients, rules],
+    () => buildAlerts(items, rules),
+    [items, rules],
   );
   const unreadCount = notifications.filter((n) => !readIds.includes(n.id)).length;
 

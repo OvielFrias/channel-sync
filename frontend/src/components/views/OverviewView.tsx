@@ -1,10 +1,8 @@
 import { useMemo, type ReactNode } from 'react';
-import { useQuery } from '@apollo/client/react';
 import { ChevronRight } from 'lucide-react';
-import { GET_CLIENTS, GET_META_INSIGHTS } from '@/lib/graphql';
-import type { Client, MetaAdsInsight } from '@/types';
 import { formatCurrency } from '@/lib/utils';
-import { evaluateClients, type ClientHealth } from '@/lib/client-health';
+import { useClientsHealth } from '@/lib/use-clients-health';
+import type { ClientHealthItem } from '@/lib/client-health';
 import { useRules } from '@/context/RulesContext';
 import { navigate } from '@/lib/router';
 import { PageHeader } from '@/components/ui/page-header';
@@ -31,13 +29,17 @@ import { PortfolioMix } from '@/components/PortfolioMix';
 const STATUS_ORDER = { bad: 0, warn: 1, stable: 2 } as const;
 
 /** The breaching figure shown right-aligned on a "needs attention" row. */
-function primaryMetric(health: ClientHealth) {
-  if (health.breaches.cpa) return formatCurrency(health.cpa, 2);
-  if (health.breaches.roas) return `${health.roas.toFixed(2)}x`;
-  return `${health.stockDays}d`;
+function primaryMetric(item: ClientHealthItem) {
+  if (item.health.breaches.cpa && item.summary.totals.blendedCpa != null) {
+    return formatCurrency(item.summary.totals.blendedCpa, 2);
+  }
+  if (item.summary.totals.mer != null) {
+    return `${item.summary.totals.mer.toFixed(2)}x`;
+  }
+  return '—';
 }
 
-/** Mono metric, tinted when it breaches a rule (warning tone for stock runway). */
+/** Mono metric, tinted when it breaches a rule. */
 function Metric({
   value,
   breached,
@@ -84,60 +86,60 @@ function RowLink({
 
 export function OverviewView() {
   const { rules } = useRules();
+  const { items, loading, error } = useClientsHealth('30d');
 
-  const { data: clientsData, loading: clientsLoading, error: clientsError } = useQuery<{
-    clients: Client[];
-  }>(GET_CLIENTS, {
-    variables: { limit: 100 },
-    fetchPolicy: 'cache-and-network',
-  });
+  const totalSpend = useMemo(
+    () => items.reduce((acc, c) => acc + c.summary.totals.spend, 0),
+    [items],
+  );
+  const totalRevenue = useMemo(
+    () => items.reduce((acc, c) => acc + c.summary.totals.revenue, 0),
+    [items],
+  );
+  const totalOrders = useMemo(
+    () => items.reduce((acc, c) => acc + c.summary.totals.orders, 0),
+    [items],
+  );
+  const portfolioMer = totalSpend > 0 ? totalRevenue / totalSpend : 0;
 
-  const { data: metaData } = useQuery<{ metaAdsInsights: MetaAdsInsight[] }>(GET_META_INSIGHTS, {
-    fetchPolicy: 'cache-and-network',
-  });
-
-  const clients = useMemo(() => clientsData?.clients ?? [], [clientsData?.clients]);
-  const metaInsights = useMemo(() => metaData?.metaAdsInsights ?? [], [metaData?.metaAdsInsights]);
-
-  const health = useMemo(() => evaluateClients(clients, rules), [clients, rules]);
+  const prevTotalSpend = useMemo(
+    () => items.reduce((acc, c) => acc + c.summary.previousTotals.spend, 0),
+    [items],
+  );
+  const prevTotalRevenue = useMemo(
+    () => items.reduce((acc, c) => acc + c.summary.previousTotals.revenue, 0),
+    [items],
+  );
+  const prevPortfolioMer = prevTotalSpend > 0 ? prevTotalRevenue / prevTotalSpend : 0;
 
   const trendPoints: DailyPoint[] = useMemo(() => {
-    if (metaInsights.length > 0) {
-      return metaInsights.map((insight) => {
-        const multiplier = clients.length > 0 ? clients.length : 3;
-        const totalSpend = insight.spend * (multiplier * 0.9);
-        const totalRev = insight.conversionValue * (multiplier * 1.1);
-        const d = new Date(insight.date + 'T00:00:00Z');
-        const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-        return {
-          date: insight.date,
-          label,
-          spend: Number(totalSpend.toFixed(2)),
-          revenue: Number(totalRev.toFixed(2)),
-          roas: totalSpend > 0 ? Number((totalRev / totalSpend).toFixed(2)) : 0,
-        };
-      });
-    }
-
     return [
-      { date: '2026-09-24', label: 'Sep 24', spend: 1240, revenue: 4120, roas: 3.32 },
-      { date: '2026-09-25', label: 'Sep 25', spend: 1315, revenue: 4725, roas: 3.59 },
-      { date: '2026-09-26', label: 'Sep 26', spend: 1180, revenue: 3260, roas: 2.76 },
-      { date: '2026-09-27', label: 'Sep 27', spend: 1380, revenue: 5520, roas: 4.0 },
-      { date: '2026-09-28', label: 'Sep 28', spend: 1340, revenue: 4470, roas: 3.34 },
-      { date: '2026-09-29', label: 'Sep 29', spend: 1460, revenue: 6220, roas: 4.26 },
-      { date: '2026-09-30', label: 'Sep 30', spend: 1410, revenue: 5280, roas: 3.74 },
+      {
+        date: 'Previous 30d',
+        label: 'Previous 30d',
+        spend: Number(prevTotalSpend.toFixed(2)),
+        revenue: Number(prevTotalRevenue.toFixed(2)),
+        roas: Number(prevPortfolioMer.toFixed(2)),
+      },
+      {
+        date: 'Last 30d',
+        label: 'Last 30d',
+        spend: Number(totalSpend.toFixed(2)),
+        revenue: Number(totalRevenue.toFixed(2)),
+        roas: Number(portfolioMer.toFixed(2)),
+      },
     ];
-  }, [metaInsights, clients.length]);
+  }, [prevTotalSpend, prevTotalRevenue, prevPortfolioMer, totalSpend, totalRevenue, portfolioMer]);
 
-  const totalSpend = health.reduce((acc, c) => acc + c.spend, 0);
-  const totalRevenue = health.reduce((acc, c) => acc + c.revenue, 0);
-  const blendedRoas = totalSpend > 0 ? totalRevenue / totalSpend : 0;
-  const attention = health
-    .filter((c) => c.status !== 'stable')
-    .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status]);
-  const onTrack = health.filter((c) => c.status === 'stable');
-  const alerts = useMemo(() => buildAlerts(health, rules), [health, rules]);
+  const attention = useMemo(
+    () =>
+      items
+        .filter((c) => c.health.status !== 'stable')
+        .sort((a, b) => STATUS_ORDER[a.health.status] - STATUS_ORDER[b.health.status]),
+    [items],
+  );
+  const onTrack = useMemo(() => items.filter((c) => c.health.status === 'stable'), [items]);
+  const alerts = useMemo(() => buildAlerts(items, rules), [items, rules]);
 
   const attentionCount = attention.length;
   const title =
@@ -147,7 +149,7 @@ export function OverviewView() {
         ? '1 client needs attention'
         : `${attentionCount} clients need attention`;
 
-  if (clientsLoading && clients.length === 0) {
+  if (loading && items.length === 0) {
     return (
       <div aria-busy className="space-y-4">
         <Skeleton className="h-8 w-64" />
@@ -159,12 +161,12 @@ export function OverviewView() {
     );
   }
 
-  if (clientsError) {
+  if (error) {
     return (
       <Page>
         <PageHeader title="Overview" />
         <Section title="Clients">
-          <p className="text-sm text-destructive">{clientsError.message}</p>
+          <p className="text-sm text-destructive">{error.message}</p>
           <p className="mt-1 text-sm text-muted-foreground">
             {import.meta.env.DEV
               ? 'Ensure your API server is running on port 4000. Try clicking “Seed demo data” in the sidebar.'
@@ -175,7 +177,7 @@ export function OverviewView() {
     );
   }
 
-  if (clients.length === 0) {
+  if (items.length === 0) {
     return (
       <EmptyState
         title="No client accounts yet"
@@ -195,15 +197,16 @@ export function OverviewView() {
     <Page>
       <PageHeader
         title={title}
-        description={`Based on your rules: ROAS drop ${rules.roasDrop}% · CPA ceiling ${formatCurrency(rules.cpaCeiling)} · Stock ${rules.stockDays} days`}
+        description={`Based on your rules: MER drop ${rules.roasDrop}% · CPA ceiling ${formatCurrency(rules.cpaCeiling)}`}
       />
 
       <StatStrip
         items={[
           { label: 'Ad spend', value: formatCurrency(totalSpend) },
           { label: 'Store revenue', value: formatCurrency(totalRevenue) },
-          { label: 'Blended ROAS', value: `${blendedRoas.toFixed(2)}x` },
-          { label: 'Active clients', value: String(clients.length) },
+          { label: 'Orders', value: totalOrders.toLocaleString() },
+          { label: 'MER (blended ROAS)', value: `${portfolioMer.toFixed(2)}x` },
+          { label: 'Active clients', value: String(items.length) },
         ]}
       />
 
@@ -219,7 +222,8 @@ export function OverviewView() {
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm">{c.client.name}</span>
                           <span className="block font-mono text-xs tabular-nums text-muted-foreground">
-                            ROAS {c.roas.toFixed(2)}x · CPA {formatCurrency(c.cpa, 2)}
+                            MER {c.summary.totals.mer != null ? `${c.summary.totals.mer.toFixed(2)}x` : '—'} · CPA{' '}
+                            {c.summary.totals.blendedCpa != null ? formatCurrency(c.summary.totals.blendedCpa, 2) : '—'}
                           </span>
                         </span>
                       </RowLink>
@@ -242,7 +246,7 @@ export function OverviewView() {
 
             <div className="hidden fhd:contents">
               <Section title="Portfolio mix">
-                <PortfolioMix health={health} />
+                <PortfolioMix items={items} />
               </Section>
             </div>
           </>
@@ -259,11 +263,11 @@ export function OverviewView() {
                   <RowLink href={`/clients/${c.client.id}`} className="gap-3 py-2">
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2.5">
-                        <StatusDot status={c.status} dotOnly />
+                        <StatusDot status={c.health.status} dotOnly />
                         <span className="truncate text-sm font-medium">{c.client.name}</span>
                       </span>
                       <span className="mt-0.5 line-clamp-2 block pl-4 text-xs text-muted-foreground">
-                        {c.reasons.join(' · ')}
+                        {c.health.reasons.join(' · ')}
                       </span>
                     </span>
                     <span className="hidden w-16 shrink-0 text-right font-mono text-sm tabular-nums sm:block">
@@ -276,8 +280,8 @@ export function OverviewView() {
           </Section>
         )}
 
-        <Section title="Spend vs revenue" description="Portfolio totals across the connected clients.">
-          <TrendOverlayChart data={trendPoints} />
+        <Section title="Spend vs revenue" description="Portfolio totals across connected clients comparing previous to current period.">
+          <TrendOverlayChart data={trendPoints} roasLabel="MER (blended ROAS)" />
         </Section>
 
         <div className="hidden fhd:contents">
@@ -294,15 +298,14 @@ export function OverviewView() {
               <TableHeader className="sticky top-0 bg-background">
                 <TableRow>
                   <TableHead>Name</TableHead>
-                  <TableHead className="text-right">ROAS</TableHead>
+                  <TableHead className="text-right">MER</TableHead>
                   <TableHead className="text-right">CPA</TableHead>
                   <TableHead className="text-right">Spend</TableHead>
                   <TableHead className="text-right">Revenue</TableHead>
-                  <TableHead className="text-right">Stock runway</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {health.map((c) => (
+                {items.map((c) => (
                   <TableRow
                     key={c.client.id}
                     className="cursor-pointer"
@@ -310,28 +313,27 @@ export function OverviewView() {
                   >
                     <TableCell className="max-w-[12rem]">
                       <span className="flex items-center gap-2">
-                        <StatusDot status={c.status} dotOnly className="shrink-0" />
+                        <StatusDot status={c.health.status} dotOnly className="shrink-0" />
                         <span className="min-w-0 truncate">{c.client.name}</span>
                       </span>
                     </TableCell>
                     <TableCell className="text-right">
-                      <Metric value={`${c.roas.toFixed(2)}x`} breached={c.breaches.roas} />
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Metric value={formatCurrency(c.cpa, 2)} breached={c.breaches.cpa} />
-                    </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                      {formatCurrency(c.spend)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                      {formatCurrency(c.revenue)}
+                      <Metric
+                        value={c.summary.totals.mer != null ? `${c.summary.totals.mer.toFixed(2)}x` : '—'}
+                        breached={c.health.breaches.mer || c.health.breaches.merDrop}
+                      />
                     </TableCell>
                     <TableCell className="text-right">
                       <Metric
-                        value={`${c.stockDays}d`}
-                        breached={c.breaches.stock}
-                        tone="warning"
+                        value={c.summary.totals.blendedCpa != null ? formatCurrency(c.summary.totals.blendedCpa, 2) : '—'}
+                        breached={c.health.breaches.cpa}
                       />
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      {formatCurrency(c.summary.totals.spend)}
+                    </TableCell>
+                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      {formatCurrency(c.summary.totals.revenue)}
                     </TableCell>
                   </TableRow>
                 ))}

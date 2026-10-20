@@ -10,6 +10,7 @@ import {
 import { replaceNavigate } from '@/lib/router';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
+import { evaluateHealth } from '@/lib/client-health';
 import { cn } from '@/lib/utils';
 import type { Client, ClientNote, ClientOverview, HealthStatus, Integration } from '@/types';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -132,15 +133,14 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const [timezoneOpen, setTimezoneOpen] = useState(false);
   const [noteDialog, setNoteDialog] = useState<{ note: ClientNote | null } | null>(null);
 
-  // Health dot derived from real totals
-  const healthStatus: HealthStatus = useMemo(() => {
-    if (!overview) return 'stable';
-    const spend = overview.totals.spend;
-    const mer = overview.totals.mer;
-    const cpa = overview.totals.blendedCpa;
-    const isBad = (spend > 0 && mer != null && mer < 2.0) || (cpa != null && cpa > rules.cpaCeiling);
-    return isBad ? 'bad' : 'stable';
-  }, [overview, rules.cpaCeiling]);
+  // Health evaluation derived from real totals using shared rules
+  const healthEvaluation = useMemo(() => {
+    if (!overview) return null;
+    return evaluateHealth(overview, rules);
+  }, [overview, rules]);
+
+  const healthStatus: HealthStatus = healthEvaluation?.status ?? 'stable';
+  const healthReasons = healthEvaluation?.reasons ?? [];
 
   const handleDeleteNote = async (id: string) => {
     try {
@@ -196,6 +196,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
       <ClientHeader
         client={client}
         healthStatus={healthStatus}
+        healthReasons={healthReasons}
         integrations={integrations}
         isAdmin={isAdmin}
         activeRange={activeRange}

@@ -3,7 +3,7 @@ import { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
 import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, platform, timezone } from './access.js';
 import { installUrl as shopifyInstallUrl } from './services/shopify-oauth.js';
-import { fetchClientOverview, validateOverviewDates } from './services/client-overview.js';
+import { fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
 
 // Explicit projection: even admins never receive credential references.
 export const safeIntegration = {
@@ -131,6 +131,25 @@ export const clientQueries = {
       prevFrom,
       prevTo,
       integrations,
+    });
+  },
+  clientsOverview: async (_: unknown, args: { from: string; to: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const { prevFrom, prevTo } = validateOverviewDates(args.from, args.to);
+
+    const clients = await prisma.client.findMany({
+      where: clientScope(user),
+      select: { id: true, reportingTimezone: true },
+      orderBy: { id: 'asc' },
+      take: 500,
+    });
+
+    return fetchClientsOverview({
+      clients,
+      from: args.from,
+      to: args.to,
+      prevFrom,
+      prevTo,
     });
   },
   clients: async (_: unknown, args: { limit?: number; after?: string }, ctx: Context) => {
