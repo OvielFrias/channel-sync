@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useMutation, useQuery } from '@apollo/client/react';
+import { useMutation } from '@apollo/client/react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,9 +12,8 @@ import {
   Sun,
   UserRound,
 } from 'lucide-react';
-import { GET_CLIENTS, SEED_DEMO_DATA } from '@/lib/graphql';
+import { SEED_DEMO_DATA } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
-import { useRules } from '@/context/RulesContext';
 import {
   DEVELOPER_NAV_ITEM,
   NAV_ITEMS,
@@ -24,7 +23,7 @@ import {
   type NavItem,
 } from '@/lib/routes';
 import { replaceNavigate, useRoute } from '@/lib/router';
-import { evaluateClients } from '@/lib/client-health';
+import { useClientsHealth } from '@/lib/use-clients-health';
 import { cn } from '@/lib/utils';
 import { AuthDialog } from '@/components/AuthModal';
 import { NotificationCenter } from '@/components/NotificationCenter';
@@ -103,13 +102,10 @@ function SettingsLink() {
 /** Count of clients whose status is not `stable`; only evaluated when signed in. */
 function useAlertCount() {
   const { isLoggedIn } = useAuth();
-  const { rules } = useRules();
-  const { data } = useQuery<{
-    clients: { id: string; name: string; reportingTimezone: string }[];
-  }>(GET_CLIENTS, { skip: !isLoggedIn });
+  const { items } = useClientsHealth('30d', { skip: !isLoggedIn });
   return useMemo(
-    () => evaluateClients(data?.clients ?? [], rules).filter((c) => c.status !== 'stable').length,
-    [data?.clients, rules],
+    () => items.filter((c) => c.health.status !== 'stable').length,
+    [items],
   );
 }
 
@@ -388,10 +384,7 @@ function MoreSheet({ onSwitchAccount }: AccountRowProps) {
           Settings, developer tools and account
         </SheetDescription>
         <div className="-mx-4 divide-y">
-          <Link href={ROUTES.settings} className={rowClass} onClick={() => setOpen(false)}>
-            Settings
-            <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-          </Link>
+          <Link href={ROUTES.settings} className={rowClass} onClick={() => setOpen(false)}><Settings />Settings<ChevronRight className="size-4 shrink-0 text-muted-foreground" /></Link>
           <Link href={ROUTES.developer} className={rowClass} onClick={() => setOpen(false)}>
             Developer
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />

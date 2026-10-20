@@ -256,3 +256,15 @@ export interface ClientOverview {
   previousTotals: ClientOverviewTotals;
   channels: ClientOverviewChannel[];
 }
+
+export interface ClientOverviewSummary {
+  clientId: string;
+  currency: string | null;
+  mixedCurrency: boolean;
+  isMock: boolean;
+  hasShopify: boolean;
+  hasMeta: boolean;
+  lastDataAt: string | null;
+  totals: ClientOverviewTotals;
+  previousTotals: ClientOverviewTotals;
+}

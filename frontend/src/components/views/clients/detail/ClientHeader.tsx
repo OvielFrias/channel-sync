@@ -13,6 +13,7 @@ import type { DateRangePreset } from './date-range';
 export interface ClientHeaderProps {
   client: Client;
   healthStatus: HealthStatus;
+  healthReasons?: string[];
   integrations: Integration[];
   isAdmin: boolean;
   activeRange: DateRangePreset;
@@ -31,6 +32,7 @@ function statusDotClass(status: string) {
 export function ClientHeader({
   client,
   healthStatus,
+  healthReasons,
   integrations,
   isAdmin,
   activeRange,
@@ -52,11 +54,22 @@ export function ClientHeader({
           Clients
         </Link>
         <span aria-hidden className="text-border">/</span>
-        <div className="flex items-center gap-2">
-          <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{client.name}</h1>
-          <span title={`Status: ${healthStatus}`}>
-            <StatusDot status={healthStatus} />
-          </span>
+        <div className="flex flex-col gap-0.5">
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{client.name}</h1>
+            <span
+              title={
+                healthReasons && healthReasons.length > 0
+                  ? healthReasons.join(' · ')
+                  : `Status: ${healthStatus}`
+              }
+            >
+              <StatusDot status={healthStatus} />
+            </span>
+          </div>
+          {healthReasons && healthReasons.length > 0 && (
+            <p className="text-xs text-muted-foreground">{healthReasons.join(' · ')}</p>
+          )}
         </div>
 
         {/* Channel chips */}

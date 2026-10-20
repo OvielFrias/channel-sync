@@ -102,6 +102,14 @@ async function insertMetric(m: {
   });
 }
 
+const CLIENTS_OVERVIEW_QUERY = `query($from: String!, $to: String!) {
+  clientsOverview(from: $from, to: $to) {
+    clientId currency mixedCurrency isMock hasShopify hasMeta lastDataAt
+    totals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate }
+    previousTotals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate }
+  }
+}`;
+
 const OVERVIEW_QUERY = `query($clientId: ID!, $from: String!, $to: String!) {
   clientOverview(clientId: $clientId, from: $from, to: $to) {
     clientId from to currency mixedCurrency isMock hasShopify hasMeta
@@ -497,4 +505,127 @@ test('mixedCurrency reports true and uses Shopify currency when Meta and Shopify
   const data = result.data?.clientOverview as Record<string, any>;
   assert.equal(data.mixedCurrency, true);
   assert.equal(data.currency, 'USD'); // Shopify's currency reported without conversion
+});
+
+test('clientsOverview: returns identical totals to clientOverview for all visible clients', async () => {
+  const from = '2026-06-01';
+  const to = '2026-06-01';
+
+  const batchResult = await request(CLIENTS_OVERVIEW_QUERY, 'owner-a', { from, to });
+  noErrors(batchResult);
+  const batchSummaries = batchResult.data?.clientsOverview as Array<Record<string, any>>;
+
+  // owner-a sees client-a, client-zero, client-mixed (all in org-a)
+  assert.equal(batchSummaries.length, 3);
+  const clientIds = batchSummaries.map(s => s.clientId);
+  assert.deepEqual(clientIds, ['client-a', 'client-mixed', 'client-zero']);
+
+  for (const summary of batchSummaries) {
+    const singleResult = await request(OVERVIEW_QUERY, 'owner-a', { clientId: summary.clientId, from, to });
+    noErrors(singleResult);
+    const single = singleResult.data?.clientOverview as Record<string, any>;
+
+    assert.equal(summary.currency, single.currency);
+    assert.equal(summary.mixedCurrency, single.mixedCurrency);
+    assert.equal(summary.isMock, single.isMock);
+    assert.equal(summary.hasShopify, single.hasShopify);
+    assert.equal(summary.hasMeta, single.hasMeta);
+    assert.deepEqual(summary.totals, single.totals);
+    assert.deepEqual(summary.previousTotals, single.previousTotals);
+
+    // lastDataAt across channels
+    const expectedLastDataAt = single.channels.reduce((latest: string | null, ch: any) => {
+      if (!ch.lastDataAt) return latest;
+      if (!latest) return ch.lastDataAt;
+      return Date.parse(ch.lastDataAt) > Date.parse(latest) ? ch.lastDataAt : latest;
+    }, null);
+    assert.equal(summary.lastDataAt, expectedLastDataAt);
+  }
+});
+
+test('clientsOverview scoping: another org clients absent, analyst sees only assigned clients, unauthenticated fails', async () => {
+  const from = '2026-06-01';
+  const to = '2026-06-02';
+
+  // owner-a sees only org-a clients, NOT client-b (org-b)
+  const ownerResult = await request(CLIENTS_OVERVIEW_QUERY, 'owner-a', { from, to });
+  noErrors(ownerResult);
+  const ownerSummaries = ownerResult.data?.clientsOverview as Array<Record<string, any>>;
+  assert.ok(!ownerSummaries.some(s => s.clientId === 'client-b'));
+  assert.deepEqual(ownerSummaries.map(s => s.clientId), ['client-a', 'client-mixed', 'client-zero']);
+
+  // analyst-a is assigned only to client-a
+  const analystResult = await request(CLIENTS_OVERVIEW_QUERY, 'analyst-a', { from, to });
+  noErrors(analystResult);
+  const analystSummaries = analystResult.data?.clientsOverview as Array<Record<string, any>>;
+  assert.equal(analystSummaries.length, 1);
+  assert.equal(analystSummaries[0].clientId, 'client-a');
+
+  // owner-b sees only client-b
+  const ownerBResult = await request(CLIENTS_OVERVIEW_QUERY, 'owner-b', { from, to });
+  noErrors(ownerBResult);
+  const ownerBSummaries = ownerBResult.data?.clientsOverview as Array<Record<string, any>>;
+  assert.equal(ownerBSummaries.length, 1);
+  assert.equal(ownerBSummaries[0].clientId, 'client-b');
+
+  // unauthenticated fails
+  const unauth = await request(CLIENTS_OVERVIEW_QUERY, null, { from, to });
+  denied(unauth);
+  assert.equal(unauth.errors?.[0]?.extensions?.code, 'UNAUTHENTICATED');
+});
+
+test('clientsOverview: client with no integrations included with zero totals and null lastDataAt', async () => {
+  const from = '2026-05-01';
+  const to = '2026-05-03';
+
+  const result = await request(CLIENTS_OVERVIEW_QUERY, 'owner-a', { from, to });
+  noErrors(result);
+  const summaries = result.data?.clientsOverview as Array<Record<string, any>>;
+  const zeroClient = summaries.find(s => s.clientId === 'client-zero');
+  assert.ok(zeroClient);
+
+  assert.equal(zeroClient.currency, null);
+  assert.equal(zeroClient.mixedCurrency, false);
+  assert.equal(zeroClient.isMock, false);
+  assert.equal(zeroClient.hasShopify, false);
+  assert.equal(zeroClient.hasMeta, false);
+  assert.equal(zeroClient.lastDataAt, null);
+
+  assert.equal(zeroClient.totals.spend, 0);
+  assert.equal(zeroClient.totals.revenue, 0);
+  assert.equal(zeroClient.totals.orders, 0);
+  assert.equal(zeroClient.totals.metaRevenue, 0);
+  assert.equal(zeroClient.totals.metaConversions, 0);
+  assert.equal(zeroClient.totals.impressions, 0);
+  assert.equal(zeroClient.totals.clicks, 0);
+  assert.equal(zeroClient.totals.sessions, null);
+  assert.equal(zeroClient.totals.mer, null);
+  assert.equal(zeroClient.totals.blendedCpa, null);
+  assert.equal(zeroClient.totals.aov, null);
+  assert.equal(zeroClient.totals.metaRoas, null);
+  assert.equal(zeroClient.totals.ctr, null);
+  assert.equal(zeroClient.totals.cpm, null);
+  assert.equal(zeroClient.totals.conversionRate, null);
+
+  assert.equal(zeroClient.previousTotals.spend, 0);
+  assert.equal(zeroClient.previousTotals.revenue, 0);
+  assert.equal(zeroClient.previousTotals.mer, null);
+});
+
+test('clientsOverview validation: rejects non-YYYY-MM-DD dates, inverted ranges, invalid calendar dates, and > 366 days', async () => {
+  const badFormat = await request(CLIENTS_OVERVIEW_QUERY, 'owner-a', { from: '2026-6-1', to: '2026-06-02' });
+  denied(badFormat);
+  assert.equal(badFormat.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const inverted = await request(CLIENTS_OVERVIEW_QUERY, 'owner-a', { from: '2026-06-05', to: '2026-06-01' });
+  denied(inverted);
+  assert.equal(inverted.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const invalidDate = await request(CLIENTS_OVERVIEW_QUERY, 'owner-a', { from: '2026-02-31', to: '2026-03-01' });
+  denied(invalidDate);
+  assert.equal(invalidDate.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const tooLong = await request(CLIENTS_OVERVIEW_QUERY, 'owner-a', { from: '2025-01-01', to: '2026-02-01' });
+  denied(tooLong);
+  assert.equal(tooLong.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
 });
