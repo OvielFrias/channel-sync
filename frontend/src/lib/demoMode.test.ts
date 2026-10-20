@@ -131,6 +131,13 @@ describe('presentation mode', () => {
     expect(announced).toBe(5);
   });
 
+  it('never forwards an operation with a root fragment, even beside sign-in', async () => {
+    await run('mutation { login(email: "a", password: "b") { accessToken } ...F } fragment F on Mutation { deleteClient(id: "x", confirmName: "x") }', {}, true);
+    const result = await run('query { me { id } ... on Query { clients { id name } } }', {}, true);
+    expect(forwarded).toHaveLength(0);
+    expect(result.data).toBeNull();
+  });
+
   it('still sends sign-in to the server and masks the user', async () => {
     const me = { data: { me: { id: 'real-user', email: 'owner@realagency.com', role: 'ADMIN' } } };
     const result: any = await firstValueFrom(

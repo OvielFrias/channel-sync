@@ -11,6 +11,11 @@ export function frontendOrigin(): string | undefined {
   return process.env.FRONTEND_ORIGIN?.replace(/\/+$/, '') || undefined;
 }
 
+/** Where OAuth callbacks send the browser back: FRONTEND_PUBLIC_URL overrides FRONTEND_ORIGIN. */
+export function frontendPublicUrl(): string | undefined {
+  return process.env.FRONTEND_PUBLIC_URL?.trim().replace(/\/+$/, '') || frontendOrigin();
+}
+
 /** The redirect URI to register with the provider, or null while no public URL is configured. */
 export function redirectUri(provider: 'shopify' | 'meta'): string | null {
   const base = apiPublicUrl();

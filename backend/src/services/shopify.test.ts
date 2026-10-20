@@ -184,6 +184,8 @@ test('completed install stores the access token encrypted', async () => {
   assert.equal(credential.grantedScopes, SHOPIFY_SCOPES);
 });
 
+const adminHost = (handle: string) => Buffer.from(`admin.shopify.com/store/${handle}`).toString('base64');
+
 test('a store connected under its admin handle is moved to the domain Shopify signs for', async () => {
   // admin.shopify.com/store/sauce-shop is really sauce-shop-2.myshopify.com.
   const id = await registerShopifyApp({
@@ -191,9 +193,13 @@ test('a store connected under its admin handle is moved to the domain Shopify si
     appClientId: 'sauce-app', appClientSecret: 'sauce-secret',
   });
   const real = 'sauce-shop-2.myshopify.com';
+  const host = adminHost('sauce-shop');
   // An unsigned request (our own install link) is only matched by domain.
-  await assert.rejects(buildAuthorizeUrl(new URLSearchParams({ shop: real }), 's'), /registered/);
-  const authorize = new URL(await buildAuthorizeUrl(signedCallback({ shop: real, timestamp: '1' }, 'sauce-secret'), 's'));
+  await assert.rejects(buildAuthorizeUrl(new URLSearchParams({ shop: real, host }), 's'), /registered/);
+  // So is a signed request whose host names no waiting store.
+  await assert.rejects(buildAuthorizeUrl(signedCallback({ shop: real, host: adminHost('someone-else'), timestamp: '1' }, 'sauce-secret'), 's'), /registered/);
+  await assert.rejects(buildAuthorizeUrl(signedCallback({ shop: real, timestamp: '1' }, 'sauce-secret'), 's'), /registered/);
+  const authorize = new URL(await buildAuthorizeUrl(signedCallback({ shop: real, host, timestamp: '1' }, 'sauce-secret'), 's'));
   assert.equal(authorize.origin, `https://${real}`);
   assert.equal(authorize.searchParams.get('client_id'), 'sauce-app');
   assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id } })).sourceAccountId, real);
@@ -201,17 +207,18 @@ test('a store connected under its admin handle is moved to the domain Shopify si
   // Kept until the next test so it can check a connected store is never re-matched.
 });
 
-test('only a waiting store whose own secret signed the request is moved', async () => {
+test('only a waiting store named by the host and signed with its own secret is moved', async () => {
   const id = await registerShopifyApp({
     clientId: 'client-a', shop: 'waiting.myshopify.com', sourceTimezone: 'UTC',
     appClientId: 'waiting-app', appClientSecret: 'waiting-secret',
   });
+  const host = adminHost('waiting');
   // Signed with another app's secret, or for a domain another store already holds.
-  await assert.rejects(buildAuthorizeUrl(signedCallback({ shop: 'other.myshopify.com', timestamp: '1' }, 'nobody-secret'), 's'), /registered/);
-  await assert.rejects(completeInstall(signedCallback({ code: 'abc', shop: 'sauce-shop-2.myshopify.com', timestamp: '1' }, 'waiting-secret')), /signature/);
+  await assert.rejects(buildAuthorizeUrl(signedCallback({ shop: 'other.myshopify.com', host, timestamp: '1' }, 'nobody-secret'), 's'), /registered/);
+  await assert.rejects(completeInstall(signedCallback({ code: 'abc', shop: 'sauce-shop-2.myshopify.com', host, timestamp: '1' }, 'waiting-secret')), /signature/);
   // Connected stores are never moved, even with their own secret.
-  await assert.rejects(buildAuthorizeUrl(signedCallback({ shop: 'moved.myshopify.com', timestamp: '1' }), 's'), /registered/);
-  await assert.rejects(buildAuthorizeUrl(signedCallback({ shop: 'moved.myshopify.com', timestamp: '1' }, 'sauce-secret'), 's'), /registered/);
+  await assert.rejects(buildAuthorizeUrl(signedCallback({ shop: 'moved.myshopify.com', host: adminHost('test-store'), timestamp: '1' }), 's'), /registered/);
+  await assert.rejects(buildAuthorizeUrl(signedCallback({ shop: 'moved.myshopify.com', host: adminHost('sauce-shop-2'), timestamp: '1' }, 'sauce-secret'), 's'), /registered/);
   assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id } })).sourceAccountId, 'waiting.myshopify.com');
   assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id: integrationId } })).sourceAccountId, SHOP);
   await prisma.integration.deleteMany({ where: { sourceAccountId: { in: ['waiting.myshopify.com', 'sauce-shop-2.myshopify.com'] } } });

@@ -5,6 +5,7 @@ import {
   isValidShopifyWebhookHmac, ShopifyInstallError, shopifyWebhookSecret, StoreNotRegisteredError,
 } from './services/shopify-oauth.js';
 import { completeMetaOAuth } from './services/meta-oauth.js';
+import { frontendPublicUrl } from './services/public-url.js';
 
 // Shopify's install flow and Facebook's login need plain HTTP redirects, which
 // Apollo's standalone server cannot serve. A small separate server keeps GraphQL
@@ -14,12 +15,6 @@ const MAX_WEBHOOK_BYTES = 1024 * 1024;
 
 function send(res: http.ServerResponse, status: number, text: string) {
   res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(text);
-}
-
-/** Reuse the existing frontend-origin setting; FRONTEND_PUBLIC_URL can override it. */
-function frontendPublicUrl(): string | null {
-  const url = process.env.FRONTEND_PUBLIC_URL?.trim() || process.env.FRONTEND_ORIGIN?.trim();
-  return url ? url.replace(/\/+$/, '') : null;
 }
 
 function sendRedirect(res: http.ServerResponse, location: string) {

@@ -32,6 +32,8 @@ describe('removal helpers', () => {
     const meta = integrationRemovalNotes('meta_ads').join(' ');
     expect(meta).toMatch(/agency Meta connection stays/);
     expect(meta).not.toMatch(/Shopify/);
+    // An unsynced Meta account has no store or app credentials to mention.
+    expect(integrationRemovalNotes('meta_ads', false).join(' ')).not.toMatch(/store|credentials/);
     expect(clientRemovalNotes(1, false).join(' ')).toMatch(/1 connected account,/);
     expect(clientRemovalNotes(3, true).join(' ')).toMatch(/3 connected accounts.*uninstall it in the Shopify admin/);
     expect(clientRemovalNotes(2, false).join(' ')).not.toMatch(/Shopify/);

@@ -85,22 +85,28 @@ async function findStoreApp(shop: string): Promise<StoreApp> {
   return storeApp(integration.shopifyCredential, shop);
 }
 
+/** The handle in Shopify's signed `host` parameter (base64 of "admin.shopify.com/store/<handle>"), or null. */
+function adminHandle(query: URLSearchParams): string | null {
+  const host = Buffer.from(query.get('host') ?? '', 'base64').toString('utf8');
+  return /^admin\.shopify\.com\/store\/([a-z0-9][a-z0-9-]*)$/i.exec(host)?.[1].toLowerCase() ?? null;
+}
+
 /**
  * Finds the app for a request Shopify signed. A store's admin address
  * (admin.shopify.com/store/<handle>) often differs from its permanent myshopify.com
- * domain, so a store can be connected under the wrong one, and Shopify always signs
- * with the permanent one. When the shop is unknown, the one store still waiting for
- * its install whose own app secret validates the signature is that store: only
- * Shopify and the app holder know the secret. It is moved to the real domain.
- * Unsigned requests, connected stores, and stores on the shared platform app (whose
- * secret cannot tell them apart) are only matched by domain.
+ * domain, so a store can be connected as <handle>.myshopify.com, and Shopify always
+ * signs with the permanent one. When the shop is unknown, a store still waiting for
+ * its install is moved to the real domain only if Shopify's signed `host` names its
+ * handle and its own app secret validates the signature. Unsigned requests, connected
+ * stores, and stores on the shared platform app are only matched by domain.
  */
 async function resolveStoreApp(query: URLSearchParams): Promise<StoreApp> {
   const shop = query.get('shop') ?? '';
   try {
     return await findStoreApp(shop);
   } catch (error) {
-    if (!(error instanceof StoreNotRegisteredError) || !query.get('hmac')) throw error;
+    const handle = adminHandle(query);
+    if (!(error instanceof StoreNotRegisteredError) || !query.get('hmac') || !handle) throw error;
     const taken = await prisma.integration.findUnique({
       where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } }, select: { id: true },
     });
@@ -108,7 +114,7 @@ async function resolveStoreApp(query: URLSearchParams): Promise<StoreApp> {
     const waiting = await prisma.shopifyCredential.findMany({
       where: {
         encryptedAccessToken: null, clientId: { not: null }, encryptedClientSecret: { not: null },
-        integration: { platform: 'shopify', enabled: true },
+        integration: { platform: 'shopify', enabled: true, sourceAccountId: `${handle}.myshopify.com` },
       },
     });
     const matches = waiting.filter(credential => {

@@ -21,7 +21,9 @@ export function integrationRemovalNotes(platform: string, setupFinished = true):
   const notes = [
     setupFinished
       ? 'All data ChannelSync has stored for this account is deleted: daily totals, orders and refunds.'
-      : 'The store and the app credentials you entered are deleted, so you can start the setup again.',
+      : platform === 'shopify'
+        ? 'The store and the app credentials you entered are deleted, so you can start the setup again.'
+        : 'Nothing has been synced for this account yet.',
     'This cannot be undone.',
   ];
   if (platform === 'shopify') notes.push(SHOPIFY_UNINSTALL);

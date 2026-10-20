@@ -20,8 +20,8 @@ export function PresentationView() {
           <div className="max-w-prose space-y-1 text-sm text-muted-foreground">
             <p>
               Swaps every real client, connection and number for sample data from three fictional
-              brands. Nothing is sent to the server while it is on, so saves, syncs and deletes are
-              blocked.
+              brands. While it is on, saves, syncs and deletes are blocked and no client data is
+              loaded from the server.
             </p>
             <p>This only affects this browser. Everyone else still sees real data.</p>
           </div>

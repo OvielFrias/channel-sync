@@ -3,7 +3,7 @@ import { badInput } from '../access.js';
 import { jwtSecret } from '../auth.js';
 import { metaAppCredentials } from './app-settings.js';
 import { META_GRAPH_VERSION, saveMetaToken } from './meta-insights.js';
-import { apiPublicUrl, frontendOrigin, redirectUri } from './public-url.js';
+import { apiPublicUrl, frontendPublicUrl, redirectUri } from './public-url.js';
 
 export const META_SCOPES = 'ads_read,business_management';
 const STATE_TTL_MS = 10 * 60_000;
@@ -61,7 +61,7 @@ async function exchangeToken(params: Record<string, string>): Promise<{ token: s
  * and nothing is stored unless every step succeeds.
  */
 export async function completeMetaOAuth(query: URLSearchParams): Promise<string> {
-  const base = frontendOrigin() ?? apiPublicUrl();
+  const base = frontendPublicUrl() ?? apiPublicUrl();
   if (!base) throw new Error('FRONTEND_ORIGIN or API_PUBLIC_URL must be set');
   const settings = `${base}/settings/connections`;
   const fail = (reason: 'state' | 'denied' | 'exchange') => `${settings}?meta=error&reason=${reason}`;

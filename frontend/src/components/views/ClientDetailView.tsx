@@ -4,6 +4,7 @@ import {
   GET_CLIENTS,
   GET_CLIENT_NOTES,
   GET_CLIENT_OVERVIEW,
+  GET_CLIENTS_OVERVIEW,
   GET_INTEGRATIONS,
   GET_ORGANIZATIONS,
   DELETE_CLIENT,
@@ -135,7 +136,8 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
 
   // Mutations
   const [deleteNote] = useMutation(DELETE_CLIENT_NOTE);
-  const [deleteClient] = useMutation(DELETE_CLIENT, { refetchQueries: [GET_CLIENTS] });
+  // The portfolio summaries also list the client, so they are refetched too (the Clients page, Overview and alert count).
+  const [deleteClient] = useMutation(DELETE_CLIENT, { refetchQueries: [GET_CLIENTS, GET_CLIENTS_OVERVIEW], awaitRefetchQueries: true });
 
   // Dialogs
   const [connectOpen, setConnectOpen] = useState(false);

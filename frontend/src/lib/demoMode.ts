@@ -82,9 +82,12 @@ export type DemoAnswer = { forward: true } | { forward: false; result: { data?: 
 /** Decides what presentation mode does with one operation: forward it (sign-in only) or answer it here. */
 export function demoAnswer(query: DocumentNode, variables: Args = {}): DemoAnswer {
   const op = query.definitions.find((d): d is OperationDefinitionNode => d.kind === 'OperationDefinition');
-  const fields = (op?.selectionSet.selections ?? []).filter((s): s is FieldNode => s.kind === 'Field' && s.name.value !== '__typename');
-  if (fields.length && fields.every(f => AUTH_FIELDS.has(f.name.value))) return { forward: true };
-  if (op?.operation !== 'query') {
+  const selections = op?.selectionSet.selections ?? [];
+  const fields = selections.filter((s): s is FieldNode => s.kind === 'Field' && s.name.value !== '__typename');
+  // A root fragment could hide any field, so it is never forwarded and never answered.
+  const plain = selections.every(s => s.kind === 'Field');
+  if (plain && fields.length && fields.every(f => AUTH_FIELDS.has(f.name.value))) return { forward: true };
+  if (op?.operation !== 'query' || !plain) {
     return { forward: false, result: { data: null, errors: [{ message: DEMO_BLOCKED_MESSAGE, extensions: { code: 'PRESENTATION_MODE' } }] } };
   }
   const data: Record<string, unknown> = {};
