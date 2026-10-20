@@ -6,10 +6,10 @@
 import { map, of, type Observable } from 'rxjs';
 import type { DocumentNode, FieldNode, OperationDefinitionNode, ValueNode } from 'graphql';
 import {
-  demoAppSettings, demoClients, demoDatasets, demoIntegrations, demoInventory, demoJobs, demoMetaAdAccounts,
-  demoMetaConnection, demoMetaInsights, demoMetrics, demoOrganizations, demoSetupValues, demoShopifyOrders,
-  demoStoreSetup, demoTrends,
-} from './demoData.ts';
+  demoAllIntegrations, demoAppSettings, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoDatasets,
+  demoIntegrations, demoInventory, demoJobs, demoMetaAdAccounts, demoMetaConnection, demoMetaDailyStats, demoMetaInsights,
+  demoMetrics, demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup,
+} from './demoData';
 
 export const DEMO_MODE_KEY = 'channelsync:presentation-mode';
 export const DEMO_BLOCKED_EVENT = 'channelsync:presentation-blocked';
@@ -25,27 +25,35 @@ export function storeDemoMode(on: boolean) {
 const AUTH_FIELDS = new Set(['me', 'login', 'signup', 'refresh']);
 
 type Args = Record<string, any>;
-// Root field -> [GraphQL type of the answer, sample answer].
-const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
+const today = () => new Date().toISOString().slice(0, 10);
+// Root field -> [GraphQL type of the answer, sample answer]. Every Query field in the schema has one.
+export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   clients: ['Client', () => demoClients],
+  clientOverview: ['ClientOverview', args => demoClientOverview(args.clientId, args.from, args.to)],
+  clientsOverview: ['ClientOverviewSummary', args => demoClientsOverview(args.from, args.to)],
+  clientNotes: ['ClientNote', args => demoClientNotes(args.clientId)],
   integrations: ['Integration', args => demoIntegrations(args.clientId)],
-  clientTrends: ['TrendSeries', args => demoTrends(args.clientId ?? null, args.from, args.to)],
-  clientNotes: ['ClientNote', () => []],
-  organizations: ['Organization', () => demoOrganizations],
+  allIntegrations: ['Integration', () => demoAllIntegrations()],
+  shopifySetup: ['ShopifySetup', () => demoShopifySetup],
   metrics: ['Metric', args => demoMetrics(args)],
-  metaAdsInsights: ['MetaAdsInsight', () => demoMetaInsights()],
-  metaConnection: ['MetaConnection', () => demoMetaConnection()],
-  metaAdAccounts: ['MetaAdAccount', () => demoMetaAdAccounts],
-  appSettings: ['AppSettings', () => demoAppSettings],
-  shopifyOrders: ['ShopifyOrder', args => demoShopifyOrders(args.integrationId, args.first ?? 25)],
-  shopifyInventory: ['ShopifyInventoryPage', args => demoInventory(args.integrationId)],
-  shopifySetupValues: ['ShopifySetupValues', () => demoSetupValues],
-  shopifyStoreSetup: ['ShopifyStoreSetup', args => demoStoreSetup(args.clientId)],
+  organizations: ['Organization', () => demoOrganizations],
+  organizationMembers: ['OrganizationMember', () => demoOrganizationMembers],
   datasets: ['Dataset', () => demoDatasets],
   jobs: ['AnalysisJob', () => demoJobs],
+  metaAdsInsights: ['MetaAdsInsight', args => demoMetaInsights(args.integrationId ?? null)],
+  appSettings: ['AppSettings', () => demoAppSettings],
+  metaConnection: ['MetaConnection', () => demoMetaConnection()],
+  metaAdAccounts: ['MetaAdAccount', () => demoMetaAdAccounts],
+  metaDailyStats: ['MetaDayStats', args => demoMetaDailyStats(args.integrationId, args.from, args.to)],
+  metaTodayInsights: ['MetaDayStats', args => demoMetaDailyStats(args.integrationId, today(), today())[0] ?? null],
+  shopifyOrders: ['ShopifyOrder', args => demoShopifyOrders(args.integrationId, args.first ?? 25)],
+  shopifyDailyStats: ['ShopifyDayStats', args => demoShopifyDailyStats(args.integrationId, args.from, args.to)],
+  shopifyInventory: ['ShopifyInventoryPage', args => demoInventory(args.integrationId)],
 };
+const TOTALS = { totals: 'ClientOverviewTotals', previousTotals: 'ClientOverviewTotals' };
 const NESTED: Record<string, Record<string, string>> = {
-  TrendSeries: { days: 'TrendPoint', total: 'TrendPoint' },
+  ClientOverview: { ...TOTALS, days: 'ClientOverviewDay', channels: 'ClientChannelSummary' },
+  ClientOverviewSummary: TOTALS,
   ShopifyInventoryPage: { items: 'ShopifyInventoryItem' },
 };
 

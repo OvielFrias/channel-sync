@@ -18,8 +18,8 @@ import {
   DEVELOPER_NAV_ITEM,
   NAV_ITEMS,
   ROUTES,
-  SETTINGS_NAV_ITEMS,
   isSettingsPath,
+  settingsNavItems,
   type NavItem,
 } from '@/lib/routes';
 import { replaceNavigate, useRoute } from '@/lib/router';
@@ -27,6 +27,7 @@ import { useClientsHealth } from '@/lib/use-clients-health';
 import { cn } from '@/lib/utils';
 import { AuthDialog } from '@/components/AuthModal';
 import { NotificationCenter } from '@/components/NotificationCenter';
+import { PresentationBanner } from '@/components/PresentationBanner';
 import { Button } from '@/components/ui/button';
 import { Link } from '@/components/ui/link';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
@@ -236,6 +237,7 @@ function AlertCount() {
 
 function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
   const { path } = useRoute();
+  const { isAdmin } = useAuth();
   const inSettings = isSettingsPath(path);
 
   return (
@@ -262,7 +264,7 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
               Settings
             </h2>
             <nav aria-label="Settings" className="flex flex-col gap-0.5">
-              {SETTINGS_NAV_ITEMS.map((item) => (
+              {settingsNavItems(isAdmin).map((item) => (
                 <DesktopNavLink key={item.href} item={item} />
               ))}
             </nav>
@@ -285,6 +287,7 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
 
 function MobileTopBar() {
   const { path } = useRoute();
+  const { isAdmin } = useAuth();
   const inSettings = isSettingsPath(path);
 
   if (inSettings) {
@@ -307,7 +310,7 @@ function MobileTopBar() {
           </div>
         </div>
         <nav aria-label="Settings sections" className="flex gap-1.5 overflow-x-auto border-t px-4 py-2">
-          {SETTINGS_NAV_ITEMS.map((item) => {
+          {settingsNavItems(isAdmin).map((item) => {
             const active = item.match(path);
             return (
               <Link
@@ -428,6 +431,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <DesktopSidebar onSwitchAccount={() => setAuthOpen(true)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <MobileTopBar />
+        <PresentationBanner />
         <main className="min-w-0 flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:flex lg:min-h-0 lg:flex-col lg:overflow-y-auto lg:pb-0">
           {children}
         </main>

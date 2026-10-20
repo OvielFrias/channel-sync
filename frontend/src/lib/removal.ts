@@ -1,6 +1,6 @@
 // Pure helpers for removing integrations and clients, kept free of React so they can be tested on their own.
 
-export type OrganizationRole = 'OWNER' | 'ADMIN' | 'ANALYST';
+import type { OrganizationRole } from '@/types';
 
 /** Mirrors the backend: only an organization's OWNERs and ADMINs manage its clients. Platform admin alone is not enough. */
 export function managesOrganization(organizations: { id: string; myRole: OrganizationRole | null }[] | undefined, organizationId: string | undefined): boolean {

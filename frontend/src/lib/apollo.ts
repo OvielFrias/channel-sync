@@ -1,7 +1,8 @@
-import { ApolloClient, HttpLink, InMemoryCache, Observable, from } from '@apollo/client';
+import { ApolloClient, ApolloLink, HttpLink, InMemoryCache, Observable, from } from '@apollo/client';
 import { CombinedGraphQLErrors, ServerError } from '@apollo/client/errors';
 import { SetContextLink } from '@apollo/client/link/context';
 import { ErrorLink } from '@apollo/client/link/error';
+import { handleDemoOperation } from './demoMode';
 import { graphqlUrl, readAccessToken, readRefreshToken, refreshSession } from './session';
 
 const SKIP_REFRESH = new Set(['Login', 'Signup', 'Refresh', 'Logout']);
@@ -45,7 +46,9 @@ function createLink() {
       return () => subscription?.unsubscribe();
     });
   });
-  return from([refresh, auth, http]);
+  // First, so presentation mode answers from sample data before anything reaches the server.
+  const demo = new ApolloLink((operation, forward) => handleDemoOperation(operation, forward));
+  return from([demo, refresh, auth, http]);
 }
 
 export function createApolloClient() {

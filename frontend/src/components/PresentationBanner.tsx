@@ -1,20 +1,34 @@
-import { useDemoMode } from '../context/DemoModeContext';
-import { DEMO_BLOCKED_MESSAGE } from '../lib/demoMode';
+import { MonitorPlay } from 'lucide-react';
+import { useDemoMode } from '@/context/DemoModeContext';
+import { DEMO_BLOCKED_MESSAGE } from '@/lib/demoMode';
+import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
 
-/** A thin strip across the top while presentation mode is on, with a one-click way out. */
+/** A thin strip above the page while presentation mode is on, with a one-click way out. */
 export function PresentationBanner() {
   const { on, setOn, blocked } = useDemoMode();
   if (!on) return null;
   return (
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#a56bff]/40 bg-[#a56bff]/10 px-3 py-1.5 text-xs text-[#caa0ff]">
-      <span className="flex items-center gap-2 font-semibold">
-        <span className="h-2 w-2 rounded-full bg-[#a56bff]" />
-        Presentation mode — sample data
-        {blocked && <span className="font-normal text-[#ffd08a]">{DEMO_BLOCKED_MESSAGE}</span>}
+    <div
+      role="status"
+      className={cn(
+        'flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b px-4 py-2 text-xs transition-colors sm:px-6 lg:px-8',
+        blocked ? 'bg-warning/10 text-warning' : 'bg-muted/50 text-foreground',
+      )}
+    >
+      <span className="flex items-center gap-2">
+        <MonitorPlay className="size-4 shrink-0" aria-hidden />
+        {blocked ? (
+          <span className="font-medium">{DEMO_BLOCKED_MESSAGE}</span>
+        ) : (
+          <span>
+            <span className="font-medium">Presentation mode:</span> showing sample data. Changes are turned off.
+          </span>
+        )}
       </span>
-      <button type="button" onClick={() => setOn(false)} className="rounded-md border border-[#a56bff]/40 px-2 py-0.5 font-semibold hover:bg-[#a56bff]/20">
+      <Button variant="outline" size="sm" className="h-7" onClick={() => setOn(false)}>
         Turn off
-      </button>
+      </Button>
     </div>
   );
 }

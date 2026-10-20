@@ -1,28 +1,37 @@
-import type { ReactNode } from 'react';
-import { ROUTES, SETTINGS_NAV_ITEMS } from '@/lib/routes';
-import { useRoute } from '@/lib/router';
+import { useEffect, type ReactNode } from 'react';
+import { useAuth } from '@/context/AuthContext';
+import { ROUTES, settingsNavItems } from '@/lib/routes';
+import { replaceNavigate, useRoute } from '@/lib/router';
 import { Page } from '@/components/ui/page-layout';
 import { ConnectionsView } from './integrations/ConnectionsView';
+import { MetaAppView } from './settings/MetaAppView';
+import { PresentationView } from './settings/PresentationView';
 
 const SECTION_COMPONENTS: Record<string, () => ReactNode> = {
   [ROUTES.connections]: () => <ConnectionsView />,
+  [ROUTES.metaApp]: () => <MetaAppView />,
+  [ROUTES.presentation]: () => <PresentationView />,
 };
 
 /**
  * Settings view shell: renders the active settings page mapped from
  * `SETTINGS_NAV_ITEMS`. The left sidebar (desktop) or top header (mobile)
- * hosts the settings navigation. Connections is the only section today.
+ * hosts the settings navigation. `/settings` opens Connections for platform
+ * admins and Presentation for everyone else; a section the user cannot open
+ * falls back the same way.
  */
 export function SettingsView() {
   const { path } = useRoute();
-  const activeItem =
-    SETTINGS_NAV_ITEMS.find((item) => item.match(path)) ?? SETTINGS_NAV_ITEMS[0];
-  const Component =
-    (activeItem && SECTION_COMPONENTS[activeItem.href]) ?? (() => <ConnectionsView />);
+  const { isAdmin } = useAuth();
+  const matched =
+    path === ROUTES.settings && !isAdmin
+      ? undefined
+      : settingsNavItems(isAdmin).find((item) => item.match(path));
+  const fallback = isAdmin ? ROUTES.connections : ROUTES.presentation;
 
-  return (
-    <Page className="lg:flex-none">
-      {Component()}
-    </Page>
-  );
+  useEffect(() => {
+    if (!matched) replaceNavigate(fallback);
+  }, [matched, fallback]);
+
+  return <Page className="lg:flex-none">{SECTION_COMPONENTS[matched?.href ?? fallback]()}</Page>;
 }

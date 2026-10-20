@@ -4,6 +4,7 @@ import {
   SETTINGS_NAV_ITEMS,
   isConnectionsPath,
   isSettingsPath,
+  settingsNavItems,
   validateSafeNextPath,
 } from './routes';
 
@@ -73,13 +74,24 @@ describe('isSettingsPath', () => {
 });
 
 describe('SETTINGS_NAV_ITEMS', () => {
-  it('defines Connections as the sole entry', () => {
-    expect(SETTINGS_NAV_ITEMS).toHaveLength(1);
+  // Narrowed from "Connections is the sole entry": the redesign-integration port adds
+  // Meta app and Presentation after it. Connections stays first and keeps its aliases.
+  it('defines Connections first, then Meta app and Presentation', () => {
+    expect(SETTINGS_NAV_ITEMS.map((item) => item.label)).toEqual(['Connections', 'Meta app', 'Presentation']);
     const [connections] = SETTINGS_NAV_ITEMS;
     expect(connections.label).toBe('Connections');
     expect(connections.href).toBe(ROUTES.connections);
     expect(connections.match('/settings/connections')).toBe(true);
     expect(connections.match('/settings')).toBe(true);
     expect(connections.match('/integrations')).toBe(true);
+  });
+
+  it('hides admin-only sections from non-admins', () => {
+    expect(settingsNavItems(true).map((item) => item.href)).toEqual([
+      ROUTES.connections,
+      ROUTES.metaApp,
+      ROUTES.presentation,
+    ]);
+    expect(settingsNavItems(false).map((item) => item.href)).toEqual([ROUTES.connections, ROUTES.presentation]);
   });
 });

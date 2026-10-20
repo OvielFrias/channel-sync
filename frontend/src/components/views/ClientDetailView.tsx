@@ -5,14 +5,19 @@ import {
   GET_CLIENT_NOTES,
   GET_CLIENT_OVERVIEW,
   GET_INTEGRATIONS,
+  GET_ORGANIZATIONS,
+  DELETE_CLIENT,
   DELETE_CLIENT_NOTE,
 } from '@/lib/graphql';
-import { replaceNavigate } from '@/lib/router';
+import { clientRemovalNotes, managesOrganization } from '@/lib/removal';
+import { ROUTES } from '@/lib/routes';
+import { navigate, replaceNavigate } from '@/lib/router';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
 import { evaluateHealth } from '@/lib/client-health';
 import { cn } from '@/lib/utils';
-import type { Client, ClientNote, ClientOverview, HealthStatus, Integration } from '@/types';
+import type { Client, ClientNote, ClientOverview, HealthStatus, Integration, Organization } from '@/types';
+import { ConfirmRemoveDialog } from '@/components/ConfirmRemoveDialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Link } from '@/components/ui/link';
 import { Page } from '@/components/ui/page-layout';
@@ -125,12 +130,17 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   });
   const notes = notesQuery.data?.clientNotes ?? [];
 
+  const { data: orgsData } = useQuery<{ organizations: Organization[] }>(GET_ORGANIZATIONS);
+  const canDelete = managesOrganization(orgsData?.organizations, client?.organizationId);
+
   // Mutations
   const [deleteNote] = useMutation(DELETE_CLIENT_NOTE);
+  const [deleteClient] = useMutation(DELETE_CLIENT, { refetchQueries: [GET_CLIENTS] });
 
   // Dialogs
   const [connectOpen, setConnectOpen] = useState(false);
   const [timezoneOpen, setTimezoneOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [noteDialog, setNoteDialog] = useState<{ note: ClientNote | null } | null>(null);
 
   // Health evaluation derived from real totals using shared rules
@@ -151,6 +161,18 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
     } catch (err: any) {
       setNotice(`Error: ${err.message}`);
     }
+  };
+
+  const handleDeleteClient = async () => {
+    if (!client) return;
+    await deleteClient({
+      variables: { id: client.id, confirmName: client.name },
+      update: (cache) => {
+        cache.evict({ id: cache.identify({ __typename: 'Client', id: client.id }) });
+        cache.gc();
+      },
+    });
+    navigate(ROUTES.clients);
   };
 
   // Loading skeleton
@@ -204,6 +226,8 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         onSelectTab={(tab) => updateSearch({ tab })}
         onConnectPlatform={() => setConnectOpen(true)}
         onOpenTimezone={() => setTimezoneOpen(true)}
+        canDelete={canDelete}
+        onDeleteClient={() => setDeleteOpen(true)}
       />
 
       {/* Inline overview errors */}
@@ -323,6 +347,17 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
             await clientsQuery.refetch();
             await overviewQuery.refetch();
           }}
+        />
+      )}
+
+      {deleteOpen && (
+        <ConfirmRemoveDialog
+          title={`Delete ${client.name}?`}
+          notes={clientRemovalNotes(integrations.length, shopifyIntegrations.length > 0)}
+          confirmLabel="Delete client"
+          typeToConfirm={client.name}
+          onConfirm={handleDeleteClient}
+          onClose={() => setDeleteOpen(false)}
         />
       )}
 

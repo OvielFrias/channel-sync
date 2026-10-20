@@ -66,6 +66,7 @@ export const GET_CLIENTS = gql`
   query GetClients($limit: Int, $after: ID) {
     clients(limit: $limit, after: $after) {
       id
+      organizationId
       name
       reportingTimezone
     }
@@ -246,6 +247,28 @@ export const CREATE_INTEGRATION = gql`
   }
 `;
 
+export const DELETE_INTEGRATION = gql`
+  mutation DeleteIntegration($id: ID!) {
+    deleteIntegration(id: $id)
+  }
+`;
+
+export const DELETE_CLIENT = gql`
+  mutation DeleteClient($id: ID!, $confirmName: String!) {
+    deleteClient(id: $id, confirmName: $confirmName)
+  }
+`;
+
+export const GET_ORGANIZATIONS = gql`
+  query GetOrganizations {
+    organizations {
+      id
+      name
+      myRole
+    }
+  }
+`;
+
 export const SET_INTEGRATION_ENABLED = gql`
   mutation SetIntegrationEnabled($id: ID!, $enabled: Boolean!) {
     setIntegrationEnabled(id: $id, enabled: $enabled) {
@@ -332,7 +355,35 @@ export const GET_META_CONNECTION = gql`
       connected
       name
       updatedAt
+      expiresAt
     }
+  }
+`;
+
+export const GET_APP_SETTINGS = gql`
+  query GetAppSettings {
+    appSettings {
+      metaAppId
+      hasMetaAppSecret
+      metaRedirectUri
+    }
+  }
+`;
+
+export const UPDATE_META_APP_SETTINGS = gql`
+  mutation UpdateMetaAppSettings($appId: String!, $appSecret: String) {
+    updateMetaAppSettings(appId: $appId, appSecret: $appSecret) {
+      metaAppId
+      hasMetaAppSecret
+      metaRedirectUri
+    }
+  }
+`;
+
+/** Returns the Facebook login URL; the callback lands on /settings/connections?meta=…. */
+export const START_META_OAUTH = gql`
+  mutation StartMetaOAuth {
+    startMetaOAuth
   }
 `;
 
@@ -342,6 +393,7 @@ export const CONNECT_META = gql`
       connected
       name
       updatedAt
+      expiresAt
     }
   }
 `;

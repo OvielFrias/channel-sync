@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { ChevronDown, Plus } from 'lucide-react';
-import { GET_ALL_INTEGRATIONS, GET_CLIENTS } from '@/lib/graphql';
+import { GET_ALL_INTEGRATIONS, GET_CLIENTS, GET_META_CONNECTION, GET_ORGANIZATIONS } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
 import { navigate, replaceNavigate } from '@/lib/router';
 import { ROUTES } from '@/lib/routes';
+import { metaTokenExpiry } from '@/lib/meta-connection';
+import { managesOrganization } from '@/lib/removal';
 import { cn } from '@/lib/utils';
-import type { Client, Integration } from '@/types';
+import type { Client, Integration, MetaConnection, Organization } from '@/types';
 import { Button } from '@/components/ui/button';
 import { MetaConnectionSection } from '@/components/MetaConnectionSection';
 import { ConnectPlatformDialog } from '@/components/views/clients/connect-platform-dialog';
@@ -36,9 +38,27 @@ function shopifyErrorMessage(reason: string): string {
   }
 }
 
-/** Banner derived from the OAuth return query string, before it is stripped. */
+/** Human-readable message for each `?meta=error&reason=` code. */
+function metaErrorMessage(reason: string): string {
+  switch (reason) {
+    case 'state':
+      return 'The Facebook sign-in link expired or was already used. Try Connect with Facebook again.';
+    case 'denied':
+      return 'Facebook sign-in was cancelled or the permissions were declined. Try again and allow ads access.';
+    case 'exchange':
+      return 'Meta did not accept the sign-in. Check the App ID and App Secret in Settings → Meta app, then try again.';
+    default:
+      return 'Meta could not finish connecting. Try Connect with Facebook again.';
+  }
+}
+
+/** Banner derived from an OAuth return query string, before it is stripped. */
 function bannerFromLocation(): Banner | null {
   const params = new URLSearchParams(window.location.search);
+  const meta = params.get('meta');
+  if (meta === 'connected') return { tone: 'success', text: 'Meta connected. Ad data will sync on the next run.' };
+  if (meta) return { tone: 'error', text: metaErrorMessage(params.get('reason') ?? '') };
+
   const result = params.get('shopify');
   if (!result) return null;
 
@@ -79,6 +99,11 @@ export function ConnectionsView() {
     refetch: refetchIntegrations,
   } = useQuery<{ allIntegrations: Integration[] }>(GET_ALL_INTEGRATIONS);
 
+  const { data: orgsData } = useQuery<{ organizations: Organization[] }>(GET_ORGANIZATIONS);
+  const { data: metaData } = useQuery<{ metaConnection: MetaConnection }>(GET_META_CONNECTION, {
+    skip: !isAdmin,
+  });
+
   const clients = clientsData?.clients ?? [];
   const integrations = useMemo(() => integrationsData?.allIntegrations ?? [], [integrationsData]);
 
@@ -101,7 +126,8 @@ export function ConnectionsView() {
   // The banner was derived on mount; refetch once and drop the query string.
   useEffect(() => {
     if (handledReturn.current) return;
-    if (!new URLSearchParams(window.location.search).get('shopify')) return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.get('shopify') && !params.get('meta')) return;
     handledReturn.current = true;
     void refetchIntegrations();
     replaceNavigate(ROUTES.connections);
@@ -111,6 +137,10 @@ export function ConnectionsView() {
     (integration) => integration.connectionStatus !== 'connected',
   ).length;
   const allConnected = integrations.length > 0 && needsAction === 0;
+  const metaExpiring = metaTokenExpiry(metaData?.metaConnection) !== null;
+  const organizationOf = new Map(clients.map((client) => [client.id, client.organizationId]));
+  const canRemove = (integration: Integration) =>
+    managesOrganization(orgsData?.organizations, organizationOf.get(integration.clientId));
 
   const handleSaved = (message: string) => {
     setDialog(null);
@@ -174,7 +204,7 @@ export function ConnectionsView() {
         <p className="text-sm text-destructive">Could not load clients: {clientsError.message}</p>
       )}
 
-      <details open={!allConnected} className="group rounded-xl border bg-card">
+      <details open={!allConnected || metaExpiring} className="group rounded-xl border bg-card">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
           <span className="min-w-0">
             <span className="block text-sm font-medium">Agency setup</span>
@@ -183,8 +213,10 @@ export function ConnectionsView() {
                 ? 'Checking agency connections…'
                 : integrationsLoading || clientsLoading
                   ? 'Loading connections…'
-                  : allConnected
-                    ? 'All connections are ready.'
+                  : metaExpiring
+                    ? 'The Meta token needs reconnecting.'
+                    : allConnected
+                      ? 'All connections are ready.'
                     : integrations.length === 0
                       ? 'Connect the agency accounts used for every client.'
                       : `${needsAction} connection${needsAction === 1 ? '' : 's'} need action.`}
@@ -231,6 +263,7 @@ export function ConnectionsView() {
         onViewData={(integration) => navigate(ROUTES.clientDetail(integration.clientId))}
         onFinishSetup={finishSetup}
         onChanged={() => refetchIntegrations()}
+        canRemove={canRemove}
       />
     </>
   );

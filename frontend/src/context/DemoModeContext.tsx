@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useApolloClient } from '@apollo/client/react';
-import { DEMO_BLOCKED_EVENT, isDemoMode, storeDemoMode } from '../lib/demoMode';
+import { DEMO_BLOCKED_EVENT, isDemoMode, storeDemoMode } from '@/lib/demoMode';
 
 interface DemoModeContextType {
   on: boolean;
@@ -9,7 +9,8 @@ interface DemoModeContextType {
   blocked: boolean;
 }
 
-const DemoModeContext = createContext<DemoModeContextType | undefined>(undefined);
+// Outside the provider (isolated component tests) presentation mode reads as off.
+const DemoModeContext = createContext<DemoModeContextType>({ on: false, setOn: () => {}, blocked: false });
 
 // Per browser: the flag lives in localStorage, so it only changes the presenter's own screen.
 export function DemoModeProvider({ children }: { children: ReactNode }) {
@@ -39,7 +40,5 @@ export function DemoModeProvider({ children }: { children: ReactNode }) {
 }
 
 export function useDemoMode() {
-  const ctx = useContext(DemoModeContext);
-  if (!ctx) throw new Error('useDemoMode must be used within a DemoModeProvider');
-  return ctx;
+  return useContext(DemoModeContext);
 }
