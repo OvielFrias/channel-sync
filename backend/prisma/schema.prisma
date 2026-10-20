@@ -183,8 +183,22 @@ model MetaConnection {
   encryptedAccessToken String
   // The system user's name as Meta reports it, shown in the app.
   name                 String
+  // When the token stops working. Null for system user tokens, which do not expire.
+  expiresAt            DateTime?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
+}
+
+// Settings for the whole install, one row. They live here rather than in env so an
+// admin can enter the Meta app credentials in the UI. The secret is encrypted at rest
+// and never exposed by GraphQL.
+model AppSetting {
+  id                     String   @id @default("instance")
+  metaAppId              String?
+  encryptedMetaAppSecret String?
+  // Facebook Login for Business uses a configuration ID instead of scopes.
+  metaLoginConfigId      String?
+  updatedAt              DateTime @updatedAt
 }
 
 enum ClientNoteType {

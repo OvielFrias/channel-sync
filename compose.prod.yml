@@ -2,6 +2,7 @@ name: channelsync-production
 
 services:
   backend:
+    image: ${CHANNELSYNC_BACKEND_IMAGE:-ghcr.io/tonesdev/channel-sync-backend:${CHANNELSYNC_VERSION:-latest}}
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -19,6 +20,7 @@ services:
     init: true
 
   frontend:
+    image: ${CHANNELSYNC_FRONTEND_IMAGE:-ghcr.io/tonesdev/channel-sync-frontend:${CHANNELSYNC_VERSION:-latest}}
     build:
       context: ./frontend
       dockerfile: Dockerfile
@@ -29,5 +31,26 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Optional TLS proxy, enabled with COMPOSE_PROFILES=caddy. Skip it if you run your own proxy.
+  caddy:
+    profiles: [caddy]
+    image: caddy:2-alpine
+    environment:
+      CHANNELSYNC_DOMAIN: ${CHANNELSYNC_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./caddy/Caddyfile.${CHANNELSYNC_MODE:-single}:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   production-data:
+  caddy-data:
+  caddy-config:

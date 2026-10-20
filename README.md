@@ -116,6 +116,11 @@ To populate sample clients (*Move Fwd Brand A*, *Urban Apparel Co*, *Keto Snacks
 
 ---
 
+## Self-hosting
+
+Run your own copy on a VPS with automatic HTTPS, using your own Meta app:
+see [SELF_HOSTING.md](SELF_HOSTING.md).
+
 ## Features & UI Testing Capabilities
 
 The prototype UI provides dedicated screens to verify all backend connectors, stubs, and models:

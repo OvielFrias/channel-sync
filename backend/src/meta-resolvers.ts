@@ -1,9 +1,10 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, admin, badInput, clientScope, forbidden, managedClient, managedClientScope } from './access.js';
+import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient, managedClientScope } from './access.js';
 import { importMetrics } from './services/metric-import.js';
 import { getMetaAdsInsights } from './services/meta-ads.js';
 import { fetchDailyInsights, linkMetaAdAccount, listMetaAdAccounts, saveMetaToken } from './services/meta-insights.js';
+import { buildMetaAuthorizeUrl } from './services/meta-oauth.js';
 import { safeIntegration } from './client-resolvers.js';
 import { META_METRICS, metaDailyBatch, type MetaDailyInput, type MetaDayValues } from './services/meta-metric-mapping.js';
 import { addDays, closedDayRange, localMidnightInstant, storeDate } from './services/shopify-daily.js';
@@ -12,7 +13,7 @@ import { decimalText } from './shopify-resolvers.js';
 // Purchases credited up to 7 days after a click or 1 day after a view (Sept 28 decision).
 const ATTRIBUTION_KEY = 'purchase:7d-click:1d-view:impression-time';
 // Re-pulling the last 7 closed days lets late-credited conversions update the days they belong to.
-const DEFAULT_SYNC_DAYS = 7;
+const DEFAULT_SYNC_DAYS = 30;
 const MAX_SYNC_DAYS = 60;
 // 45 days x 11 metrics stays under importMetrics' 500-observation batch cap.
 const DAYS_PER_BATCH = 45;
@@ -20,7 +21,7 @@ const DAYS_PER_BATCH = 45;
 const TODAY_CACHE_MS = 5 * 60_000;
 
 const num = (text?: string) => (text == null || text === '' ? null : Number(text));
-const ratio = (top: number | null, bottom: number | null, times = 1) => (top != null && bottom ? (top / bottom) * times : null);
+export const ratio = (top: number | null, bottom: number | null, times = 1) => (top != null && bottom ? (top / bottom) * times : null);
 
 /** One day's values as decimal text, plus ratios calculated here and never stored. Null when a divisor is missing or zero. */
 function dayStats(day: string, currency: string | null, values: MetaDayValues, isPartial: boolean) {
@@ -33,6 +34,23 @@ function dayStats(day: string, currency: string | null, values: MetaDayValues, i
     costPerAddToCart: ratio(spend, num(values.addsToCart)), costPerCheckout: ratio(spend, num(values.checkoutsInitiated)),
   };
 }
+/** Stored real (non-mock) closed days for one Meta integration, with ratios calculated on read. Caller checks access and the range. */
+export async function storedMetaDays(integration: { id: string; currency: string | null }, from: string, to: string) {
+  const rows = await prisma.metric.findMany({
+    where: { integrationId: integration.id, granularity: 'day', isMock: false,
+      metricKey: { in: META_METRICS.map(([key]) => key) }, attributionKey: { in: [ATTRIBUTION_KEY, 'none'] },
+      currency: { in: ['', integration.currency ?? ''] }, sourceKey: { gte: 'day:' + from, lte: 'day:' + to } },
+    orderBy: { sourceKey: 'asc' }, take: META_METRICS.length * 367,
+  });
+  const fieldFor = new Map<string, keyof MetaDayValues>(META_METRICS);
+  const days = new Map<string, MetaDayValues>();
+  for (const row of rows) {
+    const day = row.sourceKey.slice('day:'.length);
+    days.set(day, { ...days.get(day), [fieldFor.get(row.metricKey)!]: decimalText(row.valueScaled, row.scale) });
+  }
+  return [...days].map(([day, values]) => dayStats(day, integration.currency, values, false));
+}
+
 const todayCache = new Map<string, { day: string; at: number; stats: ReturnType<typeof dayStats> }>();
 
 // Members of the integration's client, or admins, may read it.
@@ -117,8 +135,11 @@ export const metaQueries = {
   // Whether the agency token is set, and as whom. Never returns the token.
   metaConnection: async (_: unknown, __: unknown, ctx: Context) => {
     await admin(ctx);
-    const connection = await prisma.metaConnection.findUnique({ where: { id: 'agency' }, select: { name: true, updatedAt: true } });
-    return { connected: !!connection, name: connection?.name ?? null, updatedAt: connection?.updatedAt.toISOString() ?? null };
+    const connection = await prisma.metaConnection.findUnique({ where: { id: 'agency' }, select: { name: true, updatedAt: true, expiresAt: true } });
+    return {
+      connected: !!connection, name: connection?.name ?? null,
+      updatedAt: connection?.updatedAt.toISOString() ?? null, expiresAt: connection?.expiresAt?.toISOString() ?? null,
+    };
   },
 
   // Ad accounts the agency token can read, for linking to clients.
@@ -130,24 +151,8 @@ export const metaQueries = {
   // Stored closed days for a date range (account dates, inclusive).
   metaDailyStats: async (_: unknown, args: { integrationId: string; from: string; to: string }, ctx: Context) => {
     const integration = await readableIntegration(ctx, args.integrationId);
-    const isDate = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text);
-    if (!isDate(args.from) || !isDate(args.to) || args.from > args.to
-        || Date.parse(args.to) - Date.parse(args.from) > 366 * 86_400_000) {
-      return badInput('from and to must be YYYY-MM-DD dates, from <= to, at most 366 days apart');
-    }
-    const rows = await prisma.metric.findMany({
-      where: { integrationId: integration.id, granularity: 'day', isMock: false,
-        metricKey: { in: META_METRICS.map(([key]) => key) }, attributionKey: { in: [ATTRIBUTION_KEY, 'none'] },
-        currency: { in: ['', integration.currency ?? ''] }, sourceKey: { gte: 'day:' + args.from, lte: 'day:' + args.to } },
-      orderBy: { sourceKey: 'asc' }, take: META_METRICS.length * 367,
-    });
-    const fieldFor = new Map<string, keyof MetaDayValues>(META_METRICS);
-    const days = new Map<string, MetaDayValues>();
-    for (const row of rows) {
-      const day = row.sourceKey.slice('day:'.length);
-      days.set(day, { ...days.get(day), [fieldFor.get(row.metricKey)!]: decimalText(row.valueScaled, row.scale) });
-    }
-    return [...days].map(([day, values]) => dayStats(day, integration.currency, values, false));
+    dayRange(args.from, args.to);
+    return storedMetaDays(integration, args.from, args.to);
   },
 
   // Today's numbers straight from Meta. Never written to the database: today keeps changing until it ends.
@@ -168,16 +173,25 @@ export const metaQueries = {
 };
 
 export const metaMutations = {
+  // The Facebook login dialog URL. The browser is sent to it, and Facebook returns to /meta/callback.
+  startMetaOAuth: async (_: unknown, __: unknown, ctx: Context) => {
+    await admin(ctx);
+    return buildMetaAuthorizeUrl();
+  },
+
   // Write-only: the token is checked with Meta, stored encrypted, and never read back.
   connectMeta: async (_: unknown, args: { accessToken: string }, ctx: Context) => {
     await admin(ctx);
     const token = args.accessToken.trim();
     if (!token || token.length > 1000) return badInput('Paste the system user token');
     const connection = await saveMetaToken(token);
-    return { connected: true, name: connection.name, updatedAt: connection.updatedAt.toISOString() };
+    return { connected: true, name: connection.name, updatedAt: connection.updatedAt.toISOString(), expiresAt: null };
   },
 
+  // The agency token reads every account it can see, so only a platform admin may point it at a client.
+  // Owning the client is not enough: any signed-up user can own an organization.
   linkMetaAdAccount: async (_: unknown, args: { clientId: string; adAccountId: string }, ctx: Context) => {
+    await admin(ctx);
     await managedClient(ctx, args.clientId);
     const integration = await linkMetaAdAccount(args.clientId, args.adAccountId);
     return prisma.integration.findUniqueOrThrow({ where: { id: integration.id }, select: safeIntegration });

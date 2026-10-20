@@ -21,6 +21,14 @@ export function timezone(value: string): string {
   return value;
 }
 
+// Inclusive YYYY-MM-DD day range for stored daily stats, at most 366 days apart.
+export function dayRange(from: string, to: string): void {
+  const isDate = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text);
+  if (!isDate(from) || !isDate(to) || from > to || Date.parse(to) - Date.parse(from) > 366 * 86_400_000) {
+    badInput('from and to must be YYYY-MM-DD dates, from <= to, at most 366 days apart');
+  }
+}
+
 export const platforms = ['shopify', 'meta_ads'] as const;
 export function platform(value: string): string {
   if (!platforms.includes(value as typeof platforms[number])) return badInput('Unsupported platform');

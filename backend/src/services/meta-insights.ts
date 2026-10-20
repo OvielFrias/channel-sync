@@ -4,7 +4,7 @@ import { decryptSecret, encryptSecret } from './secret-box.js';
 import type { MetaDayValues } from './meta-metric-mapping.js';
 
 // Pin the Graph API version so Meta schema changes arrive only when we bump it.
-const META_GRAPH_VERSION = 'v26.0';
+export const META_GRAPH_VERSION = 'v26.0';
 const INSIGHT_FIELDS = 'spend,impressions,clicks,inline_link_clicks,reach,actions,action_values,account_currency';
 
 interface MetaAction { action_type: string; value: string }
@@ -44,7 +44,7 @@ async function graphPages<T>(first: URL, token: string): Promise<T[]> {
 // One agency system-user token reads every client ad account shared with the agency's Business portfolio.
 async function agencyToken(): Promise<string> {
   const connection = await prisma.metaConnection.findUnique({ where: { id: 'agency' } });
-  if (!connection) throw new Error('Meta is not connected yet: an admin must add the Meta token on the Meta Ads page');
+  if (!connection) throw new Error('Meta is not connected yet: an admin must connect Meta in Settings');
   return decryptSecret(connection.encryptedAccessToken);
 }
 
@@ -72,13 +72,16 @@ export async function fetchDailyInsights(integrationId: string, since: string, u
   } }));
 }
 
-/** Checks the agency token with Meta, then stores it encrypted, replacing any earlier one. */
-export async function saveMetaToken(accessToken: string) {
+/**
+ * Checks the agency token with Meta, then stores it encrypted, replacing any earlier one.
+ * `expiresAt` is null for system user tokens, which do not expire.
+ */
+export async function saveMetaToken(accessToken: string, expiresAt: Date | null = null) {
   const { name } = await graphGet<{ name: string }>(graphUrl('me', { fields: 'name' }), accessToken);
-  const encryptedAccessToken = encryptSecret(accessToken);
+  const data = { encryptedAccessToken: encryptSecret(accessToken), name, expiresAt };
   return prisma.metaConnection.upsert({
-    where: { id: 'agency' }, create: { encryptedAccessToken, name }, update: { encryptedAccessToken, name },
-    select: { name: true, updatedAt: true },
+    where: { id: 'agency' }, create: data, update: data,
+    select: { name: true, updatedAt: true, expiresAt: true },
   });
 }
 

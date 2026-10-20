@@ -2,6 +2,7 @@ import { clientQueries, clientMutations, integrationResolvers } from './client-r
 import { shopifyQueries, shopifyMutations } from './shopify-resolvers.js';
 import { metaQueries, metaMutations } from './meta-resolvers.js';
 import { organizationQueries, organizationMutations } from './organization-resolvers.js';
+import { settingsQueries, settingsMutations } from './settings-resolvers.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
 import {
@@ -51,6 +52,7 @@ export const resolvers = {
     ...shopifyQueries,
     ...metaQueries,
     ...organizationQueries,
+    ...settingsQueries,
     me: async (_: unknown, __: unknown, ctx: Context) => {
       if (!ctx.userId) return null;
       const u = await prisma.user.findUnique({ where: { id: ctx.userId } });
@@ -72,11 +74,17 @@ export const resolvers = {
     ...shopifyMutations,
     ...metaMutations,
     ...organizationMutations,
+    ...settingsMutations,
     signup: async (_: unknown, args: { email: string; password: string }) => {
       if (!emailRe.test(args.email)) throw new GraphQLError('Invalid email');
       if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
       const exists = await prisma.user.findUnique({ where: { email: args.email } });
       if (exists) throw new GraphQLError('Email taken');
+      // In production, signup only creates the first account (the operator then promotes it to admin)
+      // unless ALLOW_PUBLIC_SIGNUP=true. Everyone after that is added by an admin.
+      if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PUBLIC_SIGNUP !== 'true' && await prisma.user.count() > 0) {
+        throw new GraphQLError('Sign-up is closed. Ask an admin for an account.', { extensions: { code: 'FORBIDDEN' } });
+      }
       const user = await prisma.user.create({
         data: { role: 'USER', email: args.email, passwordHash: await hashPassword(args.password) },
       });

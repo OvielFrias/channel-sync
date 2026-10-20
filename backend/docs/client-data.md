@@ -26,8 +26,12 @@ Provider account IDs remain unique globally. Until the application has verified
 provider-account ownership, createIntegration is restricted to a platform ADMIN
 who also manages the target client's organization. An ordinary organization
 manager cannot reserve an account. Duplicate account bindings return a generic
-FORBIDDEN error without exposing another organization's binding. Shopify's local
-shopify:register command remains trusted operator provisioning. New self-service
+FORBIDDEN error without exposing another organization's binding. Shopify stores are
+bound by registerShopifyStore (OWNER or ADMIN of the client's organization) or the
+trusted operator command shopify:register. Store ownership is proven only at install,
+when the store owner approves the organization's own app and the callback is signed
+with that app's secret; until then a registration only reserves the domain (see
+docs/shopify-connector.md). New self-service
 connector flows (including Meta #30) must prove account ownership with credentials
 scoped to the organization before creating a binding.
 

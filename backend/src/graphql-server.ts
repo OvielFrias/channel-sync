@@ -1,0 +1,75 @@
+import http from 'node:http';
+import type { ApolloServer } from '@apollo/server';
+import { HeaderMap } from '@apollo/server';
+import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
+import { frontendOrigin } from './services/public-url.js';
+import { userIdFromAuthHeader, type Context } from './context.js';
+
+// Apollo's standalone server allows every origin and cannot be configured, so this
+// serves GraphQL itself to let FRONTEND_ORIGIN restrict browser access.
+const MAX_BODY_BYTES = 50 * 1024 * 1024;
+
+/** CORS response headers for a request from `origin`. Empty when that origin may not call the API. */
+export function corsHeaders(origin: string | undefined): Record<string, string> {
+  const allowed = frontendOrigin();
+  // Unset keeps the open behavior that dev and single-box mode rely on.
+  if (!allowed) return { 'Access-Control-Allow-Origin': '*' };
+  if (origin !== allowed) return { Vary: 'Origin' };
+  return { 'Access-Control-Allow-Origin': allowed, Vary: 'Origin' };
+}
+
+async function readBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw Object.assign(new Error('Request body too large'), { status: 413 });
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return undefined;
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw Object.assign(new Error('Request body must be JSON'), { status: 400 }); }
+}
+
+export async function startGraphQLServer(server: ApolloServer<Context>, port: number): Promise<{ url: string; httpServer: http.Server }> {
+  const httpServer = http.createServer(async (req, res) => {
+    const cors = corsHeaders(req.headers.origin);
+    for (const [name, value] of Object.entries(cors)) res.setHeader(name, value);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Methods': 'GET, POST',
+        'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] ?? 'authorization, content-type',
+        'Access-Control-Max-Age': '600',
+      }).end();
+      return;
+    }
+    try {
+      const headers = new HeaderMap();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
+      }
+      const response = await server.executeHTTPGraphQLRequest({
+        httpGraphQLRequest: {
+          method: (req.method ?? 'GET').toUpperCase(), headers,
+          search: new URL(req.url ?? '/', 'http://localhost').search,
+          body: req.method === 'POST' ? await readBody(req) : undefined,
+        },
+        context: async () => ({ userId: userIdFromAuthHeader(req.headers.authorization) }),
+      });
+      for (const [key, value] of response.headers) res.setHeader(key, value);
+      res.statusCode = response.status || 200;
+      if (response.body.kind === 'complete') return void res.end(response.body.string);
+      for await (const chunk of response.body.asyncIterator) res.write(chunk);
+      res.end();
+    } catch (error) {
+      const status = (error as { status?: number }).status ?? 500;
+      if (status === 500) console.error('GraphQL request failed:', error);
+      res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(status === 500 ? 'Internal server error' : (error as Error).message);
+    }
+  });
+  server.addPlugin(ApolloServerPluginDrainHttpServer({ httpServer }));
+  await server.start();
+  await new Promise<void>(resolve => httpServer.listen(port, resolve));
+  const address = httpServer.address();
+  return { url: `http://localhost:${typeof address === 'object' && address ? address.port : port}/`, httpServer };
+}

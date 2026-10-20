@@ -86,15 +86,15 @@ set_key JWT_REFRESH_TTL_DAYS '"7"'
 set_key PORT '"4000"'
 set_key ALLOW_DEMO_SEED '"true"' "Local demo setup only. Public deployments must not enable seeding."
 set_key FRONTEND_ORIGIN '"http://localhost:5173"' \
-  "Not read anywhere in the code today. Kept so CORS config has a home later."
+  "The one web origin allowed to call the API, and where OAuth callbacks send the browser back. Empty allows any origin."
 
 set_key CREDENTIAL_ENCRYPTION_KEY "\"$(openssl rand -base64 32)\"" \
   "32 random bytes, base64. src/services/secret-box.ts throws unless the decoded key is 32 bytes."
 
-set_key SHOPIFY_OAUTH_PUBLIC_URL '""' \
-  "Public HTTPS URL that reaches SHOPIFY_OAUTH_PORT, e.g. a cloudflared tunnel."
+set_key API_PUBLIC_URL '""' \
+  "Public HTTPS URL that reaches SHOPIFY_OAUTH_PORT, e.g. a cloudflared tunnel. OAuth redirect URIs are built from it. (SHOPIFY_OAUTH_PUBLIC_URL is the older name.)"
 set_key SHOPIFY_OAUTH_PORT '"4001"' \
-  "Leave SHOPIFY_OAUTH_PUBLIC_URL empty to run without the Shopify install server."
+  "Leave API_PUBLIC_URL empty to run without the OAuth callback server."
 
 {
   echo

@@ -1,0 +1,40 @@
+import type { Prisma } from '../../generated/client.js';
+import { prisma } from '../prisma.js';
+import { decryptSecret } from './secret-box.js';
+import { isValidShopDomain } from './shopify-oauth.js';
+
+/**
+ * Best effort: asks each matching Shopify store to drop ChannelSync's access token before
+ * the rows are deleted. A failure is logged (never the token) and does not block the delete;
+ * the merchant can still uninstall the app from their Shopify admin.
+ */
+export async function revokeShopifyTokens(where: Prisma.IntegrationWhereInput) {
+  const stores = await prisma.integration.findMany({
+    where: { AND: [where, { platform: 'shopify', shopifyCredential: { encryptedAccessToken: { not: null } } }] },
+    select: { sourceAccountId: true, shopifyCredential: { select: { encryptedAccessToken: true } } },
+  });
+  await Promise.all(stores.map(async ({ sourceAccountId: shop, shopifyCredential }) => {
+    try {
+      // Only ever call a real store host, whatever the stored account ID says.
+      if (!isValidShopDomain(shop)) throw new Error('not a myshopify.com domain');
+      const response = await fetch(`https://${shop}/admin/api_permissions/current.json`, {
+        method: 'DELETE',
+        headers: { 'X-Shopify-Access-Token': decryptSecret(shopifyCredential!.encryptedAccessToken!) },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+    } catch (error) {
+      console.error(`Could not revoke the Shopify token for ${shop}; deleting it locally anyway:`, error instanceof Error ? error.message : error);
+    }
+  }));
+}
+
+/**
+ * Deletes integrations with their stored metrics and Shopify credentials (encrypted secret and token).
+ * Meta integrations only unlink: the shared agency MetaConnection is never touched.
+ */
+export async function deleteIntegrations(db: Prisma.TransactionClient, where: Prisma.IntegrationWhereInput) {
+  await db.metric.deleteMany({ where: { integration: where } });
+  await db.shopifyCredential.deleteMany({ where: { integration: where } });
+  return (await db.integration.deleteMany({ where })).count;
+}

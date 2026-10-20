@@ -183,7 +183,7 @@ test('sync stores closed days only, follows paging, and leaves out values Meta d
   assert.equal(first.searchParams.get('level'), 'account');
   assert.equal(first.searchParams.get('time_increment'), '1');
   assert.equal(first.searchParams.get('use_unified_attribution_setting'), 'true');
-  assert.deepEqual(JSON.parse(first.searchParams.get('time_range')!), { since: day(-7), until: day(-1) });
+  assert.deepEqual(JSON.parse(first.searchParams.get('time_range')!), { since: day(-30), until: day(-1) });
 });
 
 test('re-running the sync changes nothing, and a restated day overwrites its value', async () => {
@@ -216,6 +216,17 @@ test('only organization managers sync; days is bounded', async () => {
 test('users outside the organization cannot link its clients or sync their accounts', async () => {
   assert.equal((await link('client-a', 'act_456', 'outsider')).errors[0].extensions.code, 'FORBIDDEN');
   assert.equal((await sync('outsider')).errors[0].extensions.code, 'FORBIDDEN');
+});
+
+test('a self-signed-up user who owns an organization still cannot point the agency token at their own client', async () => {
+  const org = await request('mutation { createOrganization(name: "Stranger Co") { id } }', 'outsider');
+  assert.equal(org.errors, undefined);
+  const client = await request(`mutation { createClient(name: "Mine", reportingTimezone: "UTC", organizationId: "${org.data.createOrganization.id}") { id } }`, 'outsider');
+  assert.equal(client.errors, undefined);
+  const before = requests.length;
+  assert.equal((await link(client.data.createClient.id, 'act_456', 'outsider')).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal(requests.length, before); // refused before the token is ever used
+  assert.equal(await prisma.integration.count({ where: { sourceAccountId: 'act_456' } }), 0);
 });
 
 test('metaDailyStats returns stored days with ratios calculated on read, to client members only', async () => {

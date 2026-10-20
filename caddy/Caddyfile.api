@@ -1,0 +1,34 @@
+# API-only mode: no SPA. The frontend is hosted elsewhere (for example Vercel).
+{$CHANNELSYNC_DOMAIN} {
+	@graphql path /graphql
+	handle @graphql {
+		# The backend serves GraphQL at "/"; keep the query string and use the long sync timeout.
+		uri replace /graphql /
+		reverse_proxy backend:4000 {
+			transport http {
+				response_header_timeout 900s
+				write_timeout 900s
+			}
+		}
+	}
+
+	handle /shopify/* {
+		reverse_proxy backend:4001
+	}
+
+	handle /meta/* {
+		reverse_proxy backend:4001
+	}
+
+	handle /healthz {
+		# Apollo Server 4 has no health route; a GET {__typename} needs the preflight header.
+		rewrite * /?query=%7B__typename%7D
+		reverse_proxy backend:4000 {
+			header_up apollo-require-preflight true
+		}
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}

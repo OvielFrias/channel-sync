@@ -13,8 +13,11 @@ cover client stores.
 
 ## How it fits together
 
+    setup guide (Clients > + Add Integration > Shopify Store)
+      -> registerShopifyStore: app client ID + encrypted secret on ShopifyCredential
     install link -> /shopify/install -> Shopify permission screen
-      -> /shopify/callback -> token saved (encrypted) on ShopifyCredential
+      -> /shopify/callback -> token saved (encrypted), store timezone and currency read
+      -> browser sent to FRONTEND_ORIGIN/?shopify=connected (or ?shopify=error&reason=...)
 
     shopifyOrders query      -> live read from Shopify
     syncShopifyOrders (admin) -> fetch orders -> shopifyOrderBatch -> importMetrics -> metrics query
@@ -22,47 +25,99 @@ cover client stores.
     shopifyDailyStats query   -> stored daily rows, with AOV and CVR calculated on read
 
 Files:
-- src/services/shopify-oauth.ts: store registration, authorize URL, callback HMAC check, token exchange.
-- src/shopify-oauth-server.ts: the two HTTP routes. It runs on its own port because
+- src/services/shopify-oauth.ts: store registration, domain normalization, setup status, authorize URL,
+  callback HMAC check, token exchange.
+- frontend/src/components/ShopifySetupWizard.tsx and frontend/src/lib/shopifySetup.ts: the in-app setup guide.
+- src/oauth-server.ts: the Shopify and Meta HTTP routes. It runs on its own port because
   Apollo's standalone server cannot serve redirects, and it starts only when
-  SHOPIFY_OAUTH_PUBLIC_URL is set.
+  API_PUBLIC_URL (or the older SHOPIFY_OAUTH_PUBLIC_URL) is set.
 - src/services/shopify-orders.ts: one page of orders from the GraphQL Admin API.
 - src/services/shopify-metric-mapping.ts: orders to event-grain metrics.
 - src/services/shopify-daily.ts: ShopifyQL daily totals and refunds, and the store-day arithmetic.
-- src/shopify-resolvers.ts: shopifyOrders and syncShopifyOrders.
+- src/shopify-resolvers.ts: shopifySetupValues, shopifyStoreSetup, registerShopifyStore, shopifyOrders and the syncs.
 - src/services/secret-box.ts: AES-256-GCM encryption for the app secret and access token.
 
 ## Connecting a store
 
-1. In `.env`, set `CREDENTIAL_ENCRYPTION_KEY` (`openssl rand -base64 32`) and
-   `SHOPIFY_OAUTH_PUBLIC_URL`. Locally, that URL is an HTTPS tunnel to port 4001,
-   for example `cloudflared tunnel --url http://localhost:4001`.
-2. In the Shopify Dev Dashboard, create an app for the store:
-   - App URL: `<SHOPIFY_OAUTH_PUBLIC_URL>/shopify/install`
-   - Redirect URL: `<SHOPIFY_OAUTH_PUBLIC_URL>/shopify/callback`
-   - Access scopes: `read_orders,read_products,read_inventory,read_reports` (stores connected before #18 must reinstall to grant the new ones)
-   - Distribution: custom, for the store's `.myshopify.com` domain
-3. Create the client in our app (createClient), then register the store. Two
-   different "client IDs" are involved: `<our-client-id>` is our Client record (the
-   agency customer), and `<shopify-app-client-id>` plus the secret come from the
-   Dev Dashboard app's Settings > Credentials. The secret comes from the
-   environment so it stays out of shell history and GraphQL:
+The server needs `CREDENTIAL_ENCRYPTION_KEY` (`openssl rand -base64 32`) and `API_PUBLIC_URL`
+(formerly `SHOPIFY_OAUTH_PUBLIC_URL`, still accepted). Locally, that URL is an HTTPS tunnel to port
+4001, for example `cloudflared tunnel --url http://localhost:4001`. Set `FRONTEND_ORIGIN` too, so the
+callback sends the browser back to the web app instead of a plain text page.
 
-       SHOPIFY_CLIENT_SECRET=<shopify-app-secret> npm run shopify:register -- \
-         <our-client-id> my-store.myshopify.com America/Denver <shopify-app-client-id>
+### In the app (normal path)
 
-4. Send the merchant the install link the script prints (or the custom
-   distribution link from the Dev Dashboard). After they approve, the callback
-   page says "Connected".
-5. Query live orders:
+An OWNER or ADMIN of the client's organization opens **Clients**, picks the client, and chooses
+**+ Add Integration > Shopify Store > Start guided setup**. The guide has five steps:
 
-       query { shopifyOrders(integrationId: "<id>", first: 10) { name createdAt totalPrice currency } }
+1. **Store**: the store address. `my-store`, `my-store.myshopify.com`, `https://my-store.myshopify.com/`
+   and `admin.shopify.com/store/my-store` all become `my-store.myshopify.com`.
+2. **Create the app**: in the [Dev Dashboard](https://dev.shopify.com/dashboard), Apps > Create app
+   (suggested name `ChannelSync – <client>`). On the Versions page, create a version with
+   App URL `<API_PUBLIC_URL>/shopify/install`, Embed in Shopify admin off, the newest Webhooks API
+   version, Scopes `read_orders,read_products,read_inventory,read_reports`, and Redirect URLs
+   `<API_PUBLIC_URL>/shopify/callback`. Then Release. The guide shows each value with a copy button.
+3. **Credentials**: the Client ID and Client secret from the app's Settings page. They are saved with
+   `registerShopifyStore`. The store's timezone starts as the client's reporting timezone.
+4. **Distribution & install**: Home > Distribution card > Select distribution method > Custom
+   distribution (permanent), enter the store domain, Generate link, and open the link (staff with store
+   access) or send it to the store owner. An app created in the store's own organization has no
+   Distribution card; install it from its Installs card. Our own link,
+   `<API_PUBLIC_URL>/shopify/install?shop=<store>`, starts the same install once the app is distributed.
+5. **Connected**: the guide polls `shopifyStoreSetup` every few seconds. When the store is connected it
+   offers **Sync last 30 days** (`syncShopifyDailyMetrics` then `syncShopifyOrders`).
 
-6. As an admin, import the last N days (max 60) into metrics:
+Existing Shopify integrations show their setup status on the client card, with **Resume setup**.
 
-       mutation { syncShopifyOrders(integrationId: "<id>", days: 30) { ordersSynced metricsImported } }
+`shopifyStoreSetup(clientId)` returns, per Shopify integration, `status`:
 
-   Read them back with `metrics(metricKey: "order_revenue", granularity: "event", attributionKey: "none", currency: "USD", ...)`.
+| status | meaning |
+|---|---|
+| `awaiting_credentials` | no app credentials saved (for example a store added with `createIntegration`) |
+| `awaiting_install` | credentials saved, no access token yet (also after re-registering) |
+| `missing_scopes` | installed, but the granted scopes lack one of ours |
+| `connected` | installed with every scope |
+
+To fix `missing_scopes`: create a new app version with all the scopes, Release it, and have the
+merchant open the install link again to approve them.
+
+Rules for `registerShopifyStore`:
+- The caller must be OWNER or ADMIN of the client's organization. Each store's app belongs to that
+  organization, so platform admin is not required.
+- The client secret is write-only, the same as the Meta App Secret in Settings: it travels once over
+  HTTPS in an authenticated GraphQL mutation, is encrypted with `secret-box.ts`, and is never returned
+  or logged (the server does not log GraphQL variables).
+- A store registered to a client in another organization is refused with a message that does not name
+  that organization. A store on another client in the same organization is refused as well.
+- Registering the same store again replaces the credentials and clears the token, so the merchant must
+  install again.
+
+After a successful install the callback reads `shop { ianaTimezone currencyCode }` and stores them on
+the integration, but only while the integration has no metrics yet (changing the timezone later would
+shift stored days). If that lookup fails, the install still succeeds and the error is logged.
+
+If the merchant approves without every scope, the token and granted scopes are still stored so the guide
+can show `missing_scopes`, and the browser returns with `?shopify=error&reason=missing_scopes`. Other
+reasons are `state` (expired or different browser), `not_registered` and `install`.
+
+### Operator CLI (still supported)
+
+    SHOPIFY_CLIENT_SECRET=<shopify-app-secret> npm run shopify:register -- \
+      <our-client-id> my-store.myshopify.com America/Denver <shopify-app-client-id>
+
+`<our-client-id>` is our Client record; the Shopify client ID and secret come from the app's Settings
+page. The secret comes from the environment so it stays out of shell history. It prints the install link.
+
+### Using a connected store
+
+Query live orders:
+
+    query { shopifyOrders(integrationId: "<id>", first: 10) { name createdAt totalPrice currency } }
+
+As an organization owner or admin, import the last N days (max 60) into metrics:
+
+    mutation { syncShopifyOrders(integrationId: "<id>", days: 30) { ordersSynced metricsImported } }
+
+Read them back with `metrics(metricKey: "order_revenue", granularity: "event", attributionKey: "none", currency: "USD", ...)`.
 
 ## Definitions to confirm
 

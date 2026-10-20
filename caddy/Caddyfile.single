@@ -1,0 +1,26 @@
+# Single-box mode: one domain serves the SPA, and the API routes go to the backend.
+{$CHANNELSYNC_DOMAIN} {
+	@graphql path /graphql
+	handle @graphql {
+		# The backend serves GraphQL at "/"; keep the query string and use the long sync timeout.
+		uri replace /graphql /
+		reverse_proxy backend:4000 {
+			transport http {
+				response_header_timeout 900s
+				write_timeout 900s
+			}
+		}
+	}
+
+	handle /shopify/* {
+		reverse_proxy backend:4001
+	}
+
+	handle /meta/* {
+		reverse_proxy backend:4001
+	}
+
+	handle {
+		reverse_proxy frontend:80
+	}
+}

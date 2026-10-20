@@ -8,6 +8,9 @@ export CHANNELSYNC_PRODUCTION_PROJECT=channelsync-ops-test-$(date -u +%Y%m%d%H%M
 export CHANNELSYNC_PRODUCTION_STATE_DIR=$TMP/state
 export CHANNELSYNC_HTTP_PORT=0
 PROJECT=$CHANNELSYNC_PRODUCTION_PROJECT
+# Compose images default to the published GHCR names; keep this run on unique local tags.
+export CHANNELSYNC_BACKEND_IMAGE=$PROJECT-backend
+export CHANNELSYNC_FRONTEND_IMAGE=$PROJECT-frontend
 native_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -am "$1"; else printf '%s\n' "$1"; fi; }
 docker_cli() { MSYS_NO_PATHCONV=1 command docker "$@"; }
 ops() { sh "$ROOT/scripts/production.sh" "$@"; }
