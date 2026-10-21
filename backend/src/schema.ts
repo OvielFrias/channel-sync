@@ -53,6 +53,7 @@ export const typeDefs = /* GraphQL */ `
   enum UserRole { USER ADMIN }
   enum OrganizationRole { OWNER ADMIN ANALYST }
   enum ClientNoteType { PROMO SITE_TEST OTHER }
+  enum NotificationSeverity { INFO WARNING CRITICAL }
   type Organization {
     id: ID!
     name: String!
@@ -257,6 +258,51 @@ export const typeDefs = /* GraphQL */ `
     lastDataAt: String     # latest lastDataAt across the client's enabled integrations, null if none
   }
 
+  type NotificationDestination {
+    clientId: ID!
+    path: String!
+  }
+  type Notification {
+    id: ID!
+    clientId: ID!
+    clientName: String!
+    severity: NotificationSeverity!
+    title: String!
+    message: String!
+    metricType: String!
+    metricKey: String!
+    currentValue: String
+    previousValue: String
+    thresholdValue: String
+    valueScale: Int!
+    currency: String
+    thresholdOperator: String
+    sourceAt: String!
+    createdAt: String!
+    read: Boolean!
+    readAt: String
+    dismissed: Boolean!
+    destination: NotificationDestination!
+  }
+  type NotificationEdge {
+    cursor: String!
+    node: Notification!
+  }
+  type NotificationPageInfo {
+    hasNextPage: Boolean!
+    endCursor: String
+  }
+  type NotificationPage {
+    edges: [NotificationEdge!]!
+    pageInfo: NotificationPageInfo!
+  }
+  input NotificationFilter {
+    severity: [NotificationSeverity!]
+    clientId: ID
+    read: Boolean
+    includeDismissed: Boolean
+  }
+
   type Query {
     clients(limit: Int, after: ID): [Client!]!
     clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
@@ -282,6 +328,8 @@ export const typeDefs = /* GraphQL */ `
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
+    notifications(first: Int, after: String, filter: NotificationFilter): NotificationPage!
+    notificationUnreadCount(filter: NotificationFilter): Int!
   }
 
   type Mutation {
@@ -317,6 +365,9 @@ export const typeDefs = /* GraphQL */ `
     connectMeta(accessToken: String!): MetaConnection!
     linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
+    markNotificationRead(id: ID!, read: Boolean!): Notification!
+    markAllNotificationsRead(filter: NotificationFilter): Int!
+    dismissNotification(id: ID!): Notification!
     seedDemoData: Boolean!
   }
 `;
