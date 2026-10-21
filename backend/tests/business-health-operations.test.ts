@@ -71,12 +71,14 @@ const settingFields = 'id clientId productKey leadTimeDays fallbackUnitCost crea
 const defaultFields = 'clientId defaultLeadTimeDays paybackWindowDays currency createdAt updatedAt';
 const addExpenseMutation = `mutation($clientId: ID!, $name: String!, $type: ExpenseType!, $amount: String!,
   $startDate: String!, $endDate: String) {
-  addClientExpense(clientId: $clientId, name: $name, type: $type, amount: $amount,
-    startDate: $startDate, endDate: $endDate) { ${expenseFields} }
+  addClientExpense(clientId: $clientId,
+    input: { name: $name, type: $type, amount: $amount, startDate: $startDate, endDate: $endDate }) { ${expenseFields} }
 }`;
-const upsertSettingMutation = `mutation($input: ProductSettingInput!) {
-  upsertProductSetting(input: $input) { ${settingFields} }
+const upsertSettingMutation = `mutation($clientId: ID!, $input: ProductSettingInput!) {
+  upsertProductSetting(clientId: $clientId, input: $input) { ${settingFields} }
 }`;
+// Test inputs carry clientId for readability; the API takes it as its own argument.
+function settingVariables({ clientId, ...input }: Record<string, unknown>) { return { clientId, input }; }
 const setDefaultsMutation = `mutation($clientId: ID!, $input: ClientBusinessDefaultsInput!) {
   setClientBusinessDefaults(clientId: $clientId, input: $input) { ${defaultFields} }
 }`;
@@ -113,7 +115,7 @@ test('expense, product setting, and default validation rejects bad input', async
     { clientId: 'client-a', productKey: 'gid://shopify/ProductVariant/1', fallbackUnitCost: '1.12345' },
     { clientId: 'client-a', productKey: '   ' },
   ]) {
-    denied(await request(upsertSettingMutation, 'owner-a', { input }), 'BAD_USER_INPUT');
+    denied(await request(upsertSettingMutation, 'owner-a', settingVariables(input)), 'BAD_USER_INPUT');
   }
   assert.equal(await prisma.productSetting.count(), 0);
 
@@ -128,7 +130,7 @@ test('expense, product setting, and default validation rejects bad input', async
   assert.equal(await prisma.clientBusinessDefault.count(), 0);
 
   const unknownType = await request(
-    'mutation { addClientExpense(clientId:"client-a",name:"x",type:PERCENT,amount:"1.00",startDate:"2026-01-01") { id } }',
+    'mutation { addClientExpense(clientId:"client-a",input:{name:"x",type:PERCENT,amount:"1.00",startDate:"2026-01-01"}) { id } }',
     'owner-a',
   );
   assert.equal(unknownType.errors?.[0].extensions?.code, 'GRAPHQL_VALIDATION_FAILED');
@@ -153,17 +155,13 @@ test('organization OWNER and ADMIN can write expenses, product settings, and def
   allowed(percent);
   assert.equal((percent.data!.addClientExpense as { amount: string }).amount, '100');
 
-  const createdSetting = await request(upsertSettingMutation, 'admin-a', {
-    input: { clientId: 'client-a', productKey: 'gid://shopify/ProductVariant/42', leadTimeDays: 14, fallbackUnitCost: '3.75' },
-  });
+  const createdSetting = await request(upsertSettingMutation, 'admin-a', settingVariables({ clientId: 'client-a', productKey: 'gid://shopify/ProductVariant/42', leadTimeDays: 14, fallbackUnitCost: '3.75' }));
   allowed(createdSetting);
   const setting = createdSetting.data!.upsertProductSetting as { id: string; leadTimeDays: number; fallbackUnitCost: string };
   assert.equal(setting.leadTimeDays, 14);
   assert.equal(setting.fallbackUnitCost, '3.75');
 
-  const updatedSetting = await request(upsertSettingMutation, 'owner-a', {
-    input: { clientId: 'client-a', productKey: 'gid://shopify/ProductVariant/42', leadTimeDays: 21, fallbackUnitCost: '4.00' },
-  });
+  const updatedSetting = await request(upsertSettingMutation, 'owner-a', settingVariables({ clientId: 'client-a', productKey: 'gid://shopify/ProductVariant/42', leadTimeDays: 21, fallbackUnitCost: '4.00' }));
   allowed(updatedSetting);
   assert.equal((updatedSetting.data!.upsertProductSetting as { id: string }).id, setting.id);
   assert.equal((updatedSetting.data!.upsertProductSetting as { leadTimeDays: number }).leadTimeDays, 21);
@@ -209,7 +207,7 @@ test('analysts read assigned clients but cannot write business-health data', asy
       { id: expense.id, endDate: '2026-06-30' }],
     [`mutation($id: ID!, $input: ClientExpenseInput!) { replaceClientExpense(id: $id, input: $input) { id } }`,
       { id: expense.id, input: { name: 'No', type: 'FIXED_MONTHLY', amount: '1.00', startDate: '2026-07-01' } }],
-    [upsertSettingMutation, { input: { clientId: 'client-a', productKey: 'gid://shopify/ProductVariant/99', leadTimeDays: 1 } }],
+    [upsertSettingMutation, settingVariables({ clientId: 'client-a', productKey: 'gid://shopify/ProductVariant/99', leadTimeDays: 1 })],
     [setDefaultsMutation, { clientId: 'client-a', input: { currency: 'EUR' } }],
   ];
   for (const [query, variables] of attempts) denied(await request(query, 'analyst-a', variables));
@@ -232,9 +230,7 @@ test('cross-organization and cross-client access is rejected without leaking row
     '{ clientBusinessDefaults(clientId:"client-a") { clientId } }',
   ]) denied(await request(query, 'owner-b'));
   denied(await request(addExpenseMutation, 'owner-b', expenseVariables()));
-  denied(await request(upsertSettingMutation, 'owner-b', {
-    input: { clientId: 'client-a', productKey: 'gid://shopify/ProductVariant/7' },
-  }));
+  denied(await request(upsertSettingMutation, 'owner-b', settingVariables({ clientId: 'client-a', productKey: 'gid://shopify/ProductVariant/7' })));
   denied(await request(setDefaultsMutation, 'owner-b', { clientId: 'client-a', input: { currency: 'USD' } }));
 
   // Expense ids are checked against the managed-client scope in the same query.

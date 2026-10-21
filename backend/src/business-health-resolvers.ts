@@ -77,15 +77,7 @@ function dayBefore(value: string): string {
   return new Date(Date.parse(value + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10);
 }
 
-function serializeExpense(row: { createdAt: Date; updatedAt: Date; [key: string]: unknown }) {
-  return { ...row, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
-}
-
-function serializeProductSetting(row: { createdAt: Date; updatedAt: Date; [key: string]: unknown }) {
-  return { ...row, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
-}
-
-function serializeDefaults(row: { createdAt: Date; updatedAt: Date; [key: string]: unknown }) {
+function serialize<T extends { createdAt: Date; updatedAt: Date }>(row: T) {
   return { ...row, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
 }
 
@@ -112,7 +104,7 @@ export const businessHealthQueries = {
       },
       orderBy: [{ startDate: 'asc' }, { id: 'asc' }],
     });
-    return rows.map(serializeExpense);
+    return rows.map(serialize);
   },
   clientProductSettings: async (_: unknown, args: { clientId: string }, ctx: Context) => {
     await readableClient(ctx, args.clientId);
@@ -121,101 +113,42 @@ export const businessHealthQueries = {
       orderBy: [{ productKey: 'asc' }, { id: 'asc' }],
       take: 500,
     });
-    return rows.map(serializeProductSetting);
+    return rows.map(serialize);
   },
   clientBusinessDefaults: async (_: unknown, args: { clientId: string }, ctx: Context) => {
     await readableClient(ctx, args.clientId);
     const row = await prisma.clientBusinessDefault.findUnique({ where: { clientId: args.clientId } });
-    return row ? serializeDefaults(row) : null;
+    return row ? serialize(row) : null;
   },
 };
 
-type ExpenseInput = {
-  clientId?: string | null;
-  name?: string | null;
-  type?: string | null;
-  amount?: string | null;
-  startDate?: string | null;
-  endDate?: string | null;
-};
-
-type ExpenseArgs = ExpenseInput & { input?: ExpenseInput | null };
-
-type ProductSettingInput = {
-  clientId?: string | null;
-  productKey?: string | null;
-  leadTimeDays?: number | null;
-  fallbackUnitCost?: string | null;
-};
-
-type ProductSettingArgs = ProductSettingInput & { input?: ProductSettingInput | null };
-
+type ExpenseInput = { name: string; type: string; amount: string; startDate: string; endDate?: string | null };
+type ProductSettingInput = { productKey: string; leadTimeDays?: number | null; fallbackUnitCost?: string | null };
 type BusinessDefaultsInput = {
-  clientId?: string | null;
   defaultLeadTimeDays?: number | null;
   paybackWindowDays?: number | null;
   currency?: string | null;
 };
 
-type BusinessDefaultsArgs = BusinessDefaultsInput & { input?: BusinessDefaultsInput | null };
-
-function required(value: string | null | undefined, field: string): string {
-  if (value == null) return badInput(field + ' is required');
-  return value;
-}
-
-// Accept both flat arguments and a single input object for client compatibility.
-function normalizeExpenseFields(args: ExpenseArgs) {
-  const input = args.input ?? {};
+function expenseData(input: ExpenseInput) {
+  const type = expenseType(input.type);
   return {
-    name: required(args.name ?? input.name, 'name'),
-    type: required(args.type ?? input.type, 'type'),
-    amount: required(args.amount ?? input.amount, 'amount'),
-    startDate: required(args.startDate ?? input.startDate, 'startDate'),
-    endDate: args.endDate ?? input.endDate ?? null,
-  };
-}
-
-function normalizeProductSetting(args: ProductSettingArgs) {
-  const input = args.input ?? {};
-  return {
-    productKey: required(args.productKey ?? input.productKey, 'productKey'),
-    leadTimeDays: args.leadTimeDays !== undefined ? args.leadTimeDays : input.leadTimeDays,
-    fallbackUnitCost: args.fallbackUnitCost !== undefined ? args.fallbackUnitCost : input.fallbackUnitCost,
-  };
-}
-
-function normalizeDefaults(args: BusinessDefaultsArgs) {
-  const input = args.input ?? {};
-  return {
-    defaultLeadTimeDays: args.defaultLeadTimeDays !== undefined
-      ? args.defaultLeadTimeDays : input.defaultLeadTimeDays,
-    paybackWindowDays: args.paybackWindowDays !== undefined
-      ? args.paybackWindowDays : input.paybackWindowDays,
-    currency: args.currency !== undefined ? args.currency : input.currency,
+    name: boundedText(input.name, 'name'),
+    type,
+    amount: expenseAmount(input.amount, type),
+    ...expenseDates(input.startDate, input.endDate),
   };
 }
 
 export const businessHealthMutations = {
-  addClientExpense: async (_: unknown, args: ExpenseArgs, ctx: Context) => {
-    const clientId = required(args.clientId ?? args.input?.clientId, 'clientId');
-    return prisma.$transaction(async db => {
-      await managedClient(ctx, clientId, db);
-      const input = normalizeExpenseFields(args);
-      const type = expenseType(input.type);
-      const dates = expenseDates(input.startDate, input.endDate);
-      return serializeExpense(await db.clientExpense.create({
-        data: {
-          clientId,
-          name: boundedText(input.name, 'name'),
-          type,
-          amount: expenseAmount(input.amount, type),
-          ...dates,
-        },
+  addClientExpense: (_: unknown, args: { clientId: string; input: ExpenseInput }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      await managedClient(ctx, args.clientId, db);
+      return serialize(await db.clientExpense.create({
+        data: { clientId: args.clientId, ...expenseData(args.input) },
       }));
-    });
-  },
-  endClientExpense: async (_: unknown, args: { id: string; endDate: string }, ctx: Context) =>
+    }),
+  endClientExpense: (_: unknown, args: { id: string; endDate: string }, ctx: Context) =>
     prisma.$transaction(async db => {
       const user = await actor(ctx, db);
       const expense = await db.clientExpense.findFirst({
@@ -224,82 +157,52 @@ export const businessHealthMutations = {
       if (!expense) return forbidden();
       const endDate = dateText(args.endDate, 'endDate');
       if (endDate < expense.startDate) return badInput('endDate must be on or after startDate');
-      return serializeExpense(await db.clientExpense.update({
-        where: { id: expense.id },
-        data: { endDate },
-      }));
+      return serialize(await db.clientExpense.update({ where: { id: expense.id }, data: { endDate } }));
     }),
-  replaceClientExpense: async (
-    _: unknown,
-    args: { id: string; input: ExpenseInput },
-    ctx: Context,
-  ) => prisma.$transaction(async db => {
-    const user = await actor(ctx, db);
-    const previous = await db.clientExpense.findFirst({
-      where: { id: args.id, client: managedClientScope(user) },
-    });
-    if (!previous) return forbidden();
-    const input = normalizeExpenseFields({ input: args.input });
-    const type = expenseType(input.type);
-    const dates = expenseDates(input.startDate, input.endDate);
-    if (dates.startDate <= previous.startDate) {
-      return badInput('New startDate must be after the existing expense startDate');
-    }
-    // Close the old row in place so all of its original terms stay intact.
-    await db.clientExpense.update({
-      where: { id: previous.id },
-      data: { endDate: dayBefore(dates.startDate) },
-    });
-    return serializeExpense(await db.clientExpense.create({
-      data: {
-        clientId: previous.clientId,
-        name: boundedText(input.name, 'name'),
-        type,
-        amount: expenseAmount(input.amount, type),
-        ...dates,
-      },
-    }));
-  }),
-  upsertProductSetting: async (_: unknown, args: ProductSettingArgs, ctx: Context) => {
-    const clientId = required(args.clientId ?? args.input?.clientId, 'clientId');
-    return prisma.$transaction(async db => {
-      await managedClient(ctx, clientId, db);
-      const input = normalizeProductSetting(args);
-      const productKey = boundedText(input.productKey, 'productKey', 255);
-      const leadTimeDays = optionalInteger(input.leadTimeDays, 'leadTimeDays', 0, 365);
-      const fallbackUnitCost = optionalDecimal(input.fallbackUnitCost, 'fallbackUnitCost');
-      return serializeProductSetting(await db.productSetting.upsert({
-        where: { clientId_productKey: { clientId, productKey } },
-        create: {
-          clientId,
-          productKey,
-          leadTimeDays: leadTimeDays ?? null,
-          fallbackUnitCost: fallbackUnitCost ?? null,
-        },
+  // Expenses are never edited in place: the old row is closed and a new one starts after it.
+  replaceClientExpense: (_: unknown, args: { id: string; input: ExpenseInput }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      const user = await actor(ctx, db);
+      const previous = await db.clientExpense.findFirst({
+        where: { id: args.id, client: managedClientScope(user) },
+      });
+      if (!previous) return forbidden();
+      const data = expenseData(args.input);
+      if (data.startDate <= previous.startDate) {
+        return badInput('New startDate must be after the existing expense startDate');
+      }
+      await db.clientExpense.update({ where: { id: previous.id }, data: { endDate: dayBefore(data.startDate) } });
+      return serialize(await db.clientExpense.create({ data: { clientId: previous.clientId, ...data } }));
+    }),
+  upsertProductSetting: (_: unknown, args: { clientId: string; input: ProductSettingInput }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      await managedClient(ctx, args.clientId, db);
+      const productKey = boundedText(args.input.productKey, 'productKey', 255);
+      const leadTimeDays = optionalInteger(args.input.leadTimeDays, 'leadTimeDays', 0, 365);
+      const fallbackUnitCost = optionalDecimal(args.input.fallbackUnitCost, 'fallbackUnitCost');
+      return serialize(await db.productSetting.upsert({
+        where: { clientId_productKey: { clientId: args.clientId, productKey } },
+        create: { clientId: args.clientId, productKey, leadTimeDays: leadTimeDays ?? null, fallbackUnitCost: fallbackUnitCost ?? null },
         update: { leadTimeDays, fallbackUnitCost },
       }));
-    });
-  },
-  setClientBusinessDefaults: async (_: unknown, args: BusinessDefaultsArgs, ctx: Context) => {
-    const clientId = required(args.clientId ?? args.input?.clientId, 'clientId');
-    return prisma.$transaction(async db => {
-      await managedClient(ctx, clientId, db);
-      const input = normalizeDefaults(args);
+    }),
+  setClientBusinessDefaults: (_: unknown, args: { clientId: string; input: BusinessDefaultsInput }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      await managedClient(ctx, args.clientId, db);
       const data = {
-        defaultLeadTimeDays: optionalInteger(input.defaultLeadTimeDays, 'defaultLeadTimeDays', 0, 365),
-        paybackWindowDays: optionalInteger(input.paybackWindowDays, 'paybackWindowDays', 1, 730),
-        currency: optionalText(input.currency, 'currency', 10),
+        defaultLeadTimeDays: optionalInteger(args.input.defaultLeadTimeDays, 'defaultLeadTimeDays', 0, 365),
+        paybackWindowDays: optionalInteger(args.input.paybackWindowDays, 'paybackWindowDays', 1, 730),
+        currency: optionalText(args.input.currency, 'currency', 10),
       };
-      return serializeDefaults(await db.clientBusinessDefault.upsert({
-        where: { clientId },
+      return serialize(await db.clientBusinessDefault.upsert({
+        where: { clientId: args.clientId },
         create: {
-          clientId,
+          clientId: args.clientId,
           defaultLeadTimeDays: data.defaultLeadTimeDays ?? null,
           paybackWindowDays: data.paybackWindowDays ?? null,
           currency: data.currency ?? null,
         },
         update: data,
       }));
-    });
-  },
+    }),
 };

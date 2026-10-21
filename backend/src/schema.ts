@@ -113,7 +113,6 @@ export const typeDefs = /* GraphQL */ `
     updatedAt: String!
   }
   input ClientExpenseInput {
-    clientId: ID
     name: String!
     type: ExpenseType!
     amount: String!
@@ -121,13 +120,11 @@ export const typeDefs = /* GraphQL */ `
     endDate: String
   }
   input ProductSettingInput {
-    clientId: ID
     productKey: String!
     leadTimeDays: Int
     fallbackUnitCost: String
   }
   input ClientBusinessDefaultsInput {
-    clientId: ID
     defaultLeadTimeDays: Int
     paybackWindowDays: Int
     currency: String
@@ -370,13 +367,10 @@ export const typeDefs = /* GraphQL */ `
     linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
     seedDemoData: Boolean!
-    addClientExpense(clientId: ID, name: String, type: ExpenseType, amount: String,
-      startDate: String, endDate: String, input: ClientExpenseInput): ClientExpense!
+    addClientExpense(clientId: ID!, input: ClientExpenseInput!): ClientExpense!
     endClientExpense(id: ID!, endDate: String!): ClientExpense!
     replaceClientExpense(id: ID!, input: ClientExpenseInput!): ClientExpense!
-    upsertProductSetting(input: ProductSettingInput, clientId: ID, productKey: String,
-      leadTimeDays: Int, fallbackUnitCost: String): ProductSetting!
-    setClientBusinessDefaults(clientId: ID, input: ClientBusinessDefaultsInput,
-      defaultLeadTimeDays: Int, paybackWindowDays: Int, currency: String): ClientBusinessDefaults!
+    upsertProductSetting(clientId: ID!, input: ProductSettingInput!): ProductSetting!
+    setClientBusinessDefaults(clientId: ID!, input: ClientBusinessDefaultsInput!): ClientBusinessDefaults!
   }
 `;
