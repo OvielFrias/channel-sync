@@ -264,32 +264,58 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type ComputeStockRunwayResult {
-    ...CFOEndpointResult
-    # Phase 1 placeholders will be replaced with actual fields
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
   }
   type ComputeProfitPerOrderResult {
-    ...CFOEndpointResult
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
   }
   type ComputeFixedCostsResult {
-    ...CFOEndpointResult
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
   }
   type ComputeAdSpendResult {
-    ...CFOEndpointResult
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
   }
   type ComputeBreakEvenRoASResult {
-    ...CFOEndpointResult
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
   }
   type ComputeMaxAffordableCACResult {
-    ...CFOEndpointResult
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
   }
   type ComputeCostCoverageResult {
-    ...CFOEndpointResult
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
   }
   type ComputePaymentFeesResult {
-    ...CFOEndpointResult
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
   }
   type GetClientCurrencyResult {
-    ...CFOEndpointResult
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
   }
 
   type Query {
