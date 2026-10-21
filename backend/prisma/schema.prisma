@@ -73,8 +73,25 @@ model Organization {
   createdAt     DateTime                 @default(now())
   updatedAt     DateTime                 @updatedAt
   memberships   OrganizationMembership[]
+  invites       OrganizationInvite[]
   clients       Client[]
   notifications Notification[]
+}
+
+// A pending invite link. Only the token's hash is stored, and accepting deletes the
+// row, so a link works once. One pending invite per email: inviting again replaces it.
+model OrganizationInvite {
+  id             String           @id @default(cuid())
+  organizationId String
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // Lowercase; the accepting account's email must match it.
+  email          String
+  role           OrganizationRole
+  tokenHash      String           @unique
+  expiresAt      DateTime
+  createdAt      DateTime         @default(now())
+
+  @@unique([organizationId, email])
 }
 
 model OrganizationMembership {

@@ -365,8 +365,11 @@ test('end-to-end: create an organization, add an analyst, create clients, assign
   allowed(demoted); assert.equal(demoted.data!.setOrganizationMember!.role, 'ADMIN');
   const stillBlocked = await request('mutation { removeOrganizationMember(userId:"new-coowner") }', 'new-owner');
   assert.equal(stillBlocked.errors?.[0].extensions?.code, 'BAD_USER_INPUT');
-  // The former OWNER keeps managing as ADMIN and can restore themselves to OWNER.
-  allowed(await request('mutation { setOrganizationMember(email:"new-owner@example.test",role:OWNER) { role } }', 'new-owner'));
+  // The former OWNER keeps managing as ADMIN, but since org invites only an OWNER may grant
+  // OWNER, so the remaining OWNER restores them.
+  const selfPromoted = await request('mutation { setOrganizationMember(email:"new-owner@example.test",role:OWNER) { role } }', 'new-owner');
+  assert.equal(selfPromoted.errors?.[0].extensions?.code, 'FORBIDDEN');
+  allowed(await request('mutation { setOrganizationMember(email:"new-owner@example.test",role:OWNER) { role } }', 'new-coowner'));
   allowed(await request('mutation { removeOrganizationMember(userId:"new-coowner") }', 'new-owner'));
   assert.equal(await prisma.organizationMembership.count({ where: { organizationId } }), 2);
 });
