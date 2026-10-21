@@ -26,16 +26,18 @@ const SECTION_COMPONENTS: Record<string, () => ReactNode> = {
 export function SettingsView() {
   const { path } = useRoute();
   const { isAdmin } = useAuth();
-  const { manages } = useOrganization();
+  const { manages, loading } = useOrganization();
   const matched =
     path === ROUTES.settings && !isAdmin
       ? undefined
       : settingsNavItems(isAdmin, manages).find((item) => item.match(path));
   const fallback = isAdmin ? ROUTES.connections : ROUTES.presentation;
 
+  // Wait for the organization list: whether Members opens depends on the role in it.
   useEffect(() => {
-    if (!matched) replaceNavigate(fallback);
-  }, [matched, fallback]);
+    if (!matched && !loading) replaceNavigate(fallback);
+  }, [matched, fallback, loading]);
 
+  if (!matched && loading) return null;
   return <Page className="lg:flex-none">{SECTION_COMPONENTS[matched?.href ?? fallback]()}</Page>;
 }

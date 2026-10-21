@@ -11,9 +11,14 @@ vi.mock('./settings/MetaAppView', () => ({
 vi.mock('./settings/PresentationView', () => ({
   PresentationView: () => <div data-testid="presentation-view">Presentation</div>,
 }));
+vi.mock('./settings/MembersView', () => ({
+  MembersView: () => <div data-testid="members-view">Members</div>,
+}));
 
 const auth = { isAdmin: true };
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => auth }));
+const organization = { manages: false, loading: false };
+vi.mock('@/context/OrganizationContext', () => ({ useOrganization: () => organization }));
 
 function setLocation(path: string) {
   window.history.replaceState({}, '', path);
@@ -23,6 +28,7 @@ function setLocation(path: string) {
 describe('SettingsView', () => {
   beforeEach(() => {
     auth.isAdmin = true;
+    Object.assign(organization, { manages: false, loading: false });
     setLocation('/settings');
   });
 
@@ -86,5 +92,26 @@ describe('SettingsView', () => {
     setLocation('/settings/presentation');
     render(<SettingsView />);
     expect(screen.getByTestId('presentation-view')).toBeInTheDocument();
+  });
+
+  it('opens Members for organization managers, waiting for the organization list on a direct load', () => {
+    auth.isAdmin = false;
+    organization.loading = true;
+    setLocation('/settings/members');
+    const { rerender } = render(<SettingsView />);
+    expect(window.location.pathname).toBe('/settings/members');
+
+    Object.assign(organization, { manages: true, loading: false });
+    rerender(<SettingsView />);
+    expect(screen.getByTestId('members-view')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/settings/members');
+  });
+
+  it('sends analysts away from Members', () => {
+    auth.isAdmin = false;
+    setLocation('/settings/members');
+    render(<SettingsView />);
+    expect(screen.queryByTestId('members-view')).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe('/settings/presentation');
   });
 });
