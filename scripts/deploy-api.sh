@@ -58,6 +58,7 @@ release() {
 echo "Deploying $commit"
 if release "$commit"; then
   printf '%s\n' "$commit" > "$RELEASES/current"
+  printf '%s\n' "$commit" > "$APP/DEPLOYED_COMMIT"
 else
   echo "Release $commit failed to start" >&2
   if [ -n "$previous" ] && [ -f "$RELEASES/$previous.tar.gz" ]; then
