@@ -56,7 +56,7 @@ await prisma.client.createMany({ data: [
 await prisma.clientMembership.createMany({ data: [
   { userId: 'analyst', clientId: 'client-a' }, { userId: 'analyst', clientId: 'client-b' },
 ] });
-await prisma.metaConnection.create({ data: { encryptedAccessToken: encryptSecret('agency-token'), name: 'Agency' } });
+await prisma.metaConnection.create({ data: { organizationId: 'org-move-fwd', encryptedAccessToken: encryptSecret('agency-token'), name: 'Agency' } });
 
 const TOKENS: Record<string, string> = {
   'shop-a': 'shpat_token_a', 'shop-a2': 'shpat_token_a2', 'shop-a3': 'shpat_token_a3', 'shop-b': 'shpat_token_b',

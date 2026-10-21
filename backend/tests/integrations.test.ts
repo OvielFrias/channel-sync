@@ -99,8 +99,8 @@ test('connection status reports disabled first and Shopify registration state', 
   assert.equal(status['meta-a'], 'not_registered');
 });
 
-test('meta status follows the agency connection', async () => {
-  await prisma.metaConnection.create({ data: { id: 'agency', encryptedAccessToken: 'encrypted', name: 'Agency' } });
+test('meta status follows the client organization\'s connection', async () => {
+  await prisma.metaConnection.create({ data: { organizationId: 'org-a', encryptedAccessToken: 'encrypted', name: 'Agency' } });
   const result = await request('{ integrations(clientId:"client-a") { id connectionStatus } }', 'operator-a');
   noErrors(result);
   const row = (result.data?.integrations as { id: string; connectionStatus: string }[])

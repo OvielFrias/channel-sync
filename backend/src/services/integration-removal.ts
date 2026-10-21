@@ -31,7 +31,7 @@ export async function revokeShopifyTokens(where: Prisma.IntegrationWhereInput) {
 
 /**
  * Deletes integrations with their stored metrics and Shopify credentials (encrypted secret and token).
- * Meta integrations only unlink: the shared agency MetaConnection is never touched.
+ * Meta integrations only unlink: the organization's MetaConnection is never touched.
  */
 export async function deleteIntegrations(db: Prisma.TransactionClient, where: Prisma.IntegrationWhereInput) {
   await db.metric.deleteMany({ where: { integration: where } });

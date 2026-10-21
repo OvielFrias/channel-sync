@@ -1,6 +1,6 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient, managedClientScope } from './access.js';
+import { actor, badInput, clientScope, dayRange, forbidden, managedClient, managedClientScope, managedOrganization } from './access.js';
 import { importMetrics } from './services/metric-import.js';
 import { getMetaAdsInsights } from './services/meta-ads.js';
 import { fetchDailyInsights, linkMetaAdAccount, listMetaAdAccounts, saveMetaToken } from './services/meta-insights.js';
@@ -132,20 +132,22 @@ export const metaQueries = {
     return getMetaAdsInsights();
   },
 
-  // Whether the agency token is set, and as whom. Never returns the token.
-  metaConnection: async (_: unknown, __: unknown, ctx: Context) => {
-    await admin(ctx);
-    const connection = await prisma.metaConnection.findUnique({ where: { id: 'agency' }, select: { name: true, updatedAt: true, expiresAt: true } });
+  // Whether the organization's token is set, and as whom. Never returns the token.
+  metaConnection: async (_: unknown, args: { organizationId?: string }, ctx: Context) => {
+    const organization = await managedOrganization(ctx, args.organizationId);
+    const connection = await prisma.metaConnection.findUnique({
+      where: { organizationId: organization.id }, select: { name: true, updatedAt: true, expiresAt: true },
+    });
     return {
       connected: !!connection, name: connection?.name ?? null,
       updatedAt: connection?.updatedAt.toISOString() ?? null, expiresAt: connection?.expiresAt?.toISOString() ?? null,
     };
   },
 
-  // Ad accounts the agency token can read, for linking to clients.
-  metaAdAccounts: async (_: unknown, __: unknown, ctx: Context) => {
-    await admin(ctx);
-    return listMetaAdAccounts();
+  // Ad accounts the organization's token can read, for linking to its clients.
+  metaAdAccounts: async (_: unknown, args: { organizationId?: string }, ctx: Context) => {
+    const organization = await managedOrganization(ctx, args.organizationId);
+    return listMetaAdAccounts(organization.id);
   },
 
   // Stored closed days for a date range (account dates, inclusive).
@@ -173,27 +175,34 @@ export const metaQueries = {
 };
 
 export const metaMutations = {
-  // The Facebook login dialog URL. The browser is sent to it, and Facebook returns to /meta/callback.
-  startMetaOAuth: async (_: unknown, __: unknown, ctx: Context) => {
-    const user = await admin(ctx);
-    return buildMetaAuthorizeUrl(user.id);
+  // The Facebook login dialog URL. The browser is sent to it, and Facebook returns to /meta/callback,
+  // which stores the token for the organization recorded with the state.
+  startMetaOAuth: async (_: unknown, args: { organizationId?: string }, ctx: Context) => {
+    const organization = await managedOrganization(ctx, args.organizationId);
+    return buildMetaAuthorizeUrl(ctx.userId!, organization.id);
   },
 
   // Write-only: the token is checked with Meta, stored encrypted, and never read back.
-  connectMeta: async (_: unknown, args: { accessToken: string }, ctx: Context) => {
-    await admin(ctx);
+  connectMeta: async (_: unknown, args: { accessToken: string; organizationId?: string }, ctx: Context) => {
+    const organization = await managedOrganization(ctx, args.organizationId);
     const token = args.accessToken.trim();
     if (!token || token.length > 1000) return badInput('Paste the system user token');
-    const connection = await saveMetaToken(token);
+    const connection = await saveMetaToken(organization.id, token);
     return { connected: true, name: connection.name, updatedAt: connection.updatedAt.toISOString(), expiresAt: null };
   },
 
-  // The agency token reads every account it can see, so only a platform admin may point it at a client.
-  // Owning the client is not enough: any signed-up user can own an organization.
+  // Linked ad accounts stay linked, but nothing syncs until the organization connects again.
+  disconnectMeta: async (_: unknown, args: { organizationId?: string }, ctx: Context) => {
+    const organization = await managedOrganization(ctx, args.organizationId);
+    await prisma.metaConnection.deleteMany({ where: { organizationId: organization.id } });
+    return true;
+  },
+
+  // Uses the token of the client's own organization, which the caller must manage. An organization
+  // without a connection can link nothing, and no organization can use another's token.
   linkMetaAdAccount: async (_: unknown, args: { clientId: string; adAccountId: string }, ctx: Context) => {
-    await admin(ctx);
-    await managedClient(ctx, args.clientId);
-    const integration = await linkMetaAdAccount(args.clientId, args.adAccountId);
+    const client = await managedClient(ctx, args.clientId);
+    const integration = await linkMetaAdAccount(client, args.adAccountId);
     return prisma.integration.findUniqueOrThrow({ where: { id: integration.id }, select: safeIntegration });
   },
 
