@@ -99,6 +99,9 @@ model Client {
   memberships       ClientMembership[]
   integrations      Integration[]
   notes             ClientNote[]
+  expenses          ClientExpense[]
+  productSettings   ProductSetting[]
+  businessDefault   ClientBusinessDefault?
 
   @@index([organizationId])
 }
@@ -238,4 +241,53 @@ model ClientNote {
   creator   User           @relation(fields: [createdBy], references: [id], onDelete: Restrict)
 
   @@index([clientId, startDate, endDate])
+}
+
+enum ExpenseType {
+  FIXED_MONTHLY
+  PER_ORDER_FLAT
+  PER_ORDER_PERCENT
+}
+
+// Dated expense rows; replacing a row closes it rather than deleting history.
+model ClientExpense {
+  id        String      @id @default(cuid())
+  clientId  String
+  name      String
+  type      ExpenseType
+  // Decimal text, e.g. "12.50". PER_ORDER_PERCENT stores a percent 0..100.
+  amount    String
+  // YYYY-MM-DD day strings; endDate is inclusive.
+  startDate String
+  endDate   String?
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  client    Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, startDate])
+}
+
+model ProductSetting {
+  id               String   @id @default(cuid())
+  clientId         String
+  // Shopify product/variant id text.
+  productKey       String
+  leadTimeDays     Int?
+  // Decimal text.
+  fallbackUnitCost String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  client           Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, productKey])
+}
+
+model ClientBusinessDefault {
+  clientId            String   @id
+  defaultLeadTimeDays Int?
+  paybackWindowDays   Int?
+  currency            String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  client              Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 }
