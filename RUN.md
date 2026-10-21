@@ -411,17 +411,19 @@ cover HUP/TERM lock release, selection-journal recovery and lock contention.
 
 ### Automatic deploys from main
 
-Every push to `main` deploys the hosted copy:
+Every push to `main` deploys the hosted copy, API and frontend, to one Lightsail
+server. `.github/workflows/deploy.yml` runs the backend tests, then sends a
+`git archive` of the commit to the server over SSH. There `scripts/deploy-api.sh`
+backs up the database to `/data/backups/before-<commit>.db`, replaces the code,
+rebuilds the backend and frontend images, and waits for their healthchecks. If the
+new release does not start, the previous release is put back. Migrations it already
+applied stay applied, so restore the backup if the data must go back too. The
+workflow then checks that `https://api.channelsync.movefwd.co/graphql` answers.
 
-- **Frontend:** Vercel's Git integration builds `frontend/` and publishes it to
-  channelsync.movefwd.co.
-- **API:** `.github/workflows/deploy.yml` runs the backend tests, then sends a
-  `git archive` of the commit to the Lightsail server over SSH. There
-  `scripts/deploy-api.sh` backs up the database to `/data/backups/before-<commit>.db`,
-  replaces the code, rebuilds the backend, and waits for its healthcheck. If the new
-  release does not start, the previous release is put back. Migrations it already
-  applied stay applied, so restore the backup if the data must go back too. The
-  workflow then checks that `https://api.channelsync.movefwd.co/graphql` answers.
+The server runs Caddy in split mode (`CHANNELSYNC_MODE=split` in the server's `.env`).
+`CHANNELSYNC_DOMAIN` (api.channelsync.movefwd.co) serves the API, and
+`CHANNELSYNC_APP_DOMAIN` (channelsync.movefwd.co) serves the frontend. The frontend
+calls `/graphql` on its own domain, and its nginx forwards that to the backend.
 
 Deploys happen without a maintenance window. A sync running at that moment is
 interrupted and picked up again by the next scheduled run.
@@ -442,6 +444,6 @@ One-time setup:
    - `LIGHTSAIL_TARGET`: `user@host` for the server.
    - `LIGHTSAIL_KNOWN_HOSTS`: the output of `ssh-keyscan <host>`, checked against
      the server.
-3. In Vercel, connect the project to this repo. Set the root directory to
-   `frontend`, the production branch to `main`, and `VITE_GRAPHQL_URL` for
-   Production to the API's `/graphql` URL.
+3. In the server's `.env`, set `CHANNELSYNC_MODE=split` and
+   `CHANNELSYNC_APP_DOMAIN=channelsync.movefwd.co`. Then point the app domain's DNS
+   at the server. Caddy gets the certificate once DNS resolves.

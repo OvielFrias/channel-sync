@@ -1,0 +1,45 @@
+# Split mode: the API and the SPA on their own domains, both from this server.
+# CHANNELSYNC_DOMAIN is the API (e.g. api.example.com); CHANNELSYNC_APP_DOMAIN is the web app.
+{$CHANNELSYNC_DOMAIN} {
+	@graphql path /graphql
+	handle @graphql {
+		# The backend serves GraphQL at "/"; keep the query string and use the long sync timeout.
+		uri replace /graphql /
+		reverse_proxy backend:4000 {
+			transport http {
+				response_header_timeout 900s
+				write_timeout 900s
+			}
+		}
+	}
+
+	handle /shopify/* {
+		reverse_proxy backend:4001
+	}
+
+	handle /meta/* {
+		reverse_proxy backend:4001
+	}
+
+	handle /healthz {
+		# Apollo Server 4 has no health route; a GET {__typename} needs the preflight header.
+		rewrite * /?query=%7B__typename%7D
+		reverse_proxy backend:4000 {
+			header_up apollo-require-preflight true
+		}
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}
+
+# The frontend image proxies /graphql, /shopify and /meta to the backend itself.
+{$CHANNELSYNC_APP_DOMAIN} {
+	reverse_proxy frontend:80 {
+		transport http {
+			response_header_timeout 900s
+			write_timeout 900s
+		}
+	}
+}
