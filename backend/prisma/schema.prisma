@@ -21,6 +21,7 @@ model User {
   memberships             ClientMembership[]
   clientNotes             ClientNote[]
   organizationMemberships OrganizationMembership[]
+  notificationReceipts    NotificationReceipt[]
 }
 
 model RefreshToken {
@@ -67,12 +68,13 @@ enum OrganizationRole {
 }
 
 model Organization {
-  id          String                   @id @default(cuid())
-  name        String
-  createdAt   DateTime                 @default(now())
-  updatedAt   DateTime                 @updatedAt
-  memberships OrganizationMembership[]
-  clients     Client[]
+  id            String                   @id @default(cuid())
+  name          String
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+  memberships   OrganizationMembership[]
+  clients       Client[]
+  notifications Notification[]
 }
 
 model OrganizationMembership {
@@ -102,6 +104,7 @@ model Client {
   expenses          ClientExpense[]
   productSettings   ProductSetting[]
   businessDefault   ClientBusinessDefault?
+  notifications     Notification[]
 
   @@index([organizationId])
 }
@@ -290,4 +293,55 @@ model ClientBusinessDefault {
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
   client              Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+}
+
+enum NotificationSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+// A threshold event for one client. Events are shared by the client's agency:
+// read and dismiss state lives in NotificationReceipt, one row per user.
+model Notification {
+  id                String                @id @default(cuid())
+  organizationId    String
+  organization      Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  clientId          String
+  client            Client                @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  severity          NotificationSeverity
+  title             String
+  message           String
+  metricType        String
+  metricKey         String
+  currentValue      BigInt?
+  previousValue     BigInt?
+  valueScale        Int                   @default(0)
+  currency          String?
+  thresholdValue    BigInt?
+  thresholdOperator String?
+  sourceAt          DateTime
+  dedupeKey         String
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  receipts          NotificationReceipt[]
+
+  @@unique([clientId, dedupeKey])
+  @@index([organizationId, createdAt])
+  @@index([clientId, createdAt])
+}
+
+model NotificationReceipt {
+  id             String       @id @default(cuid())
+  notificationId String
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  readAt         DateTime?
+  dismissedAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([notificationId, userId])
+  @@index([userId, readAt])
 }
