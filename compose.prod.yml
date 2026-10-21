@@ -37,6 +37,8 @@ services:
     image: caddy:2-alpine
     environment:
       CHANNELSYNC_DOMAIN: ${CHANNELSYNC_DOMAIN:-localhost}
+      # Split mode only: the web app's own domain.
+      CHANNELSYNC_APP_DOMAIN: ${CHANNELSYNC_APP_DOMAIN:-app.localhost}
     ports:
       - "80:80"
       - "443:443"

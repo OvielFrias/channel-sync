@@ -1,5 +1,5 @@
 #!/bin/sh
-# Server side of the main-branch API deploy (.github/workflows/deploy.yml).
+# Server side of the main-branch deploy of the API and frontend (.github/workflows/deploy.yml).
 #
 # The deploy SSH key is restricted to this script in ~/.ssh/authorized_keys:
 #   restrict,command="sh ~/channelsync/scripts/deploy-api.sh" ssh-ed25519 AAAA... channelsync-deploy
@@ -7,8 +7,8 @@
 # The copy that runs is the one already on the server, from the previous deploy.
 #
 # Steps: back up the database, unpack the new code over ~/channelsync (keeping
-# .env.production and .production-state), rebuild and restart the API, and wait
-# for its healthcheck. If the new release fails to start, the previous release is
+# .env, .env.production and .production-state), rebuild and restart the API and
+# frontend, and wait for their healthchecks. If the new release fails to start, the previous release is
 # put back. Migrations the new release already applied are not undone; the backup
 # taken first is the way back for data.
 set -eu
@@ -51,8 +51,8 @@ release() {
     if [ -d "$dir" ]; then rsync -a --delete "$dir" "$APP/$(basename "$dir")/"; fi
   done
   find "$staging" -maxdepth 1 -type f -exec cp -p {} "$APP/" \;
-  production build backend
-  production up -d --wait backend caddy
+  production build backend frontend
+  production up -d --wait backend frontend caddy
 }
 
 echo "Deploying $commit"
