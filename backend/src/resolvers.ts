@@ -4,6 +4,7 @@ import { metaQueries, metaMutations } from './meta-resolvers.js';
 import { organizationQueries, organizationMutations } from './organization-resolvers.js';
 import { notificationQueries, notificationMutations } from './notification-resolvers.js';
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
+import { businessHealthQueries, businessHealthMutations } from './business-health-resolvers.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
 import {
@@ -54,6 +55,7 @@ export const resolvers = {
     ...metaQueries,
     ...organizationQueries,
     ...settingsQueries,
+    ...businessHealthQueries,
     ...notificationQueries,
     me: async (_: unknown, __: unknown, ctx: Context) => {
       if (!ctx.userId) return null;
@@ -77,6 +79,7 @@ export const resolvers = {
     ...metaMutations,
     ...organizationMutations,
     ...settingsMutations,
+    ...businessHealthMutations,
     ...notificationMutations,
     signup: async (_: unknown, args: { email: string; password: string }) => {
       if (!emailRe.test(args.email)) throw new GraphQLError('Invalid email');

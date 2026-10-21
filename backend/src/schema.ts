@@ -53,6 +53,7 @@ export const typeDefs = /* GraphQL */ `
   enum UserRole { USER ADMIN }
   enum OrganizationRole { OWNER ADMIN ANALYST }
   enum ClientNoteType { PROMO SITE_TEST OTHER }
+  enum ExpenseType { FIXED_MONTHLY PER_ORDER_FLAT PER_ORDER_PERCENT }
   enum NotificationSeverity { INFO WARNING CRITICAL }
   type Organization {
     id: ID!
@@ -83,6 +84,51 @@ export const typeDefs = /* GraphQL */ `
     createdBy: ID!
     createdAt: String!
     updatedAt: String!
+  }
+  type ClientExpense {
+    id: ID!
+    clientId: ID!
+    name: String!
+    type: ExpenseType!
+    amount: String!
+    startDate: String!
+    endDate: String
+    createdAt: String!
+    updatedAt: String!
+  }
+  type ProductSetting {
+    id: ID!
+    clientId: ID!
+    productKey: String!
+    leadTimeDays: Int
+    fallbackUnitCost: String
+    createdAt: String!
+    updatedAt: String!
+  }
+  type ClientBusinessDefaults {
+    clientId: ID!
+    defaultLeadTimeDays: Int
+    paybackWindowDays: Int
+    currency: String
+    createdAt: String!
+    updatedAt: String!
+  }
+  input ClientExpenseInput {
+    name: String!
+    type: ExpenseType!
+    amount: String!
+    startDate: String!
+    endDate: String
+  }
+  input ProductSettingInput {
+    productKey: String!
+    leadTimeDays: Int
+    fallbackUnitCost: String
+  }
+  input ClientBusinessDefaultsInput {
+    defaultLeadTimeDays: Int
+    paybackWindowDays: Int
+    currency: String
   }
   type Integration {
     id: ID!
@@ -328,6 +374,9 @@ export const typeDefs = /* GraphQL */ `
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
+    clientExpenses(clientId: ID!, asOf: String): [ClientExpense!]!
+    clientProductSettings(clientId: ID!): [ProductSetting!]!
+    clientBusinessDefaults(clientId: ID!): ClientBusinessDefaults
     notifications(first: Int, after: String, filter: NotificationFilter): NotificationPage!
     notificationUnreadCount(filter: NotificationFilter): Int!
   }
@@ -369,5 +418,10 @@ export const typeDefs = /* GraphQL */ `
     markAllNotificationsRead(filter: NotificationFilter): Int!
     dismissNotification(id: ID!): Notification!
     seedDemoData: Boolean!
+    addClientExpense(clientId: ID!, input: ClientExpenseInput!): ClientExpense!
+    endClientExpense(id: ID!, endDate: String!): ClientExpense!
+    replaceClientExpense(id: ID!, input: ClientExpenseInput!): ClientExpense!
+    upsertProductSetting(clientId: ID!, input: ProductSettingInput!): ProductSetting!
+    setClientBusinessDefaults(clientId: ID!, input: ClientBusinessDefaultsInput!): ClientBusinessDefaults!
   }
 `;
