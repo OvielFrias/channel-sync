@@ -1,7 +1,6 @@
 name: deploy
 
-# Every push to main deploys the API to the Lightsail server. The frontend is
-# deployed by Vercel's Git integration from the same push.
+# Every push to main deploys the API and the frontend to the Lightsail server.
 on:
   push:
     branches: [main]
