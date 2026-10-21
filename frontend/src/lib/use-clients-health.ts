@@ -4,6 +4,7 @@ import { GET_CLIENTS, GET_CLIENTS_OVERVIEW } from '@/lib/graphql';
 import { computeDateRange, parseRangePreset, type DateRangePreset } from '@/lib/date-range';
 import { evaluateHealth, type ClientHealthItem } from '@/lib/client-health';
 import { useRules } from '@/context/RulesContext';
+import { useOrganization } from '@/context/OrganizationContext';
 import type { Client, ClientOverviewSummary, ClientOverviewTotals, ThresholdRules } from '@/types';
 
 export interface UseClientsHealthOptions {
@@ -25,6 +26,7 @@ export function useClientsHealth(
   const { rules: contextRules } = useRules();
   const rules = options?.rules ?? contextRules;
   const skip = options?.skip ?? false;
+  const { organizationId, loading: organizationLoading } = useOrganization();
 
   const { from, to } = useMemo(() => {
     if (typeof range === 'object' && range !== null && 'from' in range && 'to' in range) {
@@ -40,7 +42,8 @@ export function useClientsHealth(
     error: clientsError,
     refetch: refetchClients,
   } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
-    skip,
+    variables: { organizationId },
+    skip: skip || organizationLoading,
   });
 
   const {
@@ -49,8 +52,8 @@ export function useClientsHealth(
     error: overviewError,
     refetch: refetchOverview,
   } = useQuery<{ clientsOverview: ClientOverviewSummary[] }>(GET_CLIENTS_OVERVIEW, {
-    variables: { from, to },
-    skip,
+    variables: { organizationId, from, to },
+    skip: skip || organizationLoading,
   });
 
   const items = useMemo<ClientHealthItem[]>(() => {
@@ -115,11 +118,11 @@ export function useClientsHealth(
     return result;
   }, [skip, clientsData?.clients, overviewData?.clientsOverview, rules]);
 
-  const loading = !skip && (clientsLoading || overviewLoading);
+  const loading = !skip && (organizationLoading || clientsLoading || overviewLoading);
   const error = clientsError || overviewError;
 
   const refetch = async () => {
-    await Promise.all([refetchClients?.(), refetchOverview?.({ from, to })]);
+    await Promise.all([refetchClients?.(), refetchOverview?.({ organizationId, from, to })]);
   };
 
   return {

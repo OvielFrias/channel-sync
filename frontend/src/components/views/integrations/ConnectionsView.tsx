@@ -3,6 +3,7 @@ import { useQuery } from '@apollo/client/react';
 import { ChevronDown, Plus } from 'lucide-react';
 import { GET_ALL_INTEGRATIONS, GET_CLIENTS, GET_META_CONNECTION, GET_ORGANIZATIONS } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
+import { useOrganization } from '@/context/OrganizationContext';
 import { navigate, replaceNavigate } from '@/lib/router';
 import { ROUTES } from '@/lib/routes';
 import { metaTokenExpiry } from '@/lib/meta-connection';
@@ -89,15 +90,19 @@ export function ConnectionsView() {
   const [banner, setBanner] = useState<Banner | null>(bannerFromLocation);
   const handledReturn = useRef(false);
 
+  const { organizationId, loading: organizationLoading } = useOrganization();
   const { data: clientsData, loading: clientsLoading, error: clientsError } = useQuery<{
     clients: Client[];
-  }>(GET_CLIENTS, { variables: { limit: 500 } });
+  }>(GET_CLIENTS, { variables: { organizationId, limit: 500 }, skip: organizationLoading });
   const {
     data: integrationsData,
     loading: integrationsLoading,
     error: integrationsError,
     refetch: refetchIntegrations,
-  } = useQuery<{ allIntegrations: Integration[] }>(GET_ALL_INTEGRATIONS);
+  } = useQuery<{ allIntegrations: Integration[] }>(GET_ALL_INTEGRATIONS, {
+    variables: { organizationId },
+    skip: organizationLoading,
+  });
 
   const { data: orgsData } = useQuery<{ organizations: Organization[] }>(GET_ORGANIZATIONS);
   const { data: metaData } = useQuery<{ metaConnection: MetaConnection }>(GET_META_CONNECTION, {

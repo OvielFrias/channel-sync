@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useApolloClient, useMutation, useQuery } from '@apollo/client/react';
-import { LOGIN, ME, SIGNUP } from '../lib/graphql';
+import { LOGIN, ME, SIGNUP, SIGNUP_WITH_INVITE } from '../lib/graphql';
 import { demoCredentials } from '../lib/demo';
 import {
   ACCESS_TOKEN_KEY,
@@ -27,6 +27,8 @@ interface AuthContextType {
   status: SessionStatus;
   login: (email: string, password: string) => Promise<boolean>;
   signup: (email: string, password: string) => Promise<boolean>;
+  /** Creates the invited account and joins its organization. */
+  signupWithInvite: (token: string, password: string) => Promise<boolean>;
   loginDemo: (role: 'admin' | 'user') => Promise<boolean>;
   logout: () => Promise<void>;
   refetchUser: () => Promise<void>;
@@ -53,6 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const [loginMutation] = useMutation<{ login: AuthPayload }>(LOGIN);
   const [signupMutation] = useMutation<{ signup: AuthPayload }>(SIGNUP);
+  const [inviteSignupMutation] = useMutation<{ signupWithInvite: AuthPayload }>(SIGNUP_WITH_INVITE);
 
   useEffect(() => onSessionEvent(() => {
     restoreAttempted.current = true;
@@ -141,6 +144,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const signupWithInvite = async (token: string, password: string): Promise<boolean> => {
+    try {
+      setError(null);
+      const res = await inviteSignupMutation({ variables: { token, password } });
+      if (!res.data?.signupWithInvite) return false;
+      await applyAuth(res.data.signupWithInvite);
+      return true;
+    } catch (err: unknown) {
+      setError(errorMessage(err, 'Signup failed'));
+      return false;
+    }
+  };
+
   const loginDemo = async (role: 'admin' | 'user'): Promise<boolean> => {
     const account = demoCredentials(role);
     if (!account) return false;
@@ -175,6 +191,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         status,
         login,
         signup,
+        signupWithInvite,
         loginDemo,
         logout,
         refetchUser,

@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import { GET_CLIENTS, GET_CLIENT_OVERVIEW } from '../../lib/graphql';
+import { useOrganization } from '../../context/OrganizationContext';
 import type { Client, ClientOverview, ClientOverviewDay } from '../../types';
 import { cn, formatCurrency } from '@/lib/utils';
 import { Page, PageBody } from '@/components/ui/page-layout';
@@ -250,9 +251,10 @@ export function TrendsView() {
 
   const client = useApolloClient();
 
+  const { organizationId, loading: organizationLoading } = useOrganization();
   const { data: clientsData, loading: clientsLoading, error: clientsError } = useQuery<{ clients: Client[] }>(
     GET_CLIENTS,
-    { variables: { limit: 500 } },
+    { variables: { organizationId, limit: 500 }, skip: organizationLoading },
   );
 
   const clients = useMemo(() => clientsData?.clients ?? [], [clientsData?.clients]);

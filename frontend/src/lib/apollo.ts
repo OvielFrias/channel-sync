@@ -5,7 +5,7 @@ import { ErrorLink } from '@apollo/client/link/error';
 import { handleDemoOperation } from './demoMode';
 import { graphqlUrl, readAccessToken, readRefreshToken, refreshSession } from './session';
 
-const SKIP_REFRESH = new Set(['Login', 'Signup', 'Refresh', 'Logout']);
+const SKIP_REFRESH = new Set(['Login', 'Signup', 'SignupWithInvite', 'Refresh', 'Logout']);
 
 function isAuthFailure(error: unknown): boolean {
   if (ServerError.is(error)) return error.statusCode === 401;

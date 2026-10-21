@@ -3,6 +3,7 @@ import { useMutation, useQuery } from '@apollo/client/react';
 import { ArrowUpDown, ChevronRight, Plus } from 'lucide-react';
 import { CREATE_CLIENT, GET_INTEGRATIONS } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
+import { useOrganization } from '@/context/OrganizationContext';
 import { useClientsHealth } from '@/lib/use-clients-health';
 import { navigate } from '@/lib/router';
 import { cn, formatCurrency } from '@/lib/utils';
@@ -69,12 +70,13 @@ function NewClientDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (
   const [timezone, setTimezone] = useState('America/Denver');
   const [error, setError] = useState<string | null>(null);
   const [createClient, { loading }] = useMutation(CREATE_CLIENT);
+  const { organizationId } = useOrganization();
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
     try {
-      await createClient({ variables: { name: name.trim(), reportingTimezone: timezone } });
+      await createClient({ variables: { name: name.trim(), reportingTimezone: timezone, organizationId } });
       onSaved('Client created.');
     } catch (err: any) {
       setError(err.message);
