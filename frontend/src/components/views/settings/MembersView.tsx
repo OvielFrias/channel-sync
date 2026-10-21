@@ -141,7 +141,9 @@ export function MembersView() {
                   ) : (
                     <span className="w-32 text-sm text-muted-foreground">{ROLE_LABEL[member.role]}</span>
                   )}
-                  <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>Remove</Button>
+                  {roles.includes(member.role) && (
+                    <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>Remove</Button>
+                  )}
                 </li>
               ))}
             </ul>

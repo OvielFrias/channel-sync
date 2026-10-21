@@ -30,9 +30,10 @@ async function lastOwnerGuard(db: Prisma.TransactionClient, organizationId: stri
   if (owners <= 1) return badInput('An organization must keep at least one owner');
 }
 
-function ownerGrantGuard(callerRole: OrganizationRole, next: OrganizationRole) {
-  if (next === 'OWNER' && callerRole !== 'OWNER') {
-    throw new GraphQLError('Only an owner can make someone an owner', { extensions: { code: 'FORBIDDEN' } });
+// Only an owner may grant OWNER, or change or remove someone who is already an owner.
+function ownerGuard(callerRole: OrganizationRole, ...roles: (OrganizationRole | undefined)[]) {
+  if (roles.includes('OWNER') && callerRole !== 'OWNER') {
+    throw new GraphQLError('Only an owner can manage owners', { extensions: { code: 'FORBIDDEN' } });
   }
 }
 
@@ -172,7 +173,10 @@ export const organizationMutations = {
       });
       if (!target) return badInput('No account with that email address');
       const next = organizationRole(args.role);
-      ownerGrantGuard(organization.role, next);
+      const current = await db.organizationMembership.findUnique({
+        where: { userId_organizationId: { userId: target.id, organizationId: organization.id } }, select: { role: true },
+      });
+      ownerGuard(organization.role, next, current?.role);
       const membership = await applyMembership(db, target.id, organization.id, next);
       return {
         userId: membership.userId, email: target.email,
@@ -186,6 +190,7 @@ export const organizationMutations = {
       const key = { userId_organizationId: { userId: args.userId, organizationId: organization.id } };
       const existing = await db.organizationMembership.findUnique({ where: key });
       if (!existing) return badInput('That account is not a member of this organization');
+      ownerGuard(organization.role, existing.role);
       if (existing.role === 'OWNER') await lastOwnerGuard(db, organization.id);
       await db.organizationMembership.delete({ where: key });
       await clearAssignments(db, args.userId, organization.id);
@@ -199,7 +204,7 @@ export const organizationMutations = {
       const email = args.email.trim().toLowerCase();
       if (!emailRe.test(email) || email.length > 254) return badInput('Enter a valid email address');
       const role = organizationRole(args.role);
-      ownerGrantGuard(organization.role, role);
+      ownerGuard(organization.role, role);
       const account = await accountByEmail(db, email);
       if (account && await db.organizationMembership.findUnique({
         where: { userId_organizationId: { userId: account.id, organizationId: organization.id } },
