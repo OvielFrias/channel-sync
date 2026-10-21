@@ -16,6 +16,7 @@ model User {
   datasets                Dataset[]
   jobs                    AnalysisJob[]
   refreshTokens           RefreshToken[]
+  metaOAuthStates         MetaOAuthState[]
   role                    UserRole                 @default(USER)
   memberships             ClientMembership[]
   clientNotes             ClientNote[]
@@ -178,6 +179,18 @@ model ShopifyCredential {
 
 // The agency's Meta Business system-user token (ads_read). One row: it reads every client
 // ad account shared with the agency's Business portfolio. Encrypted at rest, never exposed by GraphQL.
+// One row per "Connect with Facebook" click. The callback deletes it, so a state works once.
+model MetaOAuthState {
+  id        String   @id @default(cuid())
+  stateHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
 model MetaConnection {
   id                   String   @id @default("agency")
   encryptedAccessToken String

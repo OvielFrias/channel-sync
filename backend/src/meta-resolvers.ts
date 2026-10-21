@@ -175,8 +175,8 @@ export const metaQueries = {
 export const metaMutations = {
   // The Facebook login dialog URL. The browser is sent to it, and Facebook returns to /meta/callback.
   startMetaOAuth: async (_: unknown, __: unknown, ctx: Context) => {
-    await admin(ctx);
-    return buildMetaAuthorizeUrl();
+    const user = await admin(ctx);
+    return buildMetaAuthorizeUrl(user.id);
   },
 
   // Write-only: the token is checked with Meta, stored encrypted, and never read back.

@@ -1,6 +1,7 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { badInput } from '../access.js';
-import { jwtSecret } from '../auth.js';
+import { hashToken } from '../auth.js';
+import { prisma } from '../prisma.js';
 import { metaAppCredentials } from './app-settings.js';
 import { META_GRAPH_VERSION, saveMetaToken } from './meta-insights.js';
 import { apiPublicUrl, frontendPublicUrl, redirectUri } from './public-url.js';
@@ -9,34 +10,35 @@ export const META_SCOPES = 'ads_read,business_management';
 const STATE_TTL_MS = 10 * 60_000;
 
 // `state` has to survive a browser round trip to Facebook and back with no session cookie
-// (the API and the web app can be on different hosts), so it is signed instead of stored.
-// A key derived from JWT_SECRET keeps a state from ever passing as an access token.
-function stateMac(payload: string): Buffer {
-  const key = createHmac('sha256', jwtSecret()).update('meta-oauth-state').digest();
-  return createHmac('sha256', key).update(payload).digest();
+// (the API and the web app can be on different hosts), so it is a random value stored with the
+// admin who started the flow. Only its hash is kept, and the callback deletes it, so a state
+// copied from browser history or a log cannot be used a second time.
+export async function createMetaState(userId: string, now = Date.now()): Promise<string> {
+  const state = randomBytes(32).toString('base64url');
+  await prisma.$transaction([
+    prisma.metaOAuthState.deleteMany({ where: { expiresAt: { lte: new Date(now) } } }),
+    prisma.metaOAuthState.create({ data: { stateHash: hashToken(state), userId, expiresAt: new Date(now + STATE_TTL_MS) } }),
+  ]);
+  return state;
 }
 
-export function signMetaState(now = Date.now()): string {
-  const payload = Buffer.from(JSON.stringify({ exp: now + STATE_TTL_MS, nonce: randomBytes(8).toString('hex') })).toString('base64url');
-  return `${payload}.${stateMac(payload).toString('base64url')}`;
-}
-
-export function verifyMetaState(state: string | null, now = Date.now()): boolean {
-  const [payload, mac, ...rest] = state?.split('.') ?? [];
-  if (!payload || !mac || rest.length) return false;
-  const received = Buffer.from(mac, 'base64url'), expected = stateMac(payload);
-  if (received.length !== expected.length || !timingSafeEqual(received, expected)) return false;
-  try { return (JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { exp?: number }).exp! > now; }
-  catch { return false; }
+/** Uses up a state. True only if it was issued, unexpired, unused, and its admin is still an admin. */
+export async function consumeMetaState(state: string | null, now = Date.now()): Promise<boolean> {
+  if (!state) return false;
+  const row = await prisma.metaOAuthState.findUnique({ where: { stateHash: hashToken(state) }, include: { user: true } });
+  if (!row) return false;
+  // Two callbacks racing with one state: only the one whose delete removes the row gets through.
+  const { count } = await prisma.metaOAuthState.deleteMany({ where: { id: row.id } });
+  return count === 1 && row.expiresAt.getTime() > now && row.user.role === 'ADMIN';
 }
 
 /** The Facebook login dialog URL for an admin to open. Needs the Meta app saved in Settings. */
-export async function buildMetaAuthorizeUrl(): Promise<string> {
+export async function buildMetaAuthorizeUrl(userId: string): Promise<string> {
   const redirect = redirectUri('meta');
   if (!redirect) return badInput('Set API_PUBLIC_URL on the server before connecting Meta');
   const { appId } = await metaAppCredentials();
   return `https://www.facebook.com/${META_GRAPH_VERSION}/dialog/oauth?` + new URLSearchParams({
-    client_id: appId, redirect_uri: redirect, state: signMetaState(), scope: META_SCOPES, response_type: 'code',
+    client_id: appId, redirect_uri: redirect, state: await createMetaState(userId), scope: META_SCOPES, response_type: 'code',
   });
 }
 
@@ -66,7 +68,7 @@ export async function completeMetaOAuth(query: URLSearchParams): Promise<string>
   const settings = `${base}/settings/connections`;
   const fail = (reason: 'state' | 'denied' | 'exchange') => `${settings}?meta=error&reason=${reason}`;
 
-  if (!verifyMetaState(query.get('state'))) return fail('state');
+  if (!await consumeMetaState(query.get('state'))) return fail('state');
   const code = query.get('code');
   if (query.get('error') || !code) return fail('denied');
   try {

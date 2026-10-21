@@ -22,10 +22,10 @@ sql.close();
 const { prisma } = await import('../src/prisma.js');
 const { typeDefs } = await import('../src/schema.js');
 const { resolvers } = await import('../src/resolvers.js');
-const { signAccessToken } = await import('../src/auth.js');
+const { signAccessToken, hashToken } = await import('../src/auth.js');
 const { userIdFromAuthHeader } = await import('../src/context.js');
 const { decryptSecret } = await import('../src/services/secret-box.js');
-const { signMetaState, verifyMetaState } = await import('../src/services/meta-oauth.js');
+const { createMetaState } = await import('../src/services/meta-oauth.js');
 const { createShopifyOAuthServer } = await import('../src/shopify-oauth-server.js');
 
 const server = new ApolloServer({ typeDefs, resolvers });
@@ -56,6 +56,8 @@ async function request(query: string, userId: string | null) {
 const SAVE_APP = 'mutation { updateMetaAppSettings(appId: "123456789012345", appSecret: "app-secret-value") { hasMetaAppSecret } }';
 const callback = (params: Record<string, string>) =>
   realFetch(`${oauthBase}/meta/callback?${new URLSearchParams(params)}`, { redirect: 'manual' });
+const newState = (now?: number) => createMetaState('admin', now);
+const STATE_ERROR = 'https://app.example.test/settings/connections?meta=error&reason=state';
 const storedToken = async () => {
   const row = await prisma.metaConnection.findUnique({ where: { id: 'agency' } });
   return row && { ...row, token: decryptSecret(row.encryptedAccessToken) };
@@ -99,39 +101,62 @@ test('startMetaOAuth is admin-only and needs the app credentials first', async (
   assert.equal(url.searchParams.get('redirect_uri'), 'https://api.example.test/meta/callback');
   assert.equal(url.searchParams.get('scope'), 'ads_read,business_management');
   assert.equal(url.searchParams.get('response_type'), 'code');
-  assert.equal(verifyMetaState(url.searchParams.get('state')), true);
+  const stored = await prisma.metaOAuthState.findUnique({ where: { stateHash: hashToken(url.searchParams.get('state')!) } });
+  assert.equal(stored?.userId, 'admin');
+  assert.ok(stored!.expiresAt.getTime() - Date.now() <= 10 * 60_000);
+  // Only the hash is kept, so a database read does not hand out usable states.
+  assert.equal(await prisma.metaOAuthState.count({ where: { stateHash: url.searchParams.get('state')! } }), 0);
   assert.ok(!url.toString().includes('app-secret-value'));
   assert.equal(graphCalls.length, 0);
 });
 
-test('a tampered or expired state is rejected before any Graph call', async () => {
-  const state = signMetaState();
-  const [payload, mac] = state.split('.');
-  const forgedPayload = Buffer.from(JSON.stringify({ exp: Date.now() + 3_600_000, nonce: 'x' })).toString('base64url');
-  const swappedMac = mac.slice(0, -2) + (mac.endsWith('AA') ? 'BB' : 'AA');
-  const bad = [
-    `${forgedPayload}.${mac}`, `${payload}.${swappedMac}`, payload, `${payload}.`, '.', '', `${state}.extra`,
-    signAccessToken('admin'), // another JWT signed with the same secret is not a state
-  ];
-  for (const candidate of bad) assert.equal(verifyMetaState(candidate), false, candidate);
-  assert.equal(verifyMetaState(null), false);
-
-  assert.equal(verifyMetaState(state), true);
-  assert.equal(verifyMetaState(state, Date.now() + 9 * 60_000), true);
-  assert.equal(verifyMetaState(state, Date.now() + 11 * 60_000), false);
-
-  for (const candidate of [`${forgedPayload}.${mac}`, signMetaState(Date.now() - 11 * 60_000)]) {
-    const response = await callback({ code: 'abc', state: candidate });
+test('an unknown, expired or replayed state is rejected before any Graph call', async () => {
+  for (const state of [null, '', 'not-a-state', signAccessToken('admin')]) {
+    const response = await callback(state === null ? { code: 'abc' } : { code: 'abc', state });
     assert.equal(response.status, 302);
-    assert.equal(response.headers.get('location'), 'https://app.example.test/settings/connections?meta=error&reason=state');
+    assert.equal(response.headers.get('location'), STATE_ERROR, String(state));
   }
+
+  // Issued 11 minutes ago, so it expired a minute ago. It is still deleted on use.
+  const expired = await newState(Date.now() - 11 * 60_000);
+  assert.equal((await callback({ code: 'abc', state: expired })).headers.get('location'), STATE_ERROR);
+  assert.equal(await prisma.metaOAuthState.count({ where: { stateHash: hashToken(expired) } }), 0);
+
+  // An admin demoted after starting the flow cannot finish it.
+  const demoted = await newState();
+  await prisma.user.update({ where: { id: 'admin' }, data: { role: 'USER' } });
+  try {
+    assert.equal((await callback({ code: 'abc', state: demoted })).headers.get('location'), STATE_ERROR);
+  } finally { await prisma.user.update({ where: { id: 'admin' }, data: { role: 'ADMIN' } }); }
+
   assert.equal(graphCalls.length, 0);
   assert.equal(await storedToken(), null);
 });
 
+test('a state works once: replaying it, even with a different code, is rejected', async () => {
+  const state = await newState();
+  assert.equal((await callback({ code: 'admin-code', state })).headers.get('location'),
+    'https://app.example.test/settings/connections?meta=connected');
+  const first = await storedToken();
+  const callsAfterFirst = graphCalls.length;
+
+  const replay = await callback({ code: 'attacker-code', state });
+  assert.equal(replay.status, 302);
+  assert.equal(replay.headers.get('location'), STATE_ERROR);
+  assert.equal(graphCalls.length, callsAfterFirst);
+  assert.deepEqual(await storedToken(), first);
+
+  // Two callbacks racing with one state: exactly one gets through.
+  const raced = await newState();
+  const results = await Promise.all([callback({ code: 'a', state: raced }), callback({ code: 'b', state: raced })]);
+  assert.deepEqual(results.map(r => r.headers.get('location')!.endsWith('meta=connected')).sort(), [false, true]);
+
+  await prisma.metaConnection.delete({ where: { id: 'agency' } });
+});
+
 test('a successful callback stores the long-lived token encrypted, with its expiry', async () => {
   const before = Date.now();
-  const response = await callback({ code: 'auth-code', state: signMetaState() });
+  const response = await callback({ code: 'auth-code', state: await newState() });
   assert.equal(response.status, 302);
   assert.equal(response.headers.get('location'), 'https://app.example.test/settings/connections?meta=connected');
 
@@ -164,7 +189,7 @@ test('a successful callback stores the long-lived token encrypted, with its expi
 test('a Graph error redirects with an error flag and leaves the stored connection alone', async () => {
   const kept = await storedToken();
   graphFailure = 'Error validating verification code SECRET-DETAIL';
-  const response = await callback({ code: 'bad-code', state: signMetaState() });
+  const response = await callback({ code: 'bad-code', state: await newState() });
   assert.equal(response.status, 302);
   const location = response.headers.get('location')!;
   assert.equal(location, 'https://app.example.test/settings/connections?meta=error&reason=exchange');
@@ -172,14 +197,14 @@ test('a Graph error redirects with an error flag and leaves the stored connectio
   assert.deepEqual(await storedToken(), kept);
 
   await prisma.metaConnection.delete({ where: { id: 'agency' } });
-  assert.equal((await callback({ code: 'bad-code', state: signMetaState() })).headers.get('location'),
+  assert.equal((await callback({ code: 'bad-code', state: await newState() })).headers.get('location'),
     'https://app.example.test/settings/connections?meta=error&reason=exchange');
   assert.equal(await storedToken(), null);
 });
 
 test('declining the Facebook dialog redirects with an error flag and calls nothing', async () => {
   for (const params of [{ error: 'access_denied', error_reason: 'user_denied' }, {}]) {
-    const response = await callback({ ...params, state: signMetaState() });
+    const response = await callback({ ...params, state: await newState() });
     assert.equal(response.headers.get('location'), 'https://app.example.test/settings/connections?meta=error&reason=denied');
   }
   assert.equal(graphCalls.length, 0);
@@ -189,7 +214,7 @@ test('declining the Facebook dialog redirects with an error flag and calls nothi
 test('the callback falls back to the API origin when FRONTEND_ORIGIN is unset', async () => {
   delete process.env.FRONTEND_ORIGIN;
   try {
-    const response = await callback({ code: 'auth-code', state: signMetaState() });
+    const response = await callback({ code: 'auth-code', state: await newState() });
     assert.equal(response.headers.get('location'), 'https://api.example.test/settings/connections?meta=connected');
   } finally { process.env.FRONTEND_ORIGIN = 'https://app.example.test'; }
 });
