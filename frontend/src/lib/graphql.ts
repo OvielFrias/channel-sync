@@ -420,8 +420,8 @@ export const SYNC_META_INSIGHTS = gql`
 `;
 
 export const GET_META_CONNECTION = gql`
-  query GetMetaConnection {
-    metaConnection {
+  query GetMetaConnection($organizationId: ID) {
+    metaConnection(organizationId: $organizationId) {
       connected
       name
       updatedAt
@@ -452,14 +452,14 @@ export const UPDATE_META_APP_SETTINGS = gql`
 
 /** Returns the Facebook login URL; the callback lands on /settings/connections?meta=…. */
 export const START_META_OAUTH = gql`
-  mutation StartMetaOAuth {
-    startMetaOAuth
+  mutation StartMetaOAuth($organizationId: ID) {
+    startMetaOAuth(organizationId: $organizationId)
   }
 `;
 
 export const CONNECT_META = gql`
-  mutation ConnectMeta($accessToken: String!) {
-    connectMeta(accessToken: $accessToken) {
+  mutation ConnectMeta($accessToken: String!, $organizationId: ID) {
+    connectMeta(accessToken: $accessToken, organizationId: $organizationId) {
       connected
       name
       updatedAt
@@ -468,9 +468,15 @@ export const CONNECT_META = gql`
   }
 `;
 
+export const DISCONNECT_META = gql`
+  mutation DisconnectMeta($organizationId: ID) {
+    disconnectMeta(organizationId: $organizationId)
+  }
+`;
+
 export const GET_META_AD_ACCOUNTS = gql`
-  query GetMetaAdAccounts {
-    metaAdAccounts {
+  query GetMetaAdAccounts($organizationId: ID) {
+    metaAdAccounts(organizationId: $organizationId) {
       id
       name
       currency

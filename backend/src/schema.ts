@@ -385,8 +385,8 @@ export const typeDefs = /* GraphQL */ `
     jobs: [AnalysisJob!]!
     metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
     appSettings: AppSettings!
-    metaConnection: MetaConnection!
-    metaAdAccounts: [MetaAdAccount!]!
+    metaConnection(organizationId: ID): MetaConnection!
+    metaAdAccounts(organizationId: ID): [MetaAdAccount!]!
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
     metaTodayInsights(integrationId: ID!): MetaDayStats!
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
@@ -432,8 +432,9 @@ export const typeDefs = /* GraphQL */ `
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
     updateMetaAppSettings(appId: String!, appSecret: String): AppSettings!
-    startMetaOAuth: String!
-    connectMeta(accessToken: String!): MetaConnection!
+    startMetaOAuth(organizationId: ID): String!
+    connectMeta(accessToken: String!, organizationId: ID): MetaConnection!
+    disconnectMeta(organizationId: ID): Boolean!
     linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
     markNotificationRead(id: ID!, read: Boolean!): Notification!

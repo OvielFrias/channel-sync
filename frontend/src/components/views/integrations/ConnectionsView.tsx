@@ -90,7 +90,7 @@ export function ConnectionsView() {
   const [banner, setBanner] = useState<Banner | null>(bannerFromLocation);
   const handledReturn = useRef(false);
 
-  const { organizationId, loading: organizationLoading } = useOrganization();
+  const { organization, organizationId, loading: organizationLoading, manages } = useOrganization();
   const { data: clientsData, loading: clientsLoading, error: clientsError } = useQuery<{
     clients: Client[];
   }>(GET_CLIENTS, { variables: { organizationId, limit: 500 }, skip: organizationLoading });
@@ -106,7 +106,8 @@ export function ConnectionsView() {
 
   const { data: orgsData } = useQuery<{ organizations: Organization[] }>(GET_ORGANIZATIONS);
   const { data: metaData } = useQuery<{ metaConnection: MetaConnection }>(GET_META_CONNECTION, {
-    skip: !isAdmin,
+    variables: { organizationId },
+    skip: !manages,
   });
 
   const clients = clientsData?.clients ?? [];
@@ -183,7 +184,7 @@ export function ConnectionsView() {
             the client detail page.
           </p>
         </div>
-        {isAdmin && (
+        {(isAdmin || manages) && (
           <Button size="sm" onClick={() => setDialog({})}>
             <Plus className="size-4" />
             Add connection
@@ -232,13 +233,13 @@ export function ConnectionsView() {
 
         <div className="grid gap-5 border-t px-4 py-4 lg:grid-cols-2">
           <div className="min-w-0">
-            {isAdmin ? (
-              <MetaConnectionSection title="Meta agency token" />
+            {manages ? (
+              <MetaConnectionSection title={`Meta connection for ${organization?.name ?? 'this organization'}`} />
             ) : (
               <div className="border-t pt-3">
-                <h3 className="text-sm font-medium">Meta agency token</h3>
+                <h3 className="text-sm font-medium">Meta connection</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Only admins can connect the agency Meta token and link client ad accounts.
+                  Only owners and admins of this organization can connect Meta and link client ad accounts.
                 </p>
               </div>
             )}

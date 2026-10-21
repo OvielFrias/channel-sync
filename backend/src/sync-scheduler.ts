@@ -23,12 +23,12 @@ async function runSync() {
       shopifyCredential: { is: { encryptedAccessToken: { not: null } } } },
     select: { id: true, sourceAccountId: true, sourceTimezone: true },
   });
-  // Live Meta reads need the agency token and a registered account currency.
-  const metaConnected = !!(await prisma.metaConnection.findUnique({ where: { id: 'agency' }, select: { id: true } }));
-  const meta = metaConnected ? await prisma.integration.findMany({
-    where: { platform: 'meta_ads', enabled: true, currency: { not: null } },
+  // Live Meta reads need a connection in the client's organization and a registered account currency.
+  const meta = await prisma.integration.findMany({
+    where: { platform: 'meta_ads', enabled: true, currency: { not: null },
+      client: { organization: { metaConnection: { isNot: null } } } },
     select: { id: true, sourceAccountId: true, sourceTimezone: true, currency: true },
-  }) : [];
+  });
 
   let failed = 0;
   const attempt = async (label: string, sync: () => Promise<unknown>) => {

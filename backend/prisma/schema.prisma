@@ -72,10 +72,12 @@ model Organization {
   name          String
   createdAt     DateTime                 @default(now())
   updatedAt     DateTime                 @updatedAt
-  memberships   OrganizationMembership[]
-  invites       OrganizationInvite[]
-  clients       Client[]
-  notifications Notification[]
+  memberships     OrganizationMembership[]
+  invites         OrganizationInvite[]
+  clients         Client[]
+  notifications   Notification[]
+  metaConnection  MetaConnection?
+  metaOAuthStates MetaOAuthState[]
 }
 
 // A pending invite link. Only the token's hash is stored, and accepting deletes the
@@ -200,22 +202,28 @@ model ShopifyCredential {
   integration           Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 }
 
-// The agency's Meta Business system-user token (ads_read). One row: it reads every client
-// ad account shared with the agency's Business portfolio. Encrypted at rest, never exposed by GraphQL.
-// One row per "Connect with Facebook" click. The callback deletes it, so a state works once.
+// One row per "Connect with Facebook" click, bound to the organization being connected.
+// The callback deletes it, so a state works once.
 model MetaOAuthState {
-  id        String   @id @default(cuid())
-  stateHash String   @unique
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  expiresAt DateTime
-  createdAt DateTime @default(now())
+  id             String       @id @default(cuid())
+  stateHash      String       @unique
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  expiresAt      DateTime
+  createdAt      DateTime     @default(now())
 
   @@index([expiresAt])
+  @@index([organizationId])
 }
 
+// One Meta token (ads_read) per organization, connected by its OWNERs or ADMINs. It reads the
+// ad accounts shared with that organization's Facebook login or system user. Encrypted at rest,
+// never exposed by GraphQL.
 model MetaConnection {
-  id                   String   @id @default("agency")
+  organizationId       String       @id
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   encryptedAccessToken String
   // The system user's name as Meta reports it, shown in the app.
   name                 String

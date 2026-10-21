@@ -12,23 +12,15 @@ export const safeIntegration = {
   sourceTimezone: true, enabled: true,
   // Token presence only: the value never reaches a GraphQL field.
   shopifyCredential: { select: { encryptedAccessToken: true } },
+  // Meta reads use the client's organization connection.
+  client: { select: { organization: { select: { metaConnection: { select: { organizationId: true } } } } } },
 } as const;
 
 type IntegrationRow = {
   platform: string; sourceAccountId: string; enabled: boolean;
   shopifyCredential: { encryptedAccessToken: string | null } | null;
+  client: { organization: { metaConnection: { organizationId: string } | null } };
 };
-
-// One answer per request: every integration on the page shares the lookup.
-const metaConnectionCache = new WeakMap<Context, Promise<boolean>>();
-function metaConnected(ctx: Context) {
-  let pending = metaConnectionCache.get(ctx);
-  if (!pending) {
-    pending = prisma.metaConnection.findUnique({ where: { id: 'agency' }, select: { id: true } }).then(row => !!row);
-    metaConnectionCache.set(ctx, pending);
-  }
-  return pending;
-}
 
 const adminCache = new WeakMap<Context, Promise<boolean>>();
 function viewerIsAdmin(ctx: Context) {
@@ -47,7 +39,7 @@ export const integrationResolvers = {
       if (!parent.shopifyCredential) return 'not_registered';
       return parent.shopifyCredential.encryptedAccessToken ? 'connected' : 'awaiting_install';
     }
-    if (parent.platform === 'meta_ads') return (await metaConnected(ctx)) ? 'connected' : 'not_registered';
+    if (parent.platform === 'meta_ads') return parent.client.organization.metaConnection ? 'connected' : 'not_registered';
     return 'connected';
   },
   installUrl: async (parent: IntegrationRow, _: unknown, ctx: Context) => {

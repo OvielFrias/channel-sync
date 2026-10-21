@@ -288,10 +288,10 @@ export function IntegrationConnectionsTable({
                           ) : (
                             'Ask an admin to finish setting up this store.'
                           )
-                        ) : isAdmin ? (
-                          'Add the agency Meta token above.'
+                        ) : canRemove(integration) ? (
+                          'Connect Meta for this organization above.'
                         ) : (
-                          'Ask an admin to add the agency Meta token.'
+                          'Ask an owner or admin of this organization to connect Meta.'
                         )}
                       </p>
                     )}
