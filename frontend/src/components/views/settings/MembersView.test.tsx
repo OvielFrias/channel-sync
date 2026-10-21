@@ -112,13 +112,17 @@ describe('MembersView', () => {
     });
   });
 
-  it('does not offer OWNER to an ADMIN', () => {
+  it('does not offer OWNER to an ADMIN or let it change or remove an owner', () => {
     myRole = 'ADMIN';
     render(<MembersView />);
     expect(optionValues(screen.getByLabelText('Role'))).toEqual(['ADMIN', 'ANALYST']);
     expect(optionValues(screen.getByRole('combobox', { name: 'Role for analyst@example.test' }))).toEqual(['ADMIN', 'ANALYST']);
-    // The owner's role is shown but cannot be changed by an admin.
+    // The owner's role is shown but an admin can neither change it nor remove the owner.
     expect(screen.queryByRole('combobox', { name: 'Role for owner@example.test' })).not.toBeInTheDocument();
+    const ownerRow = screen.getByText('owner@example.test').closest('li')!;
+    expect(within(ownerRow).queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument();
+    const analystRow = screen.getByText('analyst@example.test').closest('li')!;
+    expect(within(analystRow).getByRole('button', { name: 'Remove' })).toBeInTheDocument();
   });
 
   it('hides member management from an ANALYST and does not load members or invites', () => {
