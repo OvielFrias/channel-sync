@@ -66,6 +66,61 @@ export const resolvers = {
       const rows = await prisma.analysisJob.findMany({ where: { userId: uid }, orderBy: { createdAt: 'desc' }, take: 50 });
       return rows.map((j: { createdAt: Date }) => ({ ...j, createdAt: j.createdAt.toISOString() }));
     },
+    /// CFO Computation Queries (Phase 1: placeholders, Phase 2: real computations)
+    computeStockRunway: async (_: unknown, args: { clientId: string }) => ({
+      error: 'Endpoint not implemented yet',
+      detail: 'CFO computation endpoint - placeholder for Phase 1: computeStockRunway',
+      clientId: args.clientId,
+      status: 'not_implemented',
+    }),
+    computeProfitPerOrder: async (_: unknown, args: { clientId: string }) => ({
+      error: 'Endpoint not implemented yet',
+      detail: 'CFO computation endpoint - placeholder for Phase 1: computeProfitPerOrder',
+      clientId: args.clientId,
+      status: 'not_implemented',
+    }),
+    computeFixedCosts: async (_: unknown, args: { clientId: string }) => ({
+      error: 'Endpoint not implemented yet',
+      detail: 'CFO computation endpoint - placeholder for Phase 1: computeFixedCosts',
+      clientId: args.clientId,
+      status: 'not_implemented',
+    }),
+    computeAdSpend: async (_: unknown, args: { clientId: string }) => ({
+      error: 'Endpoint not implemented yet',
+      detail: 'CFO computation endpoint - placeholder for Phase 1: computeAdSpend',
+      clientId: args.clientId,
+      status: 'not_implemented',
+    }),
+    computeBreakEvenRoAS: async (_: unknown, args: { clientId: string }) => ({
+      error: 'Endpoint not implemented yet',
+      detail: 'CFO computation endpoint - placeholder for Phase 1: computeBreakEvenRoAS',
+      clientId: args.clientId,
+      status: 'not_implemented',
+    }),
+    computeMaxAffordableCAC: async (_: unknown, args: { clientId: string }) => ({
+      error: 'Endpoint not implemented yet',
+      detail: 'CFO computation endpoint - placeholder for Phase 1: computeMaxAffordableCAC',
+      clientId: args.clientId,
+      status: 'not_implemented',
+    }),
+    computeCostCoverage: async (_: unknown, args: { clientId: string }) => ({
+      error: 'Endpoint not implemented yet',
+      detail: 'CFO computation endpoint - placeholder for Phase 1: computeCostCoverage',
+      clientId: args.clientId,
+      status: 'not_implemented',
+    }),
+    computePaymentFees: async (_: unknown, args: { clientId: string }) => ({
+      error: 'Endpoint not implemented yet',
+      detail: 'CFO computation endpoint - placeholder for Phase 1: computePaymentFees',
+      clientId: args.clientId,
+      status: 'not_implemented',
+    }),
+    getClientCurrency: async (_: unknown, args: { clientId: string }) => ({
+      error: 'Endpoint not implemented yet',
+      detail: 'CFO computation endpoint - placeholder for Phase 1: getClientCurrency',
+      clientId: args.clientId,
+      status: 'not_implemented',
+    }),
   },
   Mutation: {
     ...clientMutations,

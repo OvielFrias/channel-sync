@@ -255,6 +255,43 @@ export const typeDefs = /* GraphQL */ `
     lastDataAt: String     # latest lastDataAt across the client's enabled integrations, null if none
   }
 
+  # CFO Computation Endpoints (Phase 1: placeholders, Phase 2: real computations)
+  type CFOEndpointResult {
+    error: String
+    detail: String
+    clientId: ID!
+    status: String
+  }
+
+  type ComputeStockRunwayResult {
+    ...CFOEndpointResult
+    # Phase 1 placeholders will be replaced with actual fields
+  }
+  type ComputeProfitPerOrderResult {
+    ...CFOEndpointResult
+  }
+  type ComputeFixedCostsResult {
+    ...CFOEndpointResult
+  }
+  type ComputeAdSpendResult {
+    ...CFOEndpointResult
+  }
+  type ComputeBreakEvenRoASResult {
+    ...CFOEndpointResult
+  }
+  type ComputeMaxAffordableCACResult {
+    ...CFOEndpointResult
+  }
+  type ComputeCostCoverageResult {
+    ...CFOEndpointResult
+  }
+  type ComputePaymentFeesResult {
+    ...CFOEndpointResult
+  }
+  type GetClientCurrencyResult {
+    ...CFOEndpointResult
+  }
+
   type Query {
     clients(limit: Int, after: ID): [Client!]!
     clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
@@ -279,6 +316,16 @@ export const typeDefs = /* GraphQL */ `
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
+    # CFO Computation Queries (Phase 1: not implemented yet)
+    computeStockRunway(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
+    computeProfitPerOrder(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
+    computeFixedCosts(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
+    computeAdSpend(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
+    computeBreakEvenRoAS(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
+    computeMaxAffordableCAC(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
+    computeCostCoverage(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
+    computePaymentFees(clientId: ID!): CFOEndpointResult!
+    getClientCurrency(clientId: ID!): GetClientCurrencyResult!
   }
 
   type Mutation {
