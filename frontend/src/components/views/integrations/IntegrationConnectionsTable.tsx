@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { ExternalLink, Plug } from 'lucide-react';
-import { SET_INTEGRATION_ENABLED } from '@/lib/graphql';
+import { DELETE_INTEGRATION, SET_INTEGRATION_ENABLED } from '@/lib/graphql';
+import { integrationRemovalNotes } from '@/lib/removal';
 import type { Client, Integration, IntegrationConnectionStatus } from '@/types';
+import { ConfirmRemoveDialog } from '@/components/ConfirmRemoveDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -45,6 +47,8 @@ export interface IntegrationConnectionsTableProps {
   /** Reopen the connect dialog for a store that never finished registering. */
   onFinishSetup: (integration: Integration) => void;
   onChanged: () => void | Promise<unknown>;
+  /** True when the user is an OWNER or ADMIN of the integration's organization. */
+  canRemove?: (integration: Integration) => boolean;
 }
 
 /**
@@ -62,11 +66,14 @@ export function IntegrationConnectionsTable({
   onViewData,
   onFinishSetup,
   onChanged,
+  canRemove = () => false,
 }: IntegrationConnectionsTableProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [setEnabled] = useMutation<{ setIntegrationEnabled: Integration }>(SET_INTEGRATION_ENABLED);
+  const [removing, setRemoving] = useState<Integration | null>(null);
+  const [deleteIntegration] = useMutation(DELETE_INTEGRATION);
 
   const clientNames = new Map(clients.map((client) => [client.id, client.name]));
   const clientName = (integration: Integration) =>
@@ -107,6 +114,18 @@ export function IntegrationConnectionsTable({
     } finally {
       setBusyId(null);
     }
+  };
+
+  const remove = async (integration: Integration) => {
+    await deleteIntegration({
+      variables: { id: integration.id },
+      update: (cache) => {
+        cache.evict({ id: cache.identify({ __typename: 'Integration', id: integration.id }) });
+        cache.gc();
+      },
+    });
+    setRemoving(null);
+    await onChanged();
   };
 
   const actionsFor = (integration: Integration) => {
@@ -169,6 +188,20 @@ export function IntegrationConnectionsTable({
       );
     }
 
+    if (canRemove(integration)) {
+      actions.push(
+        <Button
+          key="remove"
+          variant="ghost"
+          size="sm"
+          className="text-destructive hover:text-destructive"
+          onClick={() => setRemoving(integration)}
+        >
+          Remove
+        </Button>,
+      );
+    }
+
     return actions;
   };
 
@@ -183,6 +216,19 @@ export function IntegrationConnectionsTable({
             }`
       }
     >
+      {removing && (
+        <ConfirmRemoveDialog
+          title={`Remove ${platformLabel(removing)} ${removing.sourceAccountId} from ${clientName(removing)}?`}
+          notes={integrationRemovalNotes(
+            removing.platform,
+            removing.connectionStatus === 'connected' || removing.connectionStatus === 'disabled',
+          )}
+          confirmLabel="Remove connection"
+          onConfirm={() => remove(removing)}
+          onClose={() => setRemoving(null)}
+        />
+      )}
+
       {(error || actionError) && (
         <p className="mb-3 text-sm text-destructive">{actionError ?? error}</p>
       )}

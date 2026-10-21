@@ -5,6 +5,15 @@ import { SettingsView } from './SettingsView';
 vi.mock('./integrations/ConnectionsView', () => ({
   ConnectionsView: () => <div data-testid="connections-view">Connections Section Content</div>,
 }));
+vi.mock('./settings/MetaAppView', () => ({
+  MetaAppView: () => <div data-testid="meta-app-view">Meta app</div>,
+}));
+vi.mock('./settings/PresentationView', () => ({
+  PresentationView: () => <div data-testid="presentation-view">Presentation</div>,
+}));
+
+const auth = { isAdmin: true };
+vi.mock('@/context/AuthContext', () => ({ useAuth: () => auth }));
 
 function setLocation(path: string) {
   window.history.replaceState({}, '', path);
@@ -13,6 +22,7 @@ function setLocation(path: string) {
 
 describe('SettingsView', () => {
   beforeEach(() => {
+    auth.isAdmin = true;
     setLocation('/settings');
   });
 
@@ -38,5 +48,43 @@ describe('SettingsView', () => {
     render(<SettingsView />);
 
     expect(screen.getByTestId('connections-view')).toBeInTheDocument();
+  });
+
+  it('renders the Meta app section for platform admins', () => {
+    setLocation('/settings/meta');
+    render(<SettingsView />);
+
+    expect(screen.getByTestId('meta-app-view')).toBeInTheDocument();
+  });
+
+  it('sends non-admins on /settings to Presentation', () => {
+    auth.isAdmin = false;
+    setLocation('/settings');
+    render(<SettingsView />);
+
+    expect(screen.getByTestId('presentation-view')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/settings/presentation');
+  });
+
+  it('never renders the Meta app section for non-admins', () => {
+    auth.isAdmin = false;
+    setLocation('/settings/meta');
+    render(<SettingsView />);
+
+    expect(screen.queryByTestId('meta-app-view')).not.toBeInTheDocument();
+    expect(screen.getByTestId('presentation-view')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/settings/presentation');
+  });
+
+  it('lets non-admins open Connections and Presentation directly', () => {
+    auth.isAdmin = false;
+    setLocation('/settings/connections');
+    const { unmount } = render(<SettingsView />);
+    expect(screen.getByTestId('connections-view')).toBeInTheDocument();
+    unmount();
+
+    setLocation('/settings/presentation');
+    render(<SettingsView />);
+    expect(screen.getByTestId('presentation-view')).toBeInTheDocument();
   });
 });

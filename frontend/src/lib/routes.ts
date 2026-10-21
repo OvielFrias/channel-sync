@@ -1,7 +1,9 @@
 import type { LucideIcon } from 'lucide-react';
 import {
   BellRing,
+  KeyRound,
   LayoutDashboard,
+  MonitorPlay,
   Plug,
   Terminal,
   TrendingUp,
@@ -18,6 +20,8 @@ export const ROUTES = {
   alerts: '/alerts',
   settings: '/settings',
   connections: '/settings/connections',
+  metaApp: '/settings/meta',
+  presentation: '/settings/presentation',
   /** Legacy alias; renders Settings → Connections. */
   integrations: '/integrations',
   developer: '/developer',
@@ -29,6 +33,8 @@ export interface NavItem {
   href: string;
   match: (path: string) => boolean;
   alert?: boolean;
+  /** Platform admins only; hidden from everyone else. */
+  adminOnly?: boolean;
 }
 
 export const NAV_ITEMS: NavItem[] = [
@@ -71,7 +77,25 @@ export const SETTINGS_NAV_ITEMS: NavItem[] = [
     href: ROUTES.connections,
     match: isConnectionsPath,
   },
+  {
+    label: 'Meta app',
+    icon: KeyRound,
+    href: ROUTES.metaApp,
+    match: (p) => p === ROUTES.metaApp,
+    adminOnly: true,
+  },
+  {
+    label: 'Presentation',
+    icon: MonitorPlay,
+    href: ROUTES.presentation,
+    match: (p) => p === ROUTES.presentation,
+  },
 ];
+
+/** The settings sections this user can open. */
+export function settingsNavItems(isAdmin: boolean): NavItem[] {
+  return SETTINGS_NAV_ITEMS.filter((item) => isAdmin || !item.adminOnly);
+}
 
 /** True when `path` is any settings section or legacy alias. */
 export function isSettingsPath(path: string): boolean {

@@ -1,8 +1,8 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET_ALL_INTEGRATIONS, GET_CLIENTS } from '@/lib/graphql';
-import type { Client, Integration } from '@/types';
+import { GET_ALL_INTEGRATIONS, GET_CLIENTS, GET_ORGANIZATIONS } from '@/lib/graphql';
+import type { Client, Integration, Organization } from '@/types';
 import { ConnectionsView } from './ConnectionsView';
 
 const mockUseAuth = vi.fn();
@@ -11,6 +11,7 @@ const mockRefetch = vi.fn();
 
 let mockClients: Client[] = [];
 let mockIntegrations: Integration[] = [];
+let mockOrganizations: Organization[] = [];
 let integrationsLoading = false;
 let integrationsError: Error | null = null;
 const clientCalls: { variables?: { limit?: number } }[] = [];
@@ -57,6 +58,7 @@ beforeEach(() => {
   clientCalls.length = 0;
   mockClients = [{ id: 'client-1', name: 'Acme', reportingTimezone: 'UTC' }];
   mockIntegrations = [];
+  mockOrganizations = [];
   integrationsLoading = false;
   integrationsError = null;
   mockUseAuth.mockReturnValue({ isAdmin: true });
@@ -70,6 +72,9 @@ beforeEach(() => {
       if (query === GET_CLIENTS) {
         clientCalls.push({ variables: options?.variables });
         return { data: { clients: mockClients }, loading: false, error: undefined, refetch: mockRefetch };
+      }
+      if (query === GET_ORGANIZATIONS) {
+        return { data: { organizations: mockOrganizations }, loading: false, error: undefined, refetch: mockRefetch };
       }
       if (query === GET_ALL_INTEGRATIONS) {
         return {
@@ -172,5 +177,48 @@ describe('ConnectionsView', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(/install link expired/i);
     expect(window.location.search).toBe('');
+  });
+
+  it('shows a banner for the Meta OAuth return and strips the query string', () => {
+    window.history.replaceState({}, '', '/settings/connections?meta=connected');
+
+    render(<ConnectionsView />);
+
+    expect(screen.getByRole('status')).toHaveTextContent(/meta connected/i);
+    expect(window.location.pathname).toBe('/settings/connections');
+    expect(window.location.search).toBe('');
+  });
+
+  it('maps a Meta OAuth error reason to a human-readable banner', () => {
+    window.history.replaceState({}, '', '/settings/connections?meta=error&reason=denied');
+
+    render(<ConnectionsView />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/cancelled or the permissions were declined/i);
+    expect(window.location.search).toBe('');
+  });
+
+  it('offers Remove only to owners and admins of the client organization', async () => {
+    mockClients = [
+      { id: 'client-1', organizationId: 'org-own', name: 'Acme', reportingTimezone: 'UTC' },
+      { id: 'client-2', organizationId: 'org-read', name: 'Beta', reportingTimezone: 'UTC' },
+    ];
+    mockIntegrations = [
+      integration({ id: 'int-1', clientId: 'client-1' }),
+      integration({ id: 'int-2', clientId: 'client-2', sourceAccountId: 'beta.myshopify.com' }),
+    ];
+    mockOrganizations = [
+      { id: 'org-own', name: 'Own', createdAt: '', myRole: 'OWNER', memberCount: 1, clientCount: 1 },
+      { id: 'org-read', name: 'Read', createdAt: '', myRole: 'ANALYST', memberCount: 1, clientCount: 1 },
+    ];
+    const user = userEvent.setup();
+
+    render(<ConnectionsView />);
+
+    const removeButtons = screen.getAllByRole('button', { name: 'Remove' });
+    expect(removeButtons).toHaveLength(1);
+    await user.click(removeButtons[0]);
+    expect(await screen.findByRole('dialog')).toHaveTextContent(/Remove Shopify shop\.myshopify\.com from Acme/);
+    expect(screen.getByRole('dialog')).toHaveTextContent(/cannot be undone/);
   });
 });

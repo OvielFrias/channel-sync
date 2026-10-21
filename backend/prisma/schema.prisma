@@ -16,6 +16,7 @@ model User {
   datasets                Dataset[]
   jobs                    AnalysisJob[]
   refreshTokens           RefreshToken[]
+  metaOAuthStates         MetaOAuthState[]
   role                    UserRole                 @default(USER)
   memberships             ClientMembership[]
   clientNotes             ClientNote[]
@@ -178,13 +179,39 @@ model ShopifyCredential {
 
 // The agency's Meta Business system-user token (ads_read). One row: it reads every client
 // ad account shared with the agency's Business portfolio. Encrypted at rest, never exposed by GraphQL.
+// One row per "Connect with Facebook" click. The callback deletes it, so a state works once.
+model MetaOAuthState {
+  id        String   @id @default(cuid())
+  stateHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
 model MetaConnection {
   id                   String   @id @default("agency")
   encryptedAccessToken String
   // The system user's name as Meta reports it, shown in the app.
   name                 String
+  // When the token stops working. Null for system user tokens, which do not expire.
+  expiresAt            DateTime?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
+}
+
+// Settings for the whole install, one row. They live here rather than in env so an
+// admin can enter the Meta app credentials in the UI. The secret is encrypted at rest
+// and never exposed by GraphQL.
+model AppSetting {
+  id                     String   @id @default("instance")
+  metaAppId              String?
+  encryptedMetaAppSecret String?
+  // Facebook Login for Business uses a configuration ID instead of scopes.
+  metaLoginConfigId      String?
+  updatedAt              DateTime @updatedAt
 }
 
 enum ClientNoteType {

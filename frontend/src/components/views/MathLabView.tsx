@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { RUN_STATS, RUN_REGRESSION, RUN_MARKOV, GET_DATASETS, CREATE_DATASET, GET_JOBS } from '../../lib/graphql';
 import type { StatsResult, RegressionResult, MarkovResult, Dataset, AnalysisJob } from '../../types';
+import { useDemoMode } from '@/context/DemoModeContext';
 import { cn } from '@/lib/utils';
 import { PageBody } from '@/components/ui/page-layout';
 import { Section } from '@/components/ui/section';
@@ -30,6 +31,8 @@ function parseNumbers(str: string): number[] {
 type LabTab = 'regression' | 'statistics' | 'markov';
 
 export function MathLabView() {
+  // Calculations are mutations, which presentation mode blocks.
+  const { on: presenting } = useDemoMode();
   const [tab, setTab] = useState<LabTab>('regression');
   const [statsInput, setStatsInput] = useState('12, 18, 14, 22, 19, 25, 31, 28, 35, 42');
   const [statsResult, setStatsResult] = useState<StatsResult | null>(null);
@@ -110,6 +113,12 @@ export function MathLabView() {
     <PageBody
       aside={
         <>
+          {presenting && (
+            <p role="status" className="rounded-md border bg-muted/50 p-2.5 text-sm text-muted-foreground">
+              Turn off presentation mode to run calculations.
+            </p>
+          )}
+
           {tab === 'regression' && (
             <Section title="Linear regression" description="Meta spend vs Shopify revenue.">
               <div className="space-y-3">
@@ -121,7 +130,7 @@ export function MathLabView() {
                   <Label htmlFor="reg-y">Y values (Shopify revenue $)</Label>
                   <Input id="reg-y" value={regY} onChange={(e) => setRegY(e.target.value)} />
                 </div>
-                <Button size="sm" onClick={handleRegression} disabled={regLoading}>
+                <Button size="sm" onClick={handleRegression} disabled={regLoading || presenting}>
                   {regLoading ? 'Calculating…' : 'Run regression'}
                 </Button>
               </div>
@@ -138,7 +147,7 @@ export function MathLabView() {
                   <Label htmlFor="stats-input">Input number series</Label>
                   <Input id="stats-input" value={statsInput} onChange={(e) => setStatsInput(e.target.value)} />
                 </div>
-                <Button size="sm" onClick={handleStats} disabled={statsLoading}>
+                <Button size="sm" onClick={handleStats} disabled={statsLoading || presenting}>
                   {statsLoading ? 'Computing…' : 'Calculate stats'}
                 </Button>
               </div>
@@ -155,7 +164,7 @@ export function MathLabView() {
                   <Label htmlFor="markov-seq">State sequence (comma-separated)</Label>
                   <Input id="markov-seq" value={markovSeq} onChange={(e) => setMarkovSeq(e.target.value)} />
                 </div>
-                <Button size="sm" onClick={handleMarkov} disabled={markovLoading}>
+                <Button size="sm" onClick={handleMarkov} disabled={markovLoading || presenting}>
                   {markovLoading ? 'Evaluating…' : 'Run Markov analysis'}
                 </Button>
               </div>
@@ -176,7 +185,7 @@ export function MathLabView() {
                 className="font-mono"
               />
               {dsError && <p className="text-xs text-destructive">{dsError}</p>}
-              <Button type="submit" size="sm" variant="secondary">
+              <Button type="submit" size="sm" variant="secondary" disabled={presenting}>
                 Save dataset
               </Button>
             </form>

@@ -13,7 +13,7 @@ docker compose -f compose.dev.yml up          # later runs
 
 - **UI Dashboard**: http://localhost:5173
 - **Backend API (GraphQL)**: http://localhost:4000
-- **Shopify OAuth** (only if configured): http://localhost:4001
+- **OAuth callbacks, Shopify and Meta** (only if configured): http://localhost:4001
 
 Source is bind-mounted for hot reload. The database is SQLite at `/data/dev.db` on the `sqlite-data` volume. On every backend start the container runs migrations and an idempotent demo seed automatically. Only this development setup opts into `ALLOW_DEMO_SEED=true`; the web seed mutation still requires an authenticated administrator.
 
@@ -54,8 +54,9 @@ The frontend gets `VITE_GRAPHQL_URL=http://localhost:4000/` from Compose.
 
 - Docker and [Quick Start](#2-quick-start-one-command) both use ports 4000 and 5173 — stop one before starting the other.
 - The Docker DB (volume) and the non-Docker DB (`backend/prisma/dev.db`) are separate.
-- The Shopify OAuth server starts only when `SHOPIFY_OAUTH_PUBLIC_URL` is set in `.env`.
 - On startup and daily at 02:00 UTC the backend syncs every connected Shopify store and Meta ad account. Change the time with `SYNC_SCHEDULE` (cron syntax, UTC) or set it to `off`.
+- The OAuth callback server (Shopify and Meta) starts only when `API_PUBLIC_URL` is set in `.env`. `SHOPIFY_OAUTH_PUBLIC_URL` is the older name and still works.
+- `FRONTEND_ORIGIN` is the only browser origin allowed to call the API, so the dev UI must be opened at that address (`http://localhost:5173` by default). Leave it empty to allow any origin.
 - After changing `package.json` dependencies, rebuild: `docker compose -f compose.dev.yml up --build`.
 - **Windows:** keep the repo inside the WSL filesystem (not `/mnt/c`) or file watching may not trigger hot reload. macOS Docker Desktop generally works.
 
@@ -175,40 +176,24 @@ Open http://localhost:5173 in your browser:
 
 ## 8. Production Docker (Single VPS)
 
-Use Docker Engine/Desktop with Compose v2.24+. These operator procedures use a
-Linux shell on the VPS; run them from the repository root:
+First-time setup (domain, TLS, secrets, Meta app, optional Vercel frontend) is in
+[SELF_HOSTING.md](SELF_HOSTING.md); `scripts/install.sh` writes the env files and
+starts the stack. This section covers the operator commands that apply afterwards.
+Use Docker Engine/Desktop with Compose v2.24+ and run them from the repository
+root on a Linux shell.
 
-```bash
-cp .env.production.example .env.production
-```
-
-Provision JWT_SECRET (at least 32 random bytes) and CREDENTIAL_ENCRYPTION_KEY
-(32 random bytes, base64 encoded) through your secret workflow. Populate the local
-file; never commit it or use development defaults. On Linux, `chmod 600 .env.production`.
 Keep the encryption key stable and retain it with your secured backups. Changing
-it makes existing Shopify credentials unreadable.
+it makes existing stored credentials unreadable. With your own TLS proxy instead
+of the bundled Caddy profile, the frontend binds to loopback only, on
+`CHANNELSYNC_HTTP_PORT` (set it in Compose's root `.env`; do not publish it
+externally), and the proxy's `/graphql` read/send timeouts must be at least 900s.
+Longer jobs need an asynchronous job flow; a proxy timeout does not cancel an
+import already running.
 
-HTTP binds to loopback only. For a same-host TLS proxy, persist
-`CHANNELSYNC_HTTP_PORT=8080` in Compose's root `.env` interpolation file or your
-service environment, and route the public HTTPS site to `http://127.0.0.1:8080`.
-The default port 80 is for local checks. Backend `env_file` does not configure the
-host port. Set SHOPIFY_OAUTH_PUBLIC_URL to the public HTTPS origin for Shopify;
-leave it empty when Shopify is not used. Do not publish the HTTP port externally.
-
-Configure the outer TLS proxy's `/graphql` read/send timeouts to at least 900s,
-matching the inner nginx proxy. For nginx, use these directives in its existing
-HTTPS server's GraphQL location:
-
-```nginx
-location = /graphql {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_read_timeout 900s;
-    proxy_send_timeout 900s;
-}
-```
-
-Ensure any other load balancer has compatible timeouts. Longer jobs need an
-asynchronous job flow; a proxy timeout does not cancel an import already running.
+Set `API_PUBLIC_URL` to the API origin; OAuth redirect URIs are
+`<API_PUBLIC_URL>/shopify/callback` and `<API_PUBLIC_URL>/meta/callback`. Set
+`FRONTEND_ORIGIN` to the web app origin allowed to call the API. See
+[SELF_HOSTING.md](SELF_HOSTING.md).
 
 ### Use the production command wrapper
 
@@ -258,7 +243,7 @@ For existing data, follow the maintenance/upgrade steps below first. Startup run
 migrations, so it must not be used to experiment on an unbacked-up production DB.
 
 The UI is at `http://127.0.0.1` on the default local port. `/graphql` reaches GraphQL;
-`/shopify/*` reaches OAuth. Backend ports are internal. Both services have healthchecks
+`/shopify/*` and `/meta/*` reach OAuth. Backend ports are internal. Both services have healthchecks
 and restart policies; nginx waits for healthy backend startup and re-resolves its DNS.
 Docker reports unhealthy containers but does not restart them merely for being unhealthy.
 
@@ -423,3 +408,40 @@ backup. On exit they remove that project's containers, network, owned volumes an
 image tags, and fail if any remain. The signal checks run the real wrapper with a
 stubbed Docker CLI (no containers); run them with the Linux `/bin/sh` (dash) to
 cover HUP/TERM lock release, selection-journal recovery and lock contention.
+
+### Automatic deploys from main
+
+Every push to `main` deploys the hosted copy:
+
+- **Frontend:** Vercel's Git integration builds `frontend/` and publishes it to
+  channelsync.movefwd.co.
+- **API:** `.github/workflows/deploy.yml` runs the backend tests, then sends a
+  `git archive` of the commit to the Lightsail server over SSH. There
+  `scripts/deploy-api.sh` backs up the database to `/data/backups/before-<commit>.db`,
+  replaces the code, rebuilds the backend, and waits for its healthcheck. If the new
+  release does not start, the previous release is put back. Migrations it already
+  applied stay applied, so restore the backup if the data must go back too. The
+  workflow then checks that `https://api.channelsync.movefwd.co/graphql` answers.
+
+Deploys happen without a maintenance window. A sync running at that moment is
+interrupted and picked up again by the next scheduled run.
+
+One-time setup:
+
+1. On the server, add a dedicated deploy key that can only run the deploy script,
+   by adding this line to `~/.ssh/authorized_keys`:
+
+   ```
+   restrict,command="sh ~/channelsync/scripts/deploy-api.sh" ssh-ed25519 AAAA... channelsync-deploy
+   ```
+
+   Make sure `scripts/deploy-api.sh` is on the server, and `rsync` and `flock` are
+   installed.
+2. In the GitHub repo, add these Actions secrets (Settings → Secrets and variables → Actions):
+   - `LIGHTSAIL_SSH_KEY`: the deploy key's private key.
+   - `LIGHTSAIL_TARGET`: `user@host` for the server.
+   - `LIGHTSAIL_KNOWN_HOSTS`: the output of `ssh-keyscan <host>`, checked against
+     the server.
+3. In Vercel, connect the project to this repo. Set the root directory to
+   `frontend`, the production branch to `main`, and `VITE_GRAPHQL_URL` for
+   Production to the API's `/graphql` URL.

@@ -1,0 +1,73 @@
+#!/bin/sh
+# Server side of the main-branch API deploy (.github/workflows/deploy.yml).
+#
+# The deploy SSH key is restricted to this script in ~/.ssh/authorized_keys:
+#   restrict,command="sh ~/channelsync/scripts/deploy-api.sh" ssh-ed25519 AAAA... channelsync-deploy
+# The workflow sends the commit as the SSH command and a `git archive` tarball on stdin.
+# The copy that runs is the one already on the server, from the previous deploy.
+#
+# Steps: back up the database, unpack the new code over ~/channelsync (keeping
+# .env.production and .production-state), rebuild and restart the API, and wait
+# for its healthcheck. If the new release fails to start, the previous release is
+# put back. Migrations the new release already applied are not undone; the backup
+# taken first is the way back for data.
+set -eu
+umask 077
+
+APP=${CHANNELSYNC_APP_DIR:-$HOME/channelsync}
+RELEASES=${CHANNELSYNC_RELEASES_DIR:-$HOME/channelsync-releases}
+KEEP_BACKUPS=${CHANNELSYNC_KEEP_BACKUPS:-14}
+
+commit=${SSH_ORIGINAL_COMMAND:-${1:-}}
+case "$commit" in
+  *[!0-9a-f]*|'') echo 'Expected a commit hash as the command' >&2; exit 2;;
+esac
+[ "${#commit}" -eq 40 ] || { echo 'Expected a full 40-character commit hash' >&2; exit 2; }
+
+mkdir -p "$RELEASES"
+exec 9>"$RELEASES/deploy.lock"
+flock -n 9 || { echo 'Another deploy is running' >&2; exit 1; }
+
+incoming="$RELEASES/$commit.tar.gz"
+cat > "$incoming.part"
+gzip -t "$incoming.part"
+mv "$incoming.part" "$incoming"
+
+previous=$(cat "$RELEASES/current" 2>/dev/null || true)
+if [ "$previous" = "$commit" ]; then echo "Already running $commit"; exit 0; fi
+
+production() { sh "$APP/scripts/production.sh" "$@"; }
+
+echo "Backing up the database before $commit"
+production exec -T backend node scripts/production-backup.mjs "/data/backups/before-$commit.db"
+
+release() {
+  staging="$RELEASES/staging"
+  rm -rf "$staging" && mkdir -p "$staging"
+  tar -xzf "$RELEASES/$1.tar.gz" -C "$staging"
+  # Tracked folders are mirrored so deleted files go too (a stale source file breaks the build).
+  # Top-level files are copied over, which leaves .env.production and .production-state alone.
+  for dir in "$staging"/*/ "$staging"/.github/; do
+    if [ -d "$dir" ]; then rsync -a --delete "$dir" "$APP/$(basename "$dir")/"; fi
+  done
+  find "$staging" -maxdepth 1 -type f -exec cp -p {} "$APP/" \;
+  production build backend
+  production up -d --wait backend caddy
+}
+
+echo "Deploying $commit"
+if release "$commit"; then
+  printf '%s\n' "$commit" > "$RELEASES/current"
+else
+  echo "Release $commit failed to start" >&2
+  if [ -n "$previous" ] && [ -f "$RELEASES/$previous.tar.gz" ]; then
+    echo "Putting back $previous. Its database backup is /data/backups/before-$commit.db" >&2
+    release "$previous" || echo "Rollback to $previous also failed; the API needs attention" >&2
+  fi
+  exit 1
+fi
+
+# Keep the running and previous tarballs, and the newest database backups.
+ls -t "$RELEASES"/*.tar.gz | tail -n +3 | xargs rm -f
+production exec -T backend sh -c "ls -t /data/backups/before-*.db 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs rm -f"
+echo "Deployed $commit"

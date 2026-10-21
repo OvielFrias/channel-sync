@@ -48,6 +48,20 @@ test('production startup rejects invalid secrets before creating a database', ()
   assert.notEqual(initialize({ DATABASE_URL: 'file:relative.db' }).status, 0);
 });
 
+test('production startup validates the public URLs', () => {
+  const databaseUrl = 'file:' + path.join(folder, 'invalid-urls.db').replaceAll('\\', '/');
+  const invalid: Record<string, string>[] = [
+    { API_PUBLIC_URL: 'http://api.example.test' }, { API_PUBLIC_URL: 'https://api.example.test/app' }, { API_PUBLIC_URL: 'not a url' },
+    { SHOPIFY_OAUTH_PUBLIC_URL: 'http://api.example.test' }, { FRONTEND_ORIGIN: 'https://app.example.test/settings' },
+  ];
+  const valid: Record<string, string>[] = [
+    { API_PUBLIC_URL: 'https://api.example.test' }, { SHOPIFY_OAUTH_PUBLIC_URL: 'https://api.example.test/' },
+    { API_PUBLIC_URL: 'https://api.example.test', FRONTEND_ORIGIN: 'https://app.example.test/' },
+  ];
+  for (const settings of invalid) assert.notEqual(initialize({ ...settings, DATABASE_URL: databaseUrl }).status, 0, JSON.stringify(settings));
+  for (const settings of valid) assert.equal(initialize({ ...settings, DATABASE_URL: databaseUrl }).status, 0, JSON.stringify(settings));
+});
+
 test('production blocks anonymous demo seeding on an empty database', async () => {
   assert.equal(await prisma.user.count(), 0);
   const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -116,7 +130,7 @@ test('production healthcheck verifies GraphQL and the migrated database', async 
     return new Promise<void>((resolve, reject) => {
       // Keep the parent event loop serving GraphQL while the child probes it.
       const child = spawn(process.execPath, ['scripts/production-healthcheck.mjs'], {
-        env: { ...env, PORT: new URL(url).port, SHOPIFY_OAUTH_PUBLIC_URL: '', ...overrides },
+        env: { ...env, PORT: new URL(url).port, API_PUBLIC_URL: '', SHOPIFY_OAUTH_PUBLIC_URL: '', ...overrides },
         stdio: ['ignore', 'ignore', 'pipe'],
       });
       let stderr = '';
@@ -127,16 +141,23 @@ test('production healthcheck verifies GraphQL and the migrated database', async 
   }
   await check();
   await assert.rejects(check({ PORT: '1' }));
+  // With a public URL the OAuth callback server must be up too, under either variable name.
+  await assert.rejects(check({ API_PUBLIC_URL: 'https://api.example.test', SHOPIFY_OAUTH_PORT: '1' }));
+  await assert.rejects(check({ SHOPIFY_OAUTH_PUBLIC_URL: 'https://api.example.test', SHOPIFY_OAUTH_PORT: '1' }));
   await assert.rejects(check({ DATABASE_URL: 'file:' + path.join(folder!, 'unmigrated.db').replaceAll('\\', '/') }));
 });
 
-test('Shopify OAuth health route is available without credentials', async () => {
+test('OAuth health routes are available without credentials', async () => {
   const oauth = createShopifyOAuthServer();
   await new Promise<void>(resolve => oauth.listen(0, '127.0.0.1', resolve));
   try {
-    const response = await fetch(`http://127.0.0.1:${(oauth.address() as AddressInfo).port}/shopify/health`);
-    assert.equal(response.status, 200);
-    assert.equal(await response.text(), 'ok');
+    const base = `http://127.0.0.1:${(oauth.address() as AddressInfo).port}`;
+    for (const provider of ['shopify', 'meta']) {
+      const response = await fetch(`${base}/${provider}/health`);
+      assert.equal(response.status, 200);
+      assert.equal(await response.text(), 'ok');
+    }
+    assert.equal((await fetch(`${base}/other/health`)).status, 404);
   } finally { await new Promise<void>((resolve, reject) => oauth.close(error => error ? reject(error) : resolve())); }
 });
 

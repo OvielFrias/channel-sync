@@ -4,21 +4,17 @@ import {
   applyShopifyWebhook, buildAuthorizeUrl, completeInstall, isValidShopDomain,
   isValidShopifyWebhookHmac, ShopifyInstallError, shopifyWebhookSecret, StoreNotRegisteredError,
 } from './services/shopify-oauth.js';
+import { completeMetaOAuth } from './services/meta-oauth.js';
+import { frontendPublicUrl } from './services/public-url.js';
 
-// Shopify's install flow needs plain HTTP redirects, which Apollo's standalone
-// server cannot serve. A small separate server keeps GraphQL untouched and means
-// only this port has to be reachable from Shopify (e.g. through a tunnel).
+// Shopify's install flow and Facebook's login need plain HTTP redirects, which
+// Apollo's standalone server cannot serve. A small separate server keeps GraphQL
+// untouched and means only this port has to be reachable from Shopify and Meta.
 const STATE_COOKIE = 'shopify_oauth_state';
 const MAX_WEBHOOK_BYTES = 1024 * 1024;
 
 function send(res: http.ServerResponse, status: number, text: string) {
   res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(text);
-}
-
-/** Reuse the existing frontend-origin setting; FRONTEND_PUBLIC_URL can override it. */
-function frontendPublicUrl(): string | null {
-  const url = process.env.FRONTEND_PUBLIC_URL?.trim() || process.env.FRONTEND_ORIGIN?.trim();
-  return url ? url.replace(/\/+$/, '') : null;
 }
 
 function sendRedirect(res: http.ServerResponse, location: string) {
@@ -101,7 +97,18 @@ export function createShopifyOAuthServer() {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     try {
-      if (req.method === 'GET' && url.pathname === '/shopify/health') return send(res, 200, 'ok');
+      if (req.method === 'GET' && (url.pathname === '/shopify/health' || url.pathname === '/meta/health')) {
+        return send(res, 200, 'ok');
+      }
+      if (req.method === 'GET' && url.pathname === '/meta/callback') {
+        // Facebook sends the browser here; it goes straight on to Settings with a success or error flag.
+        try {
+          return sendRedirect(res, await completeMetaOAuth(url.searchParams));
+        } catch (error) {
+          console.error('Meta OAuth request failed:', error);
+          return send(res, 400, 'Meta connection failed. Check the server log for details.');
+        }
+      }
       if (req.method === 'POST' && url.pathname === '/shopify/webhooks') {
         try {
           return await handleWebhook(req, res);
@@ -117,7 +124,7 @@ export function createShopifyOAuthServer() {
         // The nonce is kept in an HttpOnly cookie, so the callback must come back to the same browser (CSRF guard).
         const state = randomBytes(16).toString('hex');
         res.writeHead(302, {
-          Location: await buildAuthorizeUrl(shop, state),
+          Location: await buildAuthorizeUrl(url.searchParams, state),
           'Set-Cookie': `${STATE_COOKIE}=${state}; HttpOnly; Secure; SameSite=Lax; Path=/shopify; Max-Age=600`,
         }).end();
         return;

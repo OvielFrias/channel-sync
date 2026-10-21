@@ -54,6 +54,13 @@ Files:
 4. Send the merchant the install link the script prints (or the custom
    distribution link from the Dev Dashboard). After they approve, the callback
    page says "Connected".
+
+   A store's admin address (`admin.shopify.com/store/<handle>`) can differ from
+   its permanent `.myshopify.com` domain, and Shopify signs installs with the
+   permanent one. A store registered as `<handle>.myshopify.com` that is still
+   waiting for its install is moved to the permanent domain when Shopify's signed
+   launch names that handle in `host` and the store's own app secret validates the
+   signature. Stores on the shared platform app are only matched by domain.
 5. Query live orders:
 
        query { shopifyOrders(integrationId: "<id>", first: 10) { name createdAt totalPrice currency } }

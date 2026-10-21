@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
-import { GET_META_CONNECTION, CONNECT_META, GET_META_AD_ACCOUNTS } from '../lib/graphql';
+import { GET_META_CONNECTION, CONNECT_META, GET_META_AD_ACCOUNTS, START_META_OAUTH } from '../lib/graphql';
 import type { MetaAdAccount, MetaConnection } from '../types';
+import { metaTokenExpiry } from '@/lib/meta-connection';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,11 +11,12 @@ import { Section } from '@/components/ui/section';
 import { StatusDot } from '@/components/ui/status-dot';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
-// Admin-only: the agency's Meta system-user token, entered once. The token is
-// write-only: the server checks it with Meta, stores it encrypted, and never returns it.
+// Admin-only: the agency's Meta connection. Connect with Facebook is the usual path; a pasted
+// system-user token is the advanced option. Tokens are write-only: the server checks them with
+// Meta, stores them encrypted, and never returns them.
 export function MetaConnectionSection({ title = 'Connection' }: { title?: string }) {
   const [token, setToken] = useState('');
-  const [editing, setEditing] = useState(false);
+  const [tokenOpen, setTokenOpen] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
   const { data, refetch } = useQuery<{ metaConnection: MetaConnection }>(GET_META_CONNECTION);
@@ -26,7 +28,18 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
   const [connectMeta, { loading }] = useMutation(CONNECT_META, {
     refetchQueries: [GET_META_AD_ACCOUNTS],
   });
+  const [startOAuth, { loading: starting }] = useMutation<{ startMetaOAuth: string }>(START_META_OAUTH);
   const accounts = accountsData?.metaAdAccounts ?? [];
+
+  const connectWithFacebook = async () => {
+    setStatus(null);
+    try {
+      const res = await startOAuth();
+      if (res.data?.startMetaOAuth) window.location.assign(res.data.startMetaOAuth);
+    } catch (err) {
+      setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   const handleConnect = async (e: FormEvent) => {
     e.preventDefault();
@@ -35,7 +48,7 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
       setStatus('Checking the token with Meta…');
       await connectMeta({ variables: { accessToken: token.trim() } });
       setToken('');
-      setEditing(false);
+      setTokenOpen(false);
       setStatus(null);
       await refetch();
     } catch (err: any) {
@@ -44,16 +57,17 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
     }
   };
 
-  const showForm = !connection?.connected || editing;
   const isError = status?.startsWith('Error');
+  const expiry = metaTokenExpiry(connection);
+  const facebookLabel = connection?.connected ? 'Reconnect with Facebook' : 'Connect with Facebook';
 
   return (
     <Section
       title={title}
       action={
-        connection?.connected && !editing ? (
-          <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-            Replace token
+        connection?.connected && !expiry ? (
+          <Button variant="outline" size="sm" onClick={() => void connectWithFacebook()} disabled={starting}>
+            {facebookLabel}
           </Button>
         ) : undefined
       }
@@ -71,12 +85,40 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
         </p>
       ) : (
         <p className="mb-3 text-sm text-muted-foreground">
-          Paste the agency&apos;s system user token (ads_read) to read client ad accounts.
+          Sign in with the Facebook account that manages the agency&apos;s ad accounts (ads_read).
         </p>
       )}
 
-      {showForm && (
-        <form onSubmit={handleConnect} className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+      {expiry && connection?.expiresAt && (
+        <div
+          role="alert"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-sm text-warning"
+        >
+          <span>
+            {expiry === 'expired' ? 'The Meta token expired on' : 'The Meta token expires on'}{' '}
+            {new Date(connection.expiresAt).toLocaleDateString()}. Reconnect to keep ad data syncing.
+          </span>
+          <Button size="sm" onClick={() => void connectWithFacebook()} disabled={starting}>
+            Reconnect with Facebook
+          </Button>
+        </div>
+      )}
+
+      {!connection?.connected && (
+        <Button className="mb-3" onClick={() => void connectWithFacebook()} disabled={starting}>
+          {starting ? 'Opening Facebook…' : facebookLabel}
+        </Button>
+      )}
+
+      <details
+        open={tokenOpen}
+        onToggle={(e) => setTokenOpen(e.currentTarget.open)}
+        className="mb-3 text-sm"
+      >
+        <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+          Advanced: {connection?.connected ? 'replace with' : 'use'} a system user token
+        </summary>
+        <form onSubmit={handleConnect} className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
           <div className="w-full space-y-1.5 sm:flex-1">
             <Label htmlFor="meta-token">System user access token</Label>
             <Input
@@ -89,26 +131,11 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
               required
             />
           </div>
-          <div className="flex gap-2">
-            <Button type="submit" disabled={loading}>
-              {loading ? 'Connecting…' : 'Connect'}
-            </Button>
-            {editing && (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setEditing(false);
-                  setToken('');
-                  setStatus(null);
-                }}
-              >
-                Cancel
-              </Button>
-            )}
-          </div>
+          <Button type="submit" variant="outline" disabled={loading}>
+            {loading ? 'Connecting…' : 'Save token'}
+          </Button>
         </form>
-      )}
+      </details>
 
       {status && (
         <p className={cn('mb-3 rounded-md border p-2.5 text-sm', isError ? 'text-destructive' : 'text-muted-foreground')}>

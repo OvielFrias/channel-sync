@@ -1,0 +1,123 @@
+// Presentation mode: while on, every GraphQL operation is answered from sample data in the browser
+// and never reaches the server, so no real client data can appear and no demo click can change it.
+// Only the sign-in operations go to the server, and the signed-in user's id and email are masked.
+// Kept free of React and Apollo (only rxjs) so it can be tested on its own.
+
+import { map, of, type Observable } from 'rxjs';
+import type { DocumentNode, FieldNode, OperationDefinitionNode, ValueNode } from 'graphql';
+import {
+  demoAllIntegrations, demoAppSettings, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoDatasets,
+  demoIntegrations, demoInventory, demoJobs, demoMetaAdAccounts, demoMetaConnection, demoMetaDailyStats, demoMetaInsights,
+  demoMetrics, demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup,
+} from './demoData';
+
+export const DEMO_MODE_KEY = 'channelsync:presentation-mode';
+export const DEMO_BLOCKED_EVENT = 'channelsync:presentation-blocked';
+export const DEMO_BLOCKED_MESSAGE = 'Turn off presentation mode to make changes.';
+
+export const isDemoMode = () => globalThis.localStorage?.getItem(DEMO_MODE_KEY) === 'on';
+export function storeDemoMode(on: boolean) {
+  if (on) localStorage.setItem(DEMO_MODE_KEY, 'on');
+  else localStorage.removeItem(DEMO_MODE_KEY);
+}
+
+// Sign-in still talks to the server so the presenter stays logged in.
+const AUTH_FIELDS = new Set(['me', 'login', 'signup', 'refresh']);
+
+type Args = Record<string, any>;
+const today = () => new Date().toISOString().slice(0, 10);
+// Root field -> [GraphQL type of the answer, sample answer]. Every Query field in the schema has one.
+export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
+  clients: ['Client', () => demoClients],
+  clientOverview: ['ClientOverview', args => demoClientOverview(args.clientId, args.from, args.to)],
+  clientsOverview: ['ClientOverviewSummary', args => demoClientsOverview(args.from, args.to)],
+  clientNotes: ['ClientNote', args => demoClientNotes(args.clientId)],
+  integrations: ['Integration', args => demoIntegrations(args.clientId)],
+  allIntegrations: ['Integration', () => demoAllIntegrations()],
+  shopifySetup: ['ShopifySetup', () => demoShopifySetup],
+  metrics: ['Metric', args => demoMetrics(args)],
+  organizations: ['Organization', () => demoOrganizations],
+  organizationMembers: ['OrganizationMember', () => demoOrganizationMembers],
+  datasets: ['Dataset', () => demoDatasets],
+  jobs: ['AnalysisJob', () => demoJobs],
+  metaAdsInsights: ['MetaAdsInsight', args => demoMetaInsights(args.integrationId ?? null)],
+  appSettings: ['AppSettings', () => demoAppSettings],
+  metaConnection: ['MetaConnection', () => demoMetaConnection()],
+  metaAdAccounts: ['MetaAdAccount', () => demoMetaAdAccounts],
+  metaDailyStats: ['MetaDayStats', args => demoMetaDailyStats(args.integrationId, args.from, args.to)],
+  metaTodayInsights: ['MetaDayStats', args => demoMetaDailyStats(args.integrationId, today(), today())[0] ?? null],
+  shopifyOrders: ['ShopifyOrder', args => demoShopifyOrders(args.integrationId, args.first ?? 25)],
+  shopifyDailyStats: ['ShopifyDayStats', args => demoShopifyDailyStats(args.integrationId, args.from, args.to)],
+  shopifyInventory: ['ShopifyInventoryPage', args => demoInventory(args.integrationId)],
+};
+const TOTALS = { totals: 'ClientOverviewTotals', previousTotals: 'ClientOverviewTotals' };
+const NESTED: Record<string, Record<string, string>> = {
+  ClientOverview: { ...TOTALS, days: 'ClientOverviewDay', channels: 'ClientChannelSummary' },
+  ClientOverviewSummary: TOTALS,
+  ShopifyInventoryPage: { items: 'ShopifyInventoryItem' },
+};
+
+/** Adds __typename the way a server would, so the Apollo cache stores sample objects like real ones. */
+function withTypename(value: unknown, type: string): unknown {
+  if (Array.isArray(value)) return value.map(item => withTypename(item, type));
+  if (!value || typeof value !== 'object') return value;
+  const tagged: Record<string, unknown> = { ...value, __typename: type };
+  for (const [field, nestedType] of Object.entries(NESTED[type] ?? {})) tagged[field] = withTypename(tagged[field], nestedType);
+  return tagged;
+}
+
+function literal(node: ValueNode, variables: Args): unknown {
+  switch (node.kind) {
+    case 'Variable': return variables[node.name.value];
+    case 'IntValue': case 'FloatValue': return Number(node.value);
+    case 'StringValue': case 'EnumValue': case 'BooleanValue': return node.value;
+    case 'ListValue': return node.values.map(item => literal(item, variables));
+    case 'ObjectValue': return Object.fromEntries(node.fields.map(f => [f.name.value, literal(f.value, variables)]));
+    default: return null;
+  }
+}
+
+export type DemoAnswer = { forward: true } | { forward: false; result: { data?: Record<string, unknown> | null; errors?: { message: string; extensions?: Args }[] } };
+
+/** Decides what presentation mode does with one operation: forward it (sign-in only) or answer it here. */
+export function demoAnswer(query: DocumentNode, variables: Args = {}): DemoAnswer {
+  const op = query.definitions.find((d): d is OperationDefinitionNode => d.kind === 'OperationDefinition');
+  const selections = op?.selectionSet.selections ?? [];
+  const fields = selections.filter((s): s is FieldNode => s.kind === 'Field' && s.name.value !== '__typename');
+  // A root fragment could hide any field, so it is never forwarded and never answered.
+  const plain = selections.every(s => s.kind === 'Field');
+  if (plain && fields.length && fields.every(f => AUTH_FIELDS.has(f.name.value))) return { forward: true };
+  if (op?.operation !== 'query' || !plain) {
+    return { forward: false, result: { data: null, errors: [{ message: DEMO_BLOCKED_MESSAGE, extensions: { code: 'PRESENTATION_MODE' } }] } };
+  }
+  const data: Record<string, unknown> = {};
+  for (const field of fields) {
+    const fixture = FIXTURES[field.name.value];
+    if (!fixture) return { forward: false, result: { data: null, errors: [{ message: `${field.name.value} has no sample data in presentation mode.` }] } };
+    const args = Object.fromEntries((field.arguments ?? []).map(a => [a.name.value, literal(a.value, variables)]));
+    data[field.alias?.value ?? field.name.value] = withTypename(fixture[1](args), fixture[0]);
+  }
+  return { forward: false, result: { data } };
+}
+
+/** Hides the presenter's real id and email; the role stays so admin screens still render. */
+function maskUser(result: any) {
+  const me = result?.data?.me;
+  return me ? { ...result, data: { ...result.data, me: { ...me, id: 'demo-presenter', email: 'presenter@example.com' } } } : result;
+}
+
+/**
+ * The body of the Apollo link. Off: forward untouched. On: answer locally; mutations are refused
+ * and DEMO_BLOCKED_EVENT fires so the banner can say why.
+ */
+export function handleDemoOperation<T>(
+  operation: { query: DocumentNode; variables?: Args },
+  forward: (operation: any) => Observable<T>,
+  on = isDemoMode(),
+): Observable<T> {
+  if (!on) return forward(operation);
+  const answer = demoAnswer(operation.query, operation.variables);
+  if (answer.forward) return forward(operation).pipe(map(maskUser));
+  if (answer.result.errors?.[0]?.message === DEMO_BLOCKED_MESSAGE) globalThis.dispatchEvent?.(new Event(DEMO_BLOCKED_EVENT));
+  return of(answer.result as T);
+}

@@ -1,30 +1,26 @@
 import 'dotenv/config';
 import { ApolloServer } from '@apollo/server';
-import { startStandaloneServer } from '@apollo/server/standalone';
 import { typeDefs } from './schema.js';
 import { resolvers } from './resolvers.js';
-import { userIdFromAuthHeader } from './context.js';
+import type { Context } from './context.js';
+import { startGraphQLServer } from './graphql-server.js';
 import { createShopifyOAuthServer } from './shopify-oauth-server.js';
 import { startSyncScheduler } from './sync-scheduler.js';
+import { apiPublicUrl } from './services/public-url.js';
 
-const server = new ApolloServer({ typeDefs, resolvers });
+const server = new ApolloServer<Context>({ typeDefs, resolvers });
 
-const { url } = await startStandaloneServer(server, {
-  listen: { port: Number(process.env.PORT ?? 4000) },
-  context: async ({ req }) => ({
-    userId: userIdFromAuthHeader(req.headers.authorization),
-  }),
-});
+const { url } = await startGraphQLServer(server, Number(process.env.PORT ?? 4000));
 
 console.log(`API ready at ${url}`);
 
 startSyncScheduler();
 
-// Store installs only work when Shopify can reach us, so skip the OAuth server without a public URL.
-if (process.env.SHOPIFY_OAUTH_PUBLIC_URL) {
+// Shopify and Meta can only reach the callbacks through a public URL, so skip the OAuth server without one.
+if (apiPublicUrl()) {
   const oauthPort = Number(process.env.SHOPIFY_OAUTH_PORT ?? 4001);
   createShopifyOAuthServer()
-    // A busy port should disable store installs, not take the GraphQL API down with it.
-    .on('error', error => console.error('Shopify OAuth server failed to start:', error))
-    .listen(oauthPort, () => console.log(`Shopify OAuth ready on port ${oauthPort}`));
+    // A busy port should disable OAuth connections, not take the GraphQL API down with it.
+    .on('error', error => console.error('OAuth server failed to start:', error))
+    .listen(oauthPort, () => console.log(`OAuth callbacks ready on port ${oauthPort}`));
 }

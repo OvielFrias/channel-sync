@@ -13,6 +13,8 @@ export interface AuthPayload {
 
 export interface Client {
   id: string;
+  /** Selected by GET_CLIENTS; mutation results leave it out. */
+  organizationId?: string;
   name: string;
   reportingTimezone: string;
 }
@@ -67,6 +69,26 @@ export interface MetaConnection {
   connected: boolean;
   name: string | null;
   updatedAt: string | null;
+  /** When the stored token stops working; null for tokens that do not expire. */
+  expiresAt: string | null;
+}
+
+/** Platform-admin Meta app settings. The App Secret is write-only. */
+export interface AppSettings {
+  metaAppId: string | null;
+  hasMetaAppSecret: boolean;
+  metaRedirectUri: string | null;
+}
+
+export type OrganizationRole = 'OWNER' | 'ADMIN' | 'ANALYST';
+
+export interface Organization {
+  id: string;
+  name: string;
+  createdAt: string;
+  myRole: OrganizationRole | null;
+  memberCount: number;
+  clientCount: number;
 }
 
 export interface MetaAdAccount {

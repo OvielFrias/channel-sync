@@ -120,7 +120,9 @@ export const typeDefs = /* GraphQL */ `
     cpa: Float!
     isMock: Boolean!
   }
-  type MetaConnection { connected: Boolean! name: String updatedAt: String }
+  type MetaConnection { connected: Boolean! name: String updatedAt: String expiresAt: String }
+  # The App Secret is write-only: only whether one is saved is ever returned.
+  type AppSettings { metaAppId: String hasMetaAppSecret: Boolean! metaRedirectUri: String }
   type ShopifySetup {
     platformAppConfigured: Boolean!
     oauthPublicUrl: String
@@ -272,6 +274,7 @@ export const typeDefs = /* GraphQL */ `
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
+    appSettings: AppSettings!
     metaConnection: MetaConnection!
     metaAdAccounts: [MetaAdAccount!]!
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
@@ -289,6 +292,8 @@ export const typeDefs = /* GraphQL */ `
     connectShopifyStore(clientId: ID!, shop: String!, sourceTimezone: String!,
       appClientId: String, appClientSecret: String): Integration!
     setIntegrationEnabled(id: ID!, enabled: Boolean!): Integration!
+    deleteIntegration(id: ID!): Boolean!
+    deleteClient(id: ID!, confirmName: String!): Boolean!
     createClientNote(clientId: ID!, type: ClientNoteType!, title: String!, body: String!,
       startDate: String!, endDate: String, url: String, status: String, result: String): ClientNote!
     updateClientNote(id: ID!, type: ClientNoteType!, title: String!, body: String!,
@@ -307,6 +312,8 @@ export const typeDefs = /* GraphQL */ `
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
+    updateMetaAppSettings(appId: String!, appSecret: String): AppSettings!
+    startMetaOAuth: String!
     connectMeta(accessToken: String!): MetaConnection!
     linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!

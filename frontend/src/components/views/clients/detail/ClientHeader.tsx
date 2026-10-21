@@ -21,6 +21,9 @@ export interface ClientHeaderProps {
   onSelectTab: (tab: string) => void;
   onConnectPlatform: () => void;
   onOpenTimezone: () => void;
+  /** Organization OWNERs and ADMINs may delete the client. */
+  canDelete: boolean;
+  onDeleteClient: () => void;
 }
 
 function statusDotClass(status: string) {
@@ -40,6 +43,8 @@ export function ClientHeader({
   onSelectTab,
   onConnectPlatform,
   onOpenTimezone,
+  canDelete,
+  onDeleteClient,
 }: ClientHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -139,8 +144,8 @@ export function ClientHeader({
           ))}
         </div>
 
-        {/* Admin overflow menu */}
-        {isAdmin && (
+        {/* Overflow menu: admin settings, plus delete for organization owners/admins */}
+        {(isAdmin || canDelete) && (
           <DropdownMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
             <DropdownMenu.Trigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label="Client settings menu">
@@ -152,24 +157,42 @@ export function ClientHeader({
                 align="end"
                 className="z-50 min-w-44 overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-80"
               >
-                <DropdownMenu.Item
-                  className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground data-[highlighted]:bg-accent"
-                  onSelect={() => {
-                    setMenuOpen(false);
-                    onOpenTimezone();
-                  }}
-                >
-                  Reporting timezone
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground data-[highlighted]:bg-accent"
-                  onSelect={() => {
-                    setMenuOpen(false);
-                    navigate('/settings/connections');
-                  }}
-                >
-                  Manage connections
-                </DropdownMenu.Item>
+                {isAdmin && (
+                  <>
+                    <DropdownMenu.Item
+                      className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground data-[highlighted]:bg-accent"
+                      onSelect={() => {
+                        setMenuOpen(false);
+                        onOpenTimezone();
+                      }}
+                    >
+                      Reporting timezone
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground data-[highlighted]:bg-accent"
+                      onSelect={() => {
+                        setMenuOpen(false);
+                        navigate('/settings/connections');
+                      }}
+                    >
+                      Manage connections
+                    </DropdownMenu.Item>
+                  </>
+                )}
+                {canDelete && (
+                  <>
+                    {isAdmin && <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />}
+                    <DropdownMenu.Item
+                      className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs text-destructive outline-none hover:bg-destructive/10 data-[highlighted]:bg-destructive/10"
+                      onSelect={() => {
+                        setMenuOpen(false);
+                        onDeleteClient();
+                      }}
+                    >
+                      Delete client
+                    </DropdownMenu.Item>
+                  </>
+                )}
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>

@@ -4,6 +4,7 @@ import type { Context } from './context.js';
 import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, platform, timezone } from './access.js';
 import { installUrl as shopifyInstallUrl } from './services/shopify-oauth.js';
 import { fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
+import { deleteIntegrations, revokeShopifyTokens } from './services/integration-removal.js';
 
 // Explicit projection: even admins never receive credential references.
 export const safeIntegration = {
@@ -281,6 +282,33 @@ export const clientMutations = {
       // Account, client, timezone and credential binding cannot be casually reassigned.
       return db.integration.update({ where: { id: args.id }, data: { enabled: args.enabled }, select: safeIntegration });
     }),
+  // Shopify revokes are network calls, so they run before the transaction and never block the delete.
+  // Missing and foreign IDs get the same FORBIDDEN error.
+  deleteIntegration: async (_: unknown, args: { id: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const where = { id: args.id, client: managedClientScope(user) };
+    if (!await prisma.integration.findFirst({ where, select: { id: true } })) return forbidden();
+    await revokeShopifyTokens(where);
+    // The scope stays in the delete filter, so access lost meanwhile deletes nothing.
+    if (!await prisma.$transaction(db => deleteIntegrations(db, where))) return forbidden();
+    return true;
+  },
+  // confirmName is a server-side guard against deleting the wrong client by accident.
+  deleteClient: async (_: unknown, args: { id: string; confirmName: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const client = await prisma.client.findFirst({ where: { id: args.id, ...managedClientScope(user) }, select: { name: true } });
+    if (!client) return forbidden();
+    if (args.confirmName !== client.name) return badInput('Type the client name exactly as shown to delete it');
+    await revokeShopifyTokens({ clientId: args.id });
+    await prisma.$transaction(async db => {
+      await managedClient(ctx, args.id, db);
+      await deleteIntegrations(db, { clientId: args.id });
+      await db.clientNote.deleteMany({ where: { clientId: args.id } });
+      await db.clientMembership.deleteMany({ where: { clientId: args.id } });
+      await db.client.delete({ where: { id: args.id } });
+    });
+    return true;
+  },
   createClientNote: async (_: unknown, args: {
     clientId: string; type: string; title: string; body: string; startDate: string;
     endDate?: string | null; url?: string | null; status?: string | null; result?: string | null;

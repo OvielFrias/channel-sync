@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { useDemoMode } from '@/context/DemoModeContext';
 import { RulesProvider } from '@/context/RulesContext';
 import { isLoginPath, loginRedirectUrl, validateSafeNextPath } from '@/lib/routes';
 import { replaceNavigate, useRoute } from '@/lib/router';
@@ -15,8 +16,9 @@ import { DeveloperView } from '@/components/views/DeveloperView';
 import { Skeleton } from '@/components/ui/skeleton';
 
 /**
- * Settings owns agency connections. `/settings` and `/settings/connections`
- * render the same screen (Connections is the only section so far).
+ * Settings owns agency connections, the Meta app (platform admins) and
+ * presentation mode. `/settings` opens Connections for admins and
+ * Presentation for everyone else; see SettingsView.
  *
  * Legacy aliases still render here without redirecting so query strings survive:
  * /integrations, /integrations/shopify, /integrations/meta, /shopify, /meta-ads.
@@ -57,9 +59,11 @@ function CurrentView() {
 }
 
 function Content() {
+  const { on: presenting } = useDemoMode();
   return (
     <div className="mx-auto w-full max-w-[1600px] px-4 py-4 sm:px-6 lg:flex lg:h-full lg:min-h-0 lg:flex-col lg:px-8 lg:py-5">
-      <CurrentView />
+      {/* Remount on a presentation-mode flip so no view keeps state from the other data source. */}
+      <CurrentView key={presenting ? 'presentation' : 'live'} />
     </div>
   );
 }
