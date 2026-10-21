@@ -9,6 +9,7 @@ import {
   LINK_META_AD_ACCOUNT,
 } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
+import { useOrganization } from '@/context/OrganizationContext';
 import type { Client, Integration, MetaAdAccount, ShopifySetup } from '@/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -79,9 +80,10 @@ export function ConnectPlatformDialog({
   const [copyError, setCopyError] = useState<string | null>(null);
 
   const needsClientList = !client && !clients;
+  const { organizationId, loading: organizationLoading } = useOrganization();
   const { data: clientsData, loading: clientsLoading } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
-    skip: !needsClientList,
-    variables: { limit: 500 },
+    skip: !needsClientList || organizationLoading,
+    variables: { organizationId, limit: 500 },
   });
   const clientOptions = client ? [] : (clients ?? clientsData?.clients ?? []);
   const selectedClient = client ?? clientOptions.find((entry) => entry.id === selectedClientId);

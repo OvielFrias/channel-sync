@@ -1,7 +1,7 @@
 import { clientQueries, clientMutations, integrationResolvers } from './client-resolvers.js';
 import { shopifyQueries, shopifyMutations } from './shopify-resolvers.js';
 import { metaQueries, metaMutations } from './meta-resolvers.js';
-import { organizationQueries, organizationMutations } from './organization-resolvers.js';
+import { acceptInvite, accountByEmail, organizationQueries, organizationMutations, pendingInvite } from './organization-resolvers.js';
 import { notificationQueries, notificationMutations } from './notification-resolvers.js';
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
 import { businessHealthQueries, businessHealthMutations } from './business-health-resolvers.js';
@@ -16,7 +16,7 @@ import {
 } from './auth.js';
 import type { Context } from './context.js';
 import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
-import { admin } from './access.js';
+import { admin, badInput, emailRe } from './access.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
 
 function needAuth(ctx: Context): string {
@@ -44,7 +44,6 @@ async function issueAuth(userId: string, db: Pick<typeof prisma, 'refreshToken' 
   return { accessToken, refreshToken: token, user: toUser(user) };
 }
 
-const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REPLAY_GRACE_MS = 60_000;
 
 export const resolvers = {
@@ -95,6 +94,19 @@ export const resolvers = {
         data: { role: 'USER', email: args.email, passwordHash: await hashPassword(args.password) },
       });
       return issueAuth(user.id);
+    },
+    // The invite is the authorization, so this works while public signup is closed.
+    signupWithInvite: async (_: unknown, args: { token: string; password: string }) => {
+      if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
+      const passwordHash = await hashPassword(args.password);
+      return prisma.$transaction(async db => {
+        const invite = await pendingInvite(db, args.token);
+        if (!invite) return badInput('This invite link is invalid or has expired');
+        if (await accountByEmail(db, invite.email)) return badInput('An account already exists for this email. Sign in to accept the invite.');
+        const user = await db.user.create({ data: { role: 'USER', email: invite.email, passwordHash } });
+        await acceptInvite(db, args.token, user);
+        return issueAuth(user.id, db);
+      });
     },
     login: async (_: unknown, args: { email: string; password: string }) => {
       const user = await prisma.user.findUnique({ where: { email: args.email } });

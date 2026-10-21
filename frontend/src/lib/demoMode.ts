@@ -38,6 +38,8 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   metrics: ['Metric', args => demoMetrics(args)],
   organizations: ['Organization', () => demoOrganizations],
   organizationMembers: ['OrganizationMember', () => demoOrganizationMembers],
+  organizationInvites: ['OrganizationInvite', () => []],
+  invitation: ['InvitationPreview', () => null],
   datasets: ['Dataset', () => demoDatasets],
   jobs: ['AnalysisJob', () => demoJobs],
   metaAdsInsights: ['MetaAdsInsight', args => demoMetaInsights(args.integrationId ?? null)],

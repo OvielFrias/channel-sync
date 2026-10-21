@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { SEED_DEMO_DATA } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
+import { useOrganization } from '@/context/OrganizationContext';
 import {
   DEVELOPER_NAV_ITEM,
   NAV_ITEMS,
@@ -27,6 +28,7 @@ import { useClientsHealth } from '@/lib/use-clients-health';
 import { cn } from '@/lib/utils';
 import { AuthDialog } from '@/components/AuthModal';
 import { NotificationCenter } from '@/components/NotificationCenter';
+import { OrganizationPicker } from '@/components/OrganizationPicker';
 import { PresentationBanner } from '@/components/PresentationBanner';
 import { Button } from '@/components/ui/button';
 import { Link } from '@/components/ui/link';
@@ -238,6 +240,7 @@ function AlertCount() {
 function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
   const { path } = useRoute();
   const { isAdmin } = useAuth();
+  const { manages } = useOrganization();
   const inSettings = isSettingsPath(path);
 
   return (
@@ -250,6 +253,7 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
         <Wordmark />
         <NotificationCenter />
       </div>
+      <OrganizationPicker className="px-3 pb-3" />
       {inSettings ? (
         <div className="flex flex-1 flex-col gap-3 px-3">
           <Link
@@ -264,7 +268,7 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
               Settings
             </h2>
             <nav aria-label="Settings" className="flex flex-col gap-0.5">
-              {settingsNavItems(isAdmin).map((item) => (
+              {settingsNavItems(isAdmin, manages).map((item) => (
                 <DesktopNavLink key={item.href} item={item} />
               ))}
             </nav>
@@ -288,6 +292,7 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
 function MobileTopBar() {
   const { path } = useRoute();
   const { isAdmin } = useAuth();
+  const { manages } = useOrganization();
   const inSettings = isSettingsPath(path);
 
   if (inSettings) {
@@ -310,7 +315,7 @@ function MobileTopBar() {
           </div>
         </div>
         <nav aria-label="Settings sections" className="flex gap-1.5 overflow-x-auto border-t px-4 py-2">
-          {settingsNavItems(isAdmin).map((item) => {
+          {settingsNavItems(isAdmin, manages).map((item) => {
             const active = item.match(path);
             return (
               <Link
@@ -335,8 +340,9 @@ function MobileTopBar() {
   }
 
   return (
-    <header className="sticky top-0 z-40 flex h-12 items-center justify-between border-b bg-background px-4 lg:hidden">
+    <header className="sticky top-0 z-40 flex h-12 items-center justify-between gap-2 border-b bg-background px-4 lg:hidden">
       <Wordmark />
+      <OrganizationPicker className="min-w-0 max-w-48 flex-1" />
       <div className="flex items-center gap-1">
         <SettingsLink />
         <NotificationCenter />

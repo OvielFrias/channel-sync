@@ -1,7 +1,7 @@
 import { prisma } from './prisma.js';
 import { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
-import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, platform, timezone } from './access.js';
+import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, organizationClientScope, platform, timezone } from './access.js';
 import { installUrl as shopifyInstallUrl } from './services/shopify-oauth.js';
 import { fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
 import { deleteIntegrations, revokeShopifyTokens } from './services/integration-removal.js';
@@ -134,12 +134,12 @@ export const clientQueries = {
       integrations,
     });
   },
-  clientsOverview: async (_: unknown, args: { from: string; to: string }, ctx: Context) => {
+  clientsOverview: async (_: unknown, args: { organizationId?: string; from: string; to: string }, ctx: Context) => {
     const user = await actor(ctx);
     const { prevFrom, prevTo } = validateOverviewDates(args.from, args.to);
 
     const clients = await prisma.client.findMany({
-      where: clientScope(user),
+      where: await organizationClientScope(user, args.organizationId),
       select: { id: true, reportingTimezone: true },
       orderBy: { id: 'asc' },
       take: 500,
@@ -153,10 +153,10 @@ export const clientQueries = {
       prevTo,
     });
   },
-  clients: async (_: unknown, args: { limit?: number; after?: string }, ctx: Context) => {
+  clients: async (_: unknown, args: { organizationId?: string; limit?: number; after?: string }, ctx: Context) => {
     const user = await actor(ctx);
     return prisma.client.findMany({
-      where: { ...clientScope(user), ...(args.after ? { id: { gt: args.after } } : {}) },
+      where: { AND: [await organizationClientScope(user, args.organizationId), args.after ? { id: { gt: args.after } } : {}] },
       orderBy: { id: 'asc' }, take: pageSize(args.limit),
     });
   },
@@ -185,10 +185,10 @@ export const clientQueries = {
       orderBy: { id: 'asc' }, take: 500,
     });
   },
-  allIntegrations: async (_: unknown, __: unknown, ctx: Context) => {
+  allIntegrations: async (_: unknown, args: { organizationId?: string }, ctx: Context) => {
     const user = await actor(ctx);
     return prisma.integration.findMany({
-      where: { client: clientScope(user) }, select: safeIntegration,
+      where: { client: await organizationClientScope(user, args.organizationId) }, select: safeIntegration,
       orderBy: [{ clientId: 'asc' }, { id: 'asc' }], take: 500,
     });
   },

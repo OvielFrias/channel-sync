@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { GET_CLIENTS, SET_CLIENT_MEMBERSHIP } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
+import { useOrganization } from '../../context/OrganizationContext';
 import type { Client } from '../../types';
 import { cn } from '@/lib/utils';
 import { PageBody } from '@/components/ui/page-layout';
@@ -26,7 +27,11 @@ export function AdminView() {
   const [selectedClientId, setSelectedClientId] = useState('');
   const [membershipStatus, setMembershipStatus] = useState<string | null>(null);
 
-  const { data: clientsData, refetch: refetchClients } = useQuery<{ clients: Client[] }>(GET_CLIENTS);
+  const { organizationId, loading: organizationLoading } = useOrganization();
+  const { data: clientsData, refetch: refetchClients } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
+    variables: { organizationId },
+    skip: organizationLoading,
+  });
   const clients = clientsData?.clients ?? [];
 
   const [setMembership] = useMutation(SET_CLIENT_MEMBERSHIP);

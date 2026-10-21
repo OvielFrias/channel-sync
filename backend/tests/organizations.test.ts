@@ -363,10 +363,16 @@ test('end-to-end: create an organization, add an analyst, create clients, assign
   allowed(await request('mutation { setOrganizationMember(email:"new-coowner@example.test",role:OWNER) { role } }', 'new-owner'));
   const demoted = await request('mutation { setOrganizationMember(email:"new-owner@example.test",role:ADMIN) { role } }', 'new-owner');
   allowed(demoted); assert.equal(demoted.data!.setOrganizationMember!.role, 'ADMIN');
-  const stillBlocked = await request('mutation { removeOrganizationMember(userId:"new-coowner") }', 'new-owner');
+  // The ADMIN may not remove the remaining OWNER, and that OWNER cannot remove itself.
+  const adminBlocked = await request('mutation { removeOrganizationMember(userId:"new-coowner") }', 'new-owner');
+  assert.equal(adminBlocked.errors?.[0].extensions?.code, 'FORBIDDEN');
+  const stillBlocked = await request('mutation { removeOrganizationMember(userId:"new-coowner") }', 'new-coowner');
   assert.equal(stillBlocked.errors?.[0].extensions?.code, 'BAD_USER_INPUT');
-  // The former OWNER keeps managing as ADMIN and can restore themselves to OWNER.
-  allowed(await request('mutation { setOrganizationMember(email:"new-owner@example.test",role:OWNER) { role } }', 'new-owner'));
+  // The former OWNER keeps managing as ADMIN, but since org invites only an OWNER may grant
+  // OWNER, so the remaining OWNER restores them.
+  const selfPromoted = await request('mutation { setOrganizationMember(email:"new-owner@example.test",role:OWNER) { role } }', 'new-owner');
+  assert.equal(selfPromoted.errors?.[0].extensions?.code, 'FORBIDDEN');
+  allowed(await request('mutation { setOrganizationMember(email:"new-owner@example.test",role:OWNER) { role } }', 'new-coowner'));
   allowed(await request('mutation { removeOrganizationMember(userId:"new-coowner") }', 'new-owner'));
   assert.equal(await prisma.organizationMembership.count({ where: { organizationId } }), 2);
 });
@@ -397,12 +403,14 @@ test('members leaving ANALYST lose client assignments that a later return does n
 });
 
 test('organization management is limited to the selected organization\'s OWNERs and ADMINs', async () => {
-  // The migrated organization has exactly one OWNER; neither demotion nor removal is possible.
+  // The migrated organization has exactly one OWNER. An ADMIN may not demote or remove it at
+  // all, and the OWNER itself cannot step down while it is the last one.
   for (const mutation of [
     'mutation { setOrganizationMember(email:"owner@example.test",role:ADMIN) { role } }',
     'mutation { removeOrganizationMember(userId:"old-admin") }',
   ]) {
-    const blocked = await request(mutation, 'org-admin');
+    assert.equal((await request(mutation, 'org-admin')).errors?.[0].extensions?.code, 'FORBIDDEN');
+    const blocked = await request(mutation, 'old-admin');
     assert.equal(blocked.errors?.[0].extensions?.code, 'BAD_USER_INPUT');
     assert.match(blocked.errors?.[0].message!, /at least one owner/);
   }
@@ -445,6 +453,25 @@ test('organization management is limited to the selected organization\'s OWNERs 
   // Removing a plain member keeps the last OWNER intact.
   allowed(await request('mutation { removeOrganizationMember(userId:"unassigned") }', 'org-admin'));
   assert.equal(await prisma.organizationMembership.count({ where: { userId: 'unassigned' } }), 0);
+});
+
+test('an ADMIN cannot demote or remove an OWNER even when other owners remain', async () => {
+  allowed(await request('mutation { setOrganizationMember(email:"unassigned@example.test",role:OWNER) { role } }', 'old-admin'));
+  try {
+    for (const mutation of [
+      'mutation { setOrganizationMember(email:"unassigned@example.test",role:ANALYST) { role } }',
+      'mutation { setOrganizationMember(email:"unassigned@example.test",role:ADMIN) { role } }',
+      'mutation { removeOrganizationMember(userId:"unassigned") }',
+    ]) assert.equal((await request(mutation, 'org-admin')).errors?.[0].extensions?.code, 'FORBIDDEN');
+    const roles = await prisma.organizationMembership.findMany({
+      where: { organizationId: 'org-move-fwd', role: 'OWNER' }, select: { userId: true }, orderBy: { userId: 'asc' },
+    });
+    assert.deepEqual(roles.map(r => r.userId), ['old-admin', 'unassigned']);
+    // An OWNER can still manage a co-owner.
+    allowed(await request('mutation { setOrganizationMember(email:"unassigned@example.test",role:ADMIN) { role } }', 'old-admin'));
+  } finally {
+    await prisma.organizationMembership.deleteMany({ where: { userId: 'unassigned', organizationId: 'org-move-fwd' } });
+  }
 });
 
 test('organization member mutations validate input and anonymous callers', async () => {

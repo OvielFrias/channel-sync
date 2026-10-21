@@ -75,9 +75,10 @@ describe('isSettingsPath', () => {
 
 describe('SETTINGS_NAV_ITEMS', () => {
   // Narrowed from "Connections is the sole entry": the redesign-integration port adds
-  // Meta app and Presentation after it. Connections stays first and keeps its aliases.
-  it('defines Connections first, then Meta app and Presentation', () => {
-    expect(SETTINGS_NAV_ITEMS.map((item) => item.label)).toEqual(['Connections', 'Meta app', 'Presentation']);
+  // Meta app and Presentation after it, and org invites adds Members before Presentation.
+  // Connections stays first and keeps its aliases.
+  it('defines Connections first, then Meta app, Members and Presentation', () => {
+    expect(SETTINGS_NAV_ITEMS.map((item) => item.label)).toEqual(['Connections', 'Meta app', 'Members', 'Presentation']);
     const [connections] = SETTINGS_NAV_ITEMS;
     expect(connections.label).toBe('Connections');
     expect(connections.href).toBe(ROUTES.connections);
@@ -93,5 +94,14 @@ describe('SETTINGS_NAV_ITEMS', () => {
       ROUTES.presentation,
     ]);
     expect(settingsNavItems(false).map((item) => item.href)).toEqual([ROUTES.connections, ROUTES.presentation]);
+  });
+
+  it('shows Members only to owners and admins of the selected organization', () => {
+    expect(settingsNavItems(false, true).map((item) => item.href)).toEqual([
+      ROUTES.connections,
+      ROUTES.members,
+      ROUTES.presentation,
+    ]);
+    expect(settingsNavItems(true, false).map((item) => item.href)).not.toContain(ROUTES.members);
   });
 });

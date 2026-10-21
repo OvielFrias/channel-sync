@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { Play, RotateCcw } from 'lucide-react';
 import { GET_CLIENTS, GET_INTEGRATIONS, GET_METRICS } from '../../lib/graphql';
+import { useOrganization } from '../../context/OrganizationContext';
 import type { Client, Integration, Metric } from '../../types';
 import { cn, formatCurrency } from '@/lib/utils';
 import { PageBody } from '@/components/ui/page-layout';
@@ -48,7 +49,11 @@ export function MetricsExplorerView() {
   const [from, setFrom] = useState(() => iso(-30));
   const [to, setTo] = useState(() => iso(1));
 
-  const { data: clientsData } = useQuery<{ clients: Client[] }>(GET_CLIENTS);
+  const { organizationId, loading: organizationLoading } = useOrganization();
+  const { data: clientsData } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
+    variables: { organizationId },
+    skip: organizationLoading,
+  });
   const clients = clientsData?.clients ?? [];
   const effectiveClientId = selectedClientId || (clients[0]?.id ?? '');
 

@@ -15,6 +15,7 @@ import { ROUTES } from '@/lib/routes';
 import { navigate, replaceNavigate } from '@/lib/router';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
+import { useOrganization } from '@/context/OrganizationContext';
 import { evaluateHealth } from '@/lib/client-health';
 import { cn } from '@/lib/utils';
 import type { Client, ClientNote, ClientOverview, HealthStatus, Integration, Organization } from '@/types';
@@ -108,7 +109,11 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   };
 
   // Queries
-  const clientsQuery = useQuery<{ clients: Client[] }>(GET_CLIENTS);
+  const { organizationId, loading: organizationLoading } = useOrganization();
+  const clientsQuery = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
+    variables: { organizationId },
+    skip: organizationLoading,
+  });
   const clients = clientsQuery.data?.clients ?? NO_CLIENTS;
   const client = clients.find((c) => c.id === clientId);
 

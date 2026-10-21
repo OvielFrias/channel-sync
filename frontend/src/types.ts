@@ -91,6 +91,29 @@ export interface Organization {
   clientCount: number;
 }
 
+export interface OrganizationMember {
+  userId: string;
+  email: string;
+  role: OrganizationRole;
+  createdAt: string;
+}
+
+export interface OrganizationInvite {
+  id: string;
+  email: string;
+  role: OrganizationRole;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface InvitationPreview {
+  organizationName: string;
+  email: string;
+  role: OrganizationRole;
+  expiresAt: string;
+  accountExists: boolean;
+}
+
 export interface MetaAdAccount {
   id: string;
   name: string;

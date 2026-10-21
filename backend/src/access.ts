@@ -3,6 +3,8 @@ import type { Prisma } from '../generated/client.js';
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
 
+export const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export function badInput(message: string): never {
   throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
 }
@@ -80,17 +82,28 @@ export async function managedClient(ctx: Context, clientId: string, db: Prisma.T
 
 export async function managedOrganization(ctx: Context, organizationId?: string, db: Prisma.TransactionClient = prisma) {
   const user = await actor(ctx, db);
-  const organizations = await db.organization.findMany({
-    where: {
-      ...(organizationId ? { id: organizationId } : {}),
-      memberships: { some: { userId: user.id, role: { in: ['OWNER', 'ADMIN'] } } },
-    },
-    select: { id: true }, take: 2,
+  const memberships = await db.organizationMembership.findMany({
+    where: { userId: user.id, role: { in: ['OWNER', 'ADMIN'] }, ...(organizationId ? { organizationId } : {}) },
+    select: { organizationId: true, role: true }, take: 2,
   });
-  if (!organizations.length) return forbidden();
-  // Keep the existing one-org UI working, but never guess between organizations.
-  if (organizations.length > 1) return badInput('organizationId is required when managing multiple organizations');
-  return organizations[0];
+  if (!memberships.length) return forbidden();
+  // Keep single-organization callers working, but never guess between organizations.
+  if (memberships.length > 1) return badInput('organizationId is required when managing multiple organizations');
+  return { id: memberships[0].organizationId, role: memberships[0].role };
+}
+
+// Client reads cover one organization at a time. Naming an organization requires
+// membership in it; omitting it works only for a member of exactly one organization.
+export async function organizationClientScope(
+  user: Awaited<ReturnType<typeof actor>>, organizationId?: string, db: Prisma.TransactionClient = prisma,
+): Promise<Prisma.ClientWhereInput> {
+  const memberships = await db.organizationMembership.findMany({
+    where: { userId: user.id, ...(organizationId ? { organizationId } : {}) },
+    select: { organizationId: true }, take: 2,
+  });
+  if (!memberships.length) return organizationId ? forbidden() : { id: { in: [] } };
+  if (memberships.length > 1) return badInput('organizationId is required when you belong to multiple organizations');
+  return { AND: [clientScope(user), { organizationId: memberships[0].organizationId }] };
 }
 
 export function forbidden(): never {

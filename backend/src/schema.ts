@@ -69,6 +69,22 @@ export const typeDefs = /* GraphQL */ `
     role: OrganizationRole!
     createdAt: String!
   }
+  type OrganizationInvite {
+    id: ID!
+    email: String!
+    role: OrganizationRole!
+    expiresAt: String!
+    createdAt: String!
+  }
+  # The token is returned once, at creation; the app builds the invite link from it.
+  type CreatedOrganizationInvite { invite: OrganizationInvite! token: String! }
+  type InvitationPreview {
+    organizationName: String!
+    email: String!
+    role: OrganizationRole!
+    expiresAt: String!
+    accountExists: Boolean!
+  }
   type Client { id: ID! organizationId: ID! name: String! reportingTimezone: String! }
   type ClientNote {
     id: ID!
@@ -350,12 +366,12 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type Query {
-    clients(limit: Int, after: ID): [Client!]!
+    clients(organizationId: ID, limit: Int, after: ID): [Client!]!
     clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
-    clientsOverview(from: String!, to: String!): [ClientOverviewSummary!]!
+    clientsOverview(organizationId: ID, from: String!, to: String!): [ClientOverviewSummary!]!
     clientNotes(clientId: ID!, from: String!, to: String!): [ClientNote!]!
     integrations(clientId: ID!): [Integration!]!
-    allIntegrations: [Integration!]!
+    allIntegrations(organizationId: ID): [Integration!]!
     shopifySetup: ShopifySetup!
     metrics(integrationId: ID!, metricKey: String!, granularity: String!,
       attributionKey: String!, currency: String!, from: String!, to: String!,
@@ -363,6 +379,8 @@ export const typeDefs = /* GraphQL */ `
     me: User
     organizations: [Organization!]!
     organizationMembers(organizationId: ID): [OrganizationMember!]!
+    organizationInvites(organizationId: ID): [OrganizationInvite!]!
+    invitation(token: String!): InvitationPreview
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
@@ -399,12 +417,16 @@ export const typeDefs = /* GraphQL */ `
     syncShopifyOrders(integrationId: ID!, days: Int): ShopifyOrderSync!
     syncShopifyDailyMetrics(integrationId: ID!, days: Int): ShopifyDailySync!
     signup(email: String!, password: String!): AuthPayload!
+    signupWithInvite(token: String!, password: String!): AuthPayload!
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!
     logout(refreshToken: String): Boolean!
     createOrganization(name: String!): Organization!
     setOrganizationMember(email: String!, role: OrganizationRole!, organizationId: ID): OrganizationMember!
     removeOrganizationMember(userId: ID!, organizationId: ID): Boolean!
+    createOrganizationInvite(email: String!, role: OrganizationRole!, organizationId: ID): CreatedOrganizationInvite!
+    revokeOrganizationInvite(id: ID!): Boolean!
+    acceptOrganizationInvite(token: String!): Organization!
     createDataset(name: String!, dataJson: String!): Dataset!
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!
