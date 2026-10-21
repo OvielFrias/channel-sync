@@ -408,3 +408,40 @@ backup. On exit they remove that project's containers, network, owned volumes an
 image tags, and fail if any remain. The signal checks run the real wrapper with a
 stubbed Docker CLI (no containers); run them with the Linux `/bin/sh` (dash) to
 cover HUP/TERM lock release, selection-journal recovery and lock contention.
+
+### Automatic deploys from main
+
+Every push to `main` deploys the hosted copy:
+
+- **Frontend:** Vercel's Git integration builds `frontend/` and publishes it to
+  channelsync.movefwd.co.
+- **API:** `.github/workflows/deploy.yml` runs the backend tests, then sends a
+  `git archive` of the commit to the Lightsail server over SSH. There
+  `scripts/deploy-api.sh` backs up the database to `/data/backups/before-<commit>.db`,
+  replaces the code, rebuilds the backend, and waits for its healthcheck. If the new
+  release does not start, the previous release is put back. Migrations it already
+  applied stay applied, so restore the backup if the data must go back too. The
+  workflow then checks that `https://api.channelsync.movefwd.co/graphql` answers.
+
+Deploys happen without a maintenance window. A sync running at that moment is
+interrupted and picked up again by the next scheduled run.
+
+One-time setup:
+
+1. On the server, add a dedicated deploy key that can only run the deploy script,
+   by adding this line to `~/.ssh/authorized_keys`:
+
+   ```
+   restrict,command="sh ~/channelsync/scripts/deploy-api.sh" ssh-ed25519 AAAA... channelsync-deploy
+   ```
+
+   Make sure `scripts/deploy-api.sh` is on the server, and `rsync` and `flock` are
+   installed.
+2. In the GitHub repo, create the `production` environment with these secrets:
+   - `LIGHTSAIL_SSH_KEY`: the deploy key's private key.
+   - `LIGHTSAIL_TARGET`: `user@host` for the server.
+   - `LIGHTSAIL_KNOWN_HOSTS`: the output of `ssh-keyscan <host>`, checked against
+     the server.
+3. In Vercel, connect the project to this repo. Set the root directory to
+   `frontend`, the production branch to `main`, and `VITE_GRAPHQL_URL` for
+   Production to the API's `/graphql` URL.

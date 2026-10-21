@@ -1,0 +1,65 @@
+name: deploy
+
+# Every push to main deploys the API to the Lightsail server. The frontend is
+# deployed by Vercel's Git integration from the same push.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, in push order; a newer push waits rather than cancelling.
+concurrency:
+  group: production-api
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npx tsc --noEmit
+      - run: npm test
+
+  deploy-api:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Deploy
+        env:
+          TARGET: ${{ secrets.LIGHTSAIL_TARGET }}
+        # The server's authorized_keys runs scripts/deploy-api.sh for this key, whatever is sent.
+        run: |
+          git archive --format=tar.gz HEAD \
+            | ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$TARGET" "$GITHUB_SHA"
+      - name: Check the live API
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsS -X POST -H 'content-type: application/json' --data '{"query":"{__typename}"}' \
+              https://api.channelsync.movefwd.co/graphql | grep -q Query; then exit 0; fi
+            sleep 10
+          done
+          echo 'The API did not answer after the deploy' >&2
+          exit 1
