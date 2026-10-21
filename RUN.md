@@ -437,7 +437,7 @@ One-time setup:
 
    Make sure `scripts/deploy-api.sh` is on the server, and `rsync` and `flock` are
    installed.
-2. In the GitHub repo, create the `production` environment with these secrets:
+2. In the GitHub repo, add these Actions secrets (Settings → Secrets and variables → Actions):
    - `LIGHTSAIL_SSH_KEY`: the deploy key's private key.
    - `LIGHTSAIL_TARGET`: `user@host` for the server.
    - `LIGHTSAIL_KNOWN_HOSTS`: the output of `ssh-keyscan <host>`, checked against
