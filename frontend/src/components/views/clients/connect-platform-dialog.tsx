@@ -9,6 +9,7 @@ import {
   LINK_META_AD_ACCOUNT,
 } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
+import { useOrganization } from '@/context/OrganizationContext';
 import type { Client, Integration, MetaAdAccount, ShopifySetup } from '@/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -65,7 +66,8 @@ export function ConnectPlatformDialog({
   onSaved,
 }: ConnectPlatformDialogProps) {
   const { isAdmin } = useAuth();
-  const [platform, setPlatform] = useState<Platform>(initialPlatform);
+  // Shopify stores are registered by platform admins; organization managers link Meta ad accounts.
+  const [platform, setPlatform] = useState<Platform>(isAdmin ? initialPlatform : 'meta_ads');
   const [selectedClientId, setSelectedClientId] = useState('');
   const [store, setStore] = useState(prefillShop ?? '');
   const [timezone, setTimezone] = useState('UTC');
@@ -79,9 +81,10 @@ export function ConnectPlatformDialog({
   const [copyError, setCopyError] = useState<string | null>(null);
 
   const needsClientList = !client && !clients;
+  const { organizationId, loading: organizationLoading } = useOrganization();
   const { data: clientsData, loading: clientsLoading } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
-    skip: !needsClientList,
-    variables: { limit: 500 },
+    skip: !needsClientList || organizationLoading,
+    variables: { organizationId, limit: 500 },
   });
   const clientOptions = client ? [] : (clients ?? clientsData?.clients ?? []);
   const selectedClient = client ?? clientOptions.find((entry) => entry.id === selectedClientId);
@@ -100,10 +103,10 @@ export function ConnectPlatformDialog({
   /** False only while the first setup query is still in flight. */
   const platformStatusKnown = !setupLoading || !!setupData || !!setupError;
 
-  // Meta ad accounts come from the agency token, so the admin picks one instead of typing IDs.
+  // Meta ad accounts come from the organization's token, so the user picks one instead of typing IDs.
   const { data: metaData, error: metaError } = useQuery<{ metaAdAccounts: MetaAdAccount[] }>(
     GET_META_AD_ACCOUNTS,
-    { skip: !isMeta, fetchPolicy: 'network-only' },
+    { variables: { organizationId }, skip: !isMeta || organizationLoading, fetchPolicy: 'network-only' },
   );
   const metaAccounts = metaData?.metaAdAccounts ?? [];
 
@@ -302,7 +305,7 @@ export function ConnectPlatformDialog({
                 setError(null);
               }}
             >
-              <option value="shopify">Shopify store</option>
+              {isAdmin && <option value="shopify">Shopify store</option>}
               <option value="meta_ads">Meta Ads (Facebook / Instagram)</option>
             </Select>
           </div>
@@ -313,7 +316,7 @@ export function ConnectPlatformDialog({
               {metaError ? (
                 <p className="text-sm text-destructive">
                   {metaError.message.includes('not connected')
-                    ? 'Meta is not connected yet. Add the agency token on the Connections page first.'
+                    ? 'Meta is not connected for this organization yet. Connect it on the Connections page first.'
                     : metaError.message}
                 </p>
               ) : (

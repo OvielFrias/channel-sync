@@ -63,8 +63,8 @@ export const LOGOUT = gql`
 `;
 
 export const GET_CLIENTS = gql`
-  query GetClients($limit: Int, $after: ID) {
-    clients(limit: $limit, after: $after) {
+  query GetClients($organizationId: ID, $limit: Int, $after: ID) {
+    clients(organizationId: $organizationId, limit: $limit, after: $after) {
       id
       organizationId
       name
@@ -74,8 +74,8 @@ export const GET_CLIENTS = gql`
 `;
 
 export const CREATE_CLIENT = gql`
-  mutation CreateClient($name: String!, $reportingTimezone: String!) {
-    createClient(name: $name, reportingTimezone: $reportingTimezone) {
+  mutation CreateClient($name: String!, $reportingTimezone: String!, $organizationId: ID) {
+    createClient(name: $name, reportingTimezone: $reportingTimezone, organizationId: $organizationId) {
       id
       name
       reportingTimezone
@@ -115,8 +115,8 @@ export const GET_INTEGRATIONS = gql`
 `;
 
 export const GET_ALL_INTEGRATIONS = gql`
-  query GetAllIntegrations {
-    allIntegrations {
+  query GetAllIntegrations($organizationId: ID) {
+    allIntegrations(organizationId: $organizationId) {
       id
       clientId
       platform
@@ -269,6 +269,76 @@ export const GET_ORGANIZATIONS = gql`
   }
 `;
 
+const MEMBER_FIELDS = 'userId email role createdAt';
+const INVITE_FIELDS = 'id email role expiresAt createdAt';
+
+export const GET_ORGANIZATION_MEMBERS = gql`
+  query GetOrganizationMembers($organizationId: ID) {
+    organizationMembers(organizationId: $organizationId) { ${MEMBER_FIELDS} }
+  }
+`;
+
+export const GET_ORGANIZATION_INVITES = gql`
+  query GetOrganizationInvites($organizationId: ID) {
+    organizationInvites(organizationId: $organizationId) { ${INVITE_FIELDS} }
+  }
+`;
+
+export const SET_ORGANIZATION_MEMBER = gql`
+  mutation SetOrganizationMember($organizationId: ID, $email: String!, $role: OrganizationRole!) {
+    setOrganizationMember(organizationId: $organizationId, email: $email, role: $role) { ${MEMBER_FIELDS} }
+  }
+`;
+
+export const REMOVE_ORGANIZATION_MEMBER = gql`
+  mutation RemoveOrganizationMember($organizationId: ID, $userId: ID!) {
+    removeOrganizationMember(organizationId: $organizationId, userId: $userId)
+  }
+`;
+
+export const CREATE_ORGANIZATION_INVITE = gql`
+  mutation CreateOrganizationInvite($organizationId: ID, $email: String!, $role: OrganizationRole!) {
+    createOrganizationInvite(organizationId: $organizationId, email: $email, role: $role) {
+      token
+      invite { ${INVITE_FIELDS} }
+    }
+  }
+`;
+
+export const REVOKE_ORGANIZATION_INVITE = gql`
+  mutation RevokeOrganizationInvite($id: ID!) {
+    revokeOrganizationInvite(id: $id)
+  }
+`;
+
+/** Public: the invite page shows who the link is for before anyone signs in. */
+export const GET_INVITATION = gql`
+  query GetInvitation($token: String!) {
+    invitation(token: $token) { organizationName email role expiresAt accountExists }
+  }
+`;
+
+export const ACCEPT_ORGANIZATION_INVITE = gql`
+  mutation AcceptOrganizationInvite($token: String!) {
+    acceptOrganizationInvite(token: $token) { id name myRole }
+  }
+`;
+
+export const SIGNUP_WITH_INVITE = gql`
+  mutation SignupWithInvite($token: String!, $password: String!) {
+    signupWithInvite(token: $token, password: $password) {
+      accessToken
+      refreshToken
+      user {
+        id
+        email
+        role
+        createdAt
+      }
+    }
+  }
+`;
+
 export const SET_INTEGRATION_ENABLED = gql`
   mutation SetIntegrationEnabled($id: ID!, $enabled: Boolean!) {
     setIntegrationEnabled(id: $id, enabled: $enabled) {
@@ -350,8 +420,8 @@ export const SYNC_META_INSIGHTS = gql`
 `;
 
 export const GET_META_CONNECTION = gql`
-  query GetMetaConnection {
-    metaConnection {
+  query GetMetaConnection($organizationId: ID) {
+    metaConnection(organizationId: $organizationId) {
       connected
       name
       updatedAt
@@ -382,14 +452,14 @@ export const UPDATE_META_APP_SETTINGS = gql`
 
 /** Returns the Facebook login URL; the callback lands on /settings/connections?meta=…. */
 export const START_META_OAUTH = gql`
-  mutation StartMetaOAuth {
-    startMetaOAuth
+  mutation StartMetaOAuth($organizationId: ID) {
+    startMetaOAuth(organizationId: $organizationId)
   }
 `;
 
 export const CONNECT_META = gql`
-  mutation ConnectMeta($accessToken: String!) {
-    connectMeta(accessToken: $accessToken) {
+  mutation ConnectMeta($accessToken: String!, $organizationId: ID) {
+    connectMeta(accessToken: $accessToken, organizationId: $organizationId) {
       connected
       name
       updatedAt
@@ -398,9 +468,15 @@ export const CONNECT_META = gql`
   }
 `;
 
+export const DISCONNECT_META = gql`
+  mutation DisconnectMeta($organizationId: ID) {
+    disconnectMeta(organizationId: $organizationId)
+  }
+`;
+
 export const GET_META_AD_ACCOUNTS = gql`
-  query GetMetaAdAccounts {
-    metaAdAccounts {
+  query GetMetaAdAccounts($organizationId: ID) {
+    metaAdAccounts(organizationId: $organizationId) {
       id
       name
       currency
@@ -610,8 +686,8 @@ export const GET_CLIENT_OVERVIEW = gql`
 `;
 
 export const GET_CLIENTS_OVERVIEW = gql`
-  query GetClientsOverview($from: String!, $to: String!) {
-    clientsOverview(from: $from, to: $to) {
+  query GetClientsOverview($organizationId: ID, $from: String!, $to: String!) {
+    clientsOverview(organizationId: $organizationId, from: $from, to: $to) {
       clientId
       currency
       mixedCurrency

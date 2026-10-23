@@ -21,6 +21,7 @@ model User {
   memberships             ClientMembership[]
   clientNotes             ClientNote[]
   organizationMemberships OrganizationMembership[]
+  notificationReceipts    NotificationReceipt[]
 }
 
 model RefreshToken {
@@ -67,12 +68,32 @@ enum OrganizationRole {
 }
 
 model Organization {
-  id          String                   @id @default(cuid())
-  name        String
-  createdAt   DateTime                 @default(now())
-  updatedAt   DateTime                 @updatedAt
-  memberships OrganizationMembership[]
-  clients     Client[]
+  id            String                   @id @default(cuid())
+  name          String
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+  memberships     OrganizationMembership[]
+  invites         OrganizationInvite[]
+  clients         Client[]
+  notifications   Notification[]
+  metaConnection  MetaConnection?
+  metaOAuthStates MetaOAuthState[]
+}
+
+// A pending invite link. Only the token's hash is stored, and accepting deletes the
+// row, so a link works once. One pending invite per email: inviting again replaces it.
+model OrganizationInvite {
+  id             String           @id @default(cuid())
+  organizationId String
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // Lowercase; the accepting account's email must match it.
+  email          String
+  role           OrganizationRole
+  tokenHash      String           @unique
+  expiresAt      DateTime
+  createdAt      DateTime         @default(now())
+
+  @@unique([organizationId, email])
 }
 
 model OrganizationMembership {
@@ -99,6 +120,10 @@ model Client {
   memberships       ClientMembership[]
   integrations      Integration[]
   notes             ClientNote[]
+  expenses          ClientExpense[]
+  productSettings   ProductSetting[]
+  businessDefault   ClientBusinessDefault?
+  notifications     Notification[]
 
   @@index([organizationId])
 }
@@ -177,22 +202,28 @@ model ShopifyCredential {
   integration           Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 }
 
-// The agency's Meta Business system-user token (ads_read). One row: it reads every client
-// ad account shared with the agency's Business portfolio. Encrypted at rest, never exposed by GraphQL.
-// One row per "Connect with Facebook" click. The callback deletes it, so a state works once.
+// One row per "Connect with Facebook" click, bound to the organization being connected.
+// The callback deletes it, so a state works once.
 model MetaOAuthState {
-  id        String   @id @default(cuid())
-  stateHash String   @unique
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  expiresAt DateTime
-  createdAt DateTime @default(now())
+  id             String       @id @default(cuid())
+  stateHash      String       @unique
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  expiresAt      DateTime
+  createdAt      DateTime     @default(now())
 
   @@index([expiresAt])
+  @@index([organizationId])
 }
 
+// One Meta token (ads_read) per organization, connected by its OWNERs or ADMINs. It reads the
+// ad accounts shared with that organization's Facebook login or system user. Encrypted at rest,
+// never exposed by GraphQL.
 model MetaConnection {
-  id                   String   @id @default("agency")
+  organizationId       String       @id
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   encryptedAccessToken String
   // The system user's name as Meta reports it, shown in the app.
   name                 String
@@ -243,4 +274,104 @@ model ClientNote {
   creator   User           @relation(fields: [createdBy], references: [id], onDelete: Restrict)
 
   @@index([clientId, startDate, endDate])
+}
+
+enum ExpenseType {
+  FIXED_MONTHLY
+  PER_ORDER_FLAT
+  PER_ORDER_PERCENT
+}
+
+// Dated expense rows; replacing a row closes it rather than deleting history.
+model ClientExpense {
+  id        String      @id @default(cuid())
+  clientId  String
+  name      String
+  type      ExpenseType
+  // Decimal text, e.g. "12.50". PER_ORDER_PERCENT stores a percent 0..100.
+  amount    String
+  // YYYY-MM-DD day strings; endDate is inclusive.
+  startDate String
+  endDate   String?
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  client    Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, startDate])
+}
+
+model ProductSetting {
+  id               String   @id @default(cuid())
+  clientId         String
+  // Shopify product/variant id text.
+  productKey       String
+  leadTimeDays     Int?
+  // Decimal text.
+  fallbackUnitCost String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  client           Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, productKey])
+}
+
+model ClientBusinessDefault {
+  clientId            String   @id
+  defaultLeadTimeDays Int?
+  paybackWindowDays   Int?
+  currency            String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  client              Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+}
+
+enum NotificationSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+// A threshold event for one client. Events are shared by the client's agency:
+// read and dismiss state lives in NotificationReceipt, one row per user.
+model Notification {
+  id                String                @id @default(cuid())
+  organizationId    String
+  organization      Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  clientId          String
+  client            Client                @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  severity          NotificationSeverity
+  title             String
+  message           String
+  metricType        String
+  metricKey         String
+  currentValue      BigInt?
+  previousValue     BigInt?
+  valueScale        Int                   @default(0)
+  currency          String?
+  thresholdValue    BigInt?
+  thresholdOperator String?
+  sourceAt          DateTime
+  dedupeKey         String
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  receipts          NotificationReceipt[]
+
+  @@unique([clientId, dedupeKey])
+  @@index([organizationId, createdAt])
+  @@index([clientId, createdAt])
+}
+
+model NotificationReceipt {
+  id             String       @id @default(cuid())
+  notificationId String
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  readAt         DateTime?
+  dismissedAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([notificationId, userId])
+  @@index([userId, readAt])
 }

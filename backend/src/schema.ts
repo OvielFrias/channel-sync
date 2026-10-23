@@ -61,6 +61,8 @@ export const typeDefs = /* GraphQL */ `
   enum UserRole { USER ADMIN }
   enum OrganizationRole { OWNER ADMIN ANALYST }
   enum ClientNoteType { PROMO SITE_TEST OTHER }
+  enum ExpenseType { FIXED_MONTHLY PER_ORDER_FLAT PER_ORDER_PERCENT }
+  enum NotificationSeverity { INFO WARNING CRITICAL }
   type Organization {
     id: ID!
     name: String!
@@ -74,6 +76,22 @@ export const typeDefs = /* GraphQL */ `
     email: String!
     role: OrganizationRole!
     createdAt: String!
+  }
+  type OrganizationInvite {
+    id: ID!
+    email: String!
+    role: OrganizationRole!
+    expiresAt: String!
+    createdAt: String!
+  }
+  # The token is returned once, at creation; the app builds the invite link from it.
+  type CreatedOrganizationInvite { invite: OrganizationInvite! token: String! }
+  type InvitationPreview {
+    organizationName: String!
+    email: String!
+    role: OrganizationRole!
+    expiresAt: String!
+    accountExists: Boolean!
   }
   type Client { id: ID! organizationId: ID! name: String! reportingTimezone: String! }
   type ClientNote {
@@ -90,6 +108,51 @@ export const typeDefs = /* GraphQL */ `
     createdBy: ID!
     createdAt: String!
     updatedAt: String!
+  }
+  type ClientExpense {
+    id: ID!
+    clientId: ID!
+    name: String!
+    type: ExpenseType!
+    amount: String!
+    startDate: String!
+    endDate: String
+    createdAt: String!
+    updatedAt: String!
+  }
+  type ProductSetting {
+    id: ID!
+    clientId: ID!
+    productKey: String!
+    leadTimeDays: Int
+    fallbackUnitCost: String
+    createdAt: String!
+    updatedAt: String!
+  }
+  type ClientBusinessDefaults {
+    clientId: ID!
+    defaultLeadTimeDays: Int
+    paybackWindowDays: Int
+    currency: String
+    createdAt: String!
+    updatedAt: String!
+  }
+  input ClientExpenseInput {
+    name: String!
+    type: ExpenseType!
+    amount: String!
+    startDate: String!
+    endDate: String
+  }
+  input ProductSettingInput {
+    productKey: String!
+    leadTimeDays: Int
+    fallbackUnitCost: String
+  }
+  input ClientBusinessDefaultsInput {
+    defaultLeadTimeDays: Int
+    paybackWindowDays: Int
+    currency: String
   }
   type Integration {
     id: ID!
@@ -268,13 +331,58 @@ export const typeDefs = /* GraphQL */ `
     lastDataAt: String     # latest lastDataAt across the client's enabled integrations, null if none
   }
 
+  type NotificationDestination {
+    clientId: ID!
+    path: String!
+  }
+  type Notification {
+    id: ID!
+    clientId: ID!
+    clientName: String!
+    severity: NotificationSeverity!
+    title: String!
+    message: String!
+    metricType: String!
+    metricKey: String!
+    currentValue: String
+    previousValue: String
+    thresholdValue: String
+    valueScale: Int!
+    currency: String
+    thresholdOperator: String
+    sourceAt: String!
+    createdAt: String!
+    read: Boolean!
+    readAt: String
+    dismissed: Boolean!
+    destination: NotificationDestination!
+  }
+  type NotificationEdge {
+    cursor: String!
+    node: Notification!
+  }
+  type NotificationPageInfo {
+    hasNextPage: Boolean!
+    endCursor: String
+  }
+  type NotificationPage {
+    edges: [NotificationEdge!]!
+    pageInfo: NotificationPageInfo!
+  }
+  input NotificationFilter {
+    severity: [NotificationSeverity!]
+    clientId: ID
+    read: Boolean
+    includeDismissed: Boolean
+  }
+
   type Query {
-    clients(limit: Int, after: ID): [Client!]!
+    clients(organizationId: ID, limit: Int, after: ID): [Client!]!
     clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
-    clientsOverview(from: String!, to: String!): [ClientOverviewSummary!]!
+    clientsOverview(organizationId: ID, from: String!, to: String!): [ClientOverviewSummary!]!
     clientNotes(clientId: ID!, from: String!, to: String!): [ClientNote!]!
     integrations(clientId: ID!): [Integration!]!
-    allIntegrations: [Integration!]!
+    allIntegrations(organizationId: ID): [Integration!]!
     shopifySetup: ShopifySetup!
     metrics(integrationId: ID!, metricKey: String!, granularity: String!,
       attributionKey: String!, currency: String!, from: String!, to: String!,
@@ -284,17 +392,24 @@ export const typeDefs = /* GraphQL */ `
     alertRules: AlertRules!
     organizations: [Organization!]!
     organizationMembers(organizationId: ID): [OrganizationMember!]!
+    organizationInvites(organizationId: ID): [OrganizationInvite!]!
+    invitation(token: String!): InvitationPreview
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
     appSettings: AppSettings!
-    metaConnection: MetaConnection!
-    metaAdAccounts: [MetaAdAccount!]!
+    metaConnection(organizationId: ID): MetaConnection!
+    metaAdAccounts(organizationId: ID): [MetaAdAccount!]!
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
     metaTodayInsights(integrationId: ID!): MetaDayStats!
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
+    clientExpenses(clientId: ID!, asOf: String): [ClientExpense!]!
+    clientProductSettings(clientId: ID!): [ProductSetting!]!
+    clientBusinessDefaults(clientId: ID!): ClientBusinessDefaults
+    notifications(first: Int, after: String, filter: NotificationFilter): NotificationPage!
+    notificationUnreadCount(filter: NotificationFilter): Int!
   }
 
   type Mutation {
@@ -315,22 +430,35 @@ export const typeDefs = /* GraphQL */ `
     syncShopifyOrders(integrationId: ID!, days: Int): ShopifyOrderSync!
     syncShopifyDailyMetrics(integrationId: ID!, days: Int): ShopifyDailySync!
     signup(email: String!, password: String!): AuthPayload!
+    signupWithInvite(token: String!, password: String!): AuthPayload!
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!
     logout(refreshToken: String): Boolean!
     createOrganization(name: String!): Organization!
     setOrganizationMember(email: String!, role: OrganizationRole!, organizationId: ID): OrganizationMember!
     removeOrganizationMember(userId: ID!, organizationId: ID): Boolean!
+    createOrganizationInvite(email: String!, role: OrganizationRole!, organizationId: ID): CreatedOrganizationInvite!
+    revokeOrganizationInvite(id: ID!): Boolean!
+    acceptOrganizationInvite(token: String!): Organization!
     createDataset(name: String!, dataJson: String!): Dataset!
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
     updateMetaAppSettings(appId: String!, appSecret: String): AppSettings!
     updateAlertRules(input: AlertRulesInput!): AlertRules!
-    startMetaOAuth: String!
-    connectMeta(accessToken: String!): MetaConnection!
+    startMetaOAuth(organizationId: ID): String!
+    connectMeta(accessToken: String!, organizationId: ID): MetaConnection!
+    disconnectMeta(organizationId: ID): Boolean!
     linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
+    markNotificationRead(id: ID!, read: Boolean!): Notification!
+    markAllNotificationsRead(filter: NotificationFilter): Int!
+    dismissNotification(id: ID!): Notification!
     seedDemoData: Boolean!
+    addClientExpense(clientId: ID!, input: ClientExpenseInput!): ClientExpense!
+    endClientExpense(id: ID!, endDate: String!): ClientExpense!
+    replaceClientExpense(id: ID!, input: ClientExpenseInput!): ClientExpense!
+    upsertProductSetting(clientId: ID!, input: ProductSettingInput!): ProductSetting!
+    setClientBusinessDefaults(clientId: ID!, input: ClientBusinessDefaultsInput!): ClientBusinessDefaults!
   }
 `;

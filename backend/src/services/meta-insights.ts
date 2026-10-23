@@ -41,10 +41,10 @@ async function graphPages<T>(first: URL, token: string): Promise<T[]> {
   return rows;
 }
 
-// One agency system-user token reads every client ad account shared with the agency's Business portfolio.
-async function agencyToken(): Promise<string> {
-  const connection = await prisma.metaConnection.findUnique({ where: { id: 'agency' } });
-  if (!connection) throw new Error('Meta is not connected yet: an admin must connect Meta in Settings');
+// Each organization's own token reads the ad accounts shared with it. There is no shared fallback.
+async function organizationToken(organizationId: string): Promise<string> {
+  const connection = await prisma.metaConnection.findUnique({ where: { organizationId } });
+  if (!connection) throw new Error('Meta is not connected yet: an owner or admin must connect Meta for this organization in Settings');
   return decryptSecret(connection.encryptedAccessToken);
 }
 
@@ -55,11 +55,13 @@ const actionValue = (list: MetaAction[] | undefined, type: string) => list?.find
  * Results use the ad sets' own attribution settings, the same numbers Ads Manager shows by default.
  */
 export async function fetchDailyInsights(integrationId: string, since: string, until: string): Promise<MetaDay[]> {
-  const integration = await prisma.integration.findUniqueOrThrow({ where: { id: integrationId } });
+  const integration = await prisma.integration.findUniqueOrThrow({
+    where: { id: integrationId }, include: { client: { select: { organizationId: true } } },
+  });
   const rows = await graphPages<InsightRow>(graphUrl(`${integration.sourceAccountId}/insights`, {
     level: 'account', time_increment: '1', fields: INSIGHT_FIELDS,
     time_range: JSON.stringify({ since, until }), use_unified_attribution_setting: 'true',
-  }), await agencyToken());
+  }), await organizationToken(integration.client.organizationId));
   return rows.map(row => ({ date: row.date_start, currency: row.account_currency, values: {
     spend: row.spend, impressions: row.impressions, clicks: row.clicks,
     linkClicks: row.inline_link_clicks, reach: row.reach,
@@ -73,35 +75,36 @@ export async function fetchDailyInsights(integrationId: string, since: string, u
 }
 
 /**
- * Checks the agency token with Meta, then stores it encrypted, replacing any earlier one.
+ * Checks an organization's token with Meta, then stores it encrypted, replacing its earlier one.
  * `expiresAt` is null for system user tokens, which do not expire.
  */
-export async function saveMetaToken(accessToken: string, expiresAt: Date | null = null) {
+export async function saveMetaToken(organizationId: string, accessToken: string, expiresAt: Date | null = null) {
   const { name } = await graphGet<{ name: string }>(graphUrl('me', { fields: 'name' }), accessToken);
   const data = { encryptedAccessToken: encryptSecret(accessToken), name, expiresAt };
   return prisma.metaConnection.upsert({
-    where: { id: 'agency' }, create: data, update: data,
+    where: { organizationId }, create: { organizationId, ...data }, update: data,
     select: { name: true, updatedAt: true, expiresAt: true },
   });
 }
 
-/** Every ad account the agency token can read, each marked with the client it is already linked to. */
-export async function listMetaAdAccounts() {
+/** Every ad account the organization's token can read, marked with the organization's client it is linked to. */
+export async function listMetaAdAccounts(organizationId: string) {
   const accounts = await graphPages<{ id: string; name: string; currency: string; timezone_name: string }>(
-    graphUrl('me/adaccounts', { fields: 'name,currency,timezone_name', limit: '100' }), await agencyToken());
+    graphUrl('me/adaccounts', { fields: 'name,currency,timezone_name', limit: '100' }), await organizationToken(organizationId));
+  // Links in other organizations stay hidden; linking such an account fails as already linked.
   const linked = new Map((await prisma.integration.findMany({
-    where: { platform: 'meta_ads', sourceAccountId: { in: accounts.map(account => account.id) } },
+    where: { platform: 'meta_ads', sourceAccountId: { in: accounts.map(account => account.id) }, client: { organizationId } },
     select: { sourceAccountId: true, clientId: true },
   })).map(row => [row.sourceAccountId, row.clientId]));
   return accounts.map(account => ({ id: account.id, name: account.name, currency: account.currency,
     timezone: account.timezone_name, linkedClientId: linked.get(account.id) ?? null }));
 }
 
-/** Links an ad account the agency token can read to one client, with Meta's timezone and currency. */
-export async function linkMetaAdAccount(clientId: string, adAccountId: string) {
+/** Links an ad account the client's organization token can read to the client, with Meta's timezone and currency. */
+export async function linkMetaAdAccount({ id: clientId, organizationId }: { id: string; organizationId: string }, adAccountId: string) {
   if (!/^act_\d+$/.test(adAccountId)) return badInput('Ad account ID must look like act_123456789');
   const account = await graphGet<{ currency: string; timezone_name: string }>(
-    graphUrl(adAccountId, { fields: 'currency,timezone_name' }), await agencyToken());
+    graphUrl(adAccountId, { fields: 'currency,timezone_name' }), await organizationToken(organizationId));
   const sourceTimezone = timezone(account.timezone_name);
   const where = { platform_sourceAccountId: { platform: 'meta_ads', sourceAccountId: adAccountId } };
   const existing = await prisma.integration.findUnique({ where });

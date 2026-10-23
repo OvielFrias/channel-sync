@@ -1,7 +1,17 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
-import { GET_META_CONNECTION, CONNECT_META, GET_META_AD_ACCOUNTS, START_META_OAUTH } from '../lib/graphql';
+import {
+  CONNECT_META,
+  DISCONNECT_META,
+  GET_ALL_INTEGRATIONS,
+  GET_INTEGRATIONS,
+  GET_META_AD_ACCOUNTS,
+  GET_META_CONNECTION,
+  START_META_OAUTH,
+} from '../lib/graphql';
 import type { MetaAdAccount, MetaConnection } from '../types';
+import { useOrganization } from '@/context/OrganizationContext';
+import { ConfirmRemoveDialog } from '@/components/ConfirmRemoveDialog';
 import { metaTokenExpiry } from '@/lib/meta-connection';
 import { ROUTES } from '@/lib/routes';
 import { cn } from '@/lib/utils';
@@ -13,22 +23,29 @@ import { Section } from '@/components/ui/section';
 import { StatusDot } from '@/components/ui/status-dot';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
-// Admin-only: the agency's Meta connection. Connect with Facebook is the usual path; a pasted
-// system-user token is the advanced option. Tokens are write-only: the server checks them with
-// Meta, stores them encrypted, and never returns them.
+// For OWNERs and ADMINs of the selected organization: its own Meta connection. Connect with
+// Facebook is the usual path; a pasted system-user token is the advanced option. Tokens are
+// write-only: the server checks them with Meta, stores them encrypted, and never returns them.
 export function MetaConnectionSection({ title = 'Connection' }: { title?: string }) {
   const [token, setToken] = useState('');
   const [tokenOpen, setTokenOpen] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const { organizationId } = useOrganization();
+  const variables = { organizationId };
 
-  const { data, refetch } = useQuery<{ metaConnection: MetaConnection }>(GET_META_CONNECTION);
+  const { data, refetch } = useQuery<{ metaConnection: MetaConnection }>(GET_META_CONNECTION, { variables });
   const connection = data?.metaConnection;
   const { data: accountsData, error: accountsError, loading: accountsLoading } = useQuery<{ metaAdAccounts: MetaAdAccount[] }>(
     GET_META_AD_ACCOUNTS,
-    { skip: !connection?.connected },
+    { variables, skip: !connection?.connected },
   );
+  // Every Meta integration's status follows the connection, so the connection lists refresh too.
   const [connectMeta, { loading }] = useMutation(CONNECT_META, {
-    refetchQueries: [GET_META_AD_ACCOUNTS],
+    refetchQueries: [GET_META_AD_ACCOUNTS, GET_ALL_INTEGRATIONS, GET_INTEGRATIONS],
+  });
+  const [disconnectMeta] = useMutation(DISCONNECT_META, {
+    refetchQueries: [GET_META_CONNECTION, GET_ALL_INTEGRATIONS, GET_INTEGRATIONS],
   });
   const [startOAuth, { loading: starting }] = useMutation<{ startMetaOAuth: string }>(START_META_OAUTH);
   const accounts = accountsData?.metaAdAccounts ?? [];
@@ -36,7 +53,7 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
   const connectWithFacebook = async () => {
     setStatus(null);
     try {
-      const res = await startOAuth();
+      const res = await startOAuth({ variables });
       if (res.data?.startMetaOAuth) window.location.assign(res.data.startMetaOAuth);
     } catch (err) {
       setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
@@ -48,7 +65,7 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
     if (!token.trim()) return;
     try {
       setStatus('Checking the token with Meta…');
-      await connectMeta({ variables: { accessToken: token.trim() } });
+      await connectMeta({ variables: { accessToken: token.trim(), organizationId } });
       setToken('');
       setTokenOpen(false);
       setStatus(null);
@@ -67,10 +84,17 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
     <Section
       title={title}
       action={
-        connection?.connected && !expiry ? (
-          <Button variant="outline" size="sm" onClick={() => void connectWithFacebook()} disabled={starting}>
-            {facebookLabel}
-          </Button>
+        connection?.connected ? (
+          <div className="flex gap-2">
+            {!expiry && (
+              <Button variant="outline" size="sm" onClick={() => void connectWithFacebook()} disabled={starting}>
+                {facebookLabel}
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={() => setConfirmDisconnect(true)}>
+              Disconnect
+            </Button>
+          </div>
         ) : undefined
       }
     >
@@ -87,7 +111,7 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
         </p>
       ) : (
         <p className="mb-3 text-sm text-muted-foreground">
-          Sign in with the Facebook account that manages the agency&apos;s ad accounts (ads_read).
+          Sign in with the Facebook account that manages this organization&apos;s ad accounts (ads_read).
           Connect with Facebook needs the App ID and App Secret in{' '}
           <Link href={ROUTES.metaApp} className="text-foreground underline-offset-4 hover:underline">
             Settings → Meta app
@@ -151,6 +175,21 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
       )}
 
       {accountsError && <p className="mb-3 text-sm text-destructive">{accountsError.message}</p>}
+
+      {confirmDisconnect && (
+        <ConfirmRemoveDialog
+          title="Disconnect Meta?"
+          notes={[
+            'The stored token is deleted. Linked ad accounts stay linked, but nothing syncs until Meta is connected again.',
+          ]}
+          confirmLabel="Disconnect"
+          onConfirm={async () => {
+            await disconnectMeta({ variables });
+            setConfirmDisconnect(false);
+          }}
+          onClose={() => setConfirmDisconnect(false)}
+        />
+      )}
 
       {connection?.connected && accounts.length > 0 && (
         <div className="max-h-48 overflow-y-auto [scrollbar-width:thin]">

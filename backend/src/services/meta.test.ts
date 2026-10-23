@@ -125,7 +125,7 @@ test('connectMeta checks the token with Meta, stores it encrypted, and never ret
   assert.equal(await prisma.metaConnection.count(), 0);
 
   assert.deepEqual((await connect(TOKEN)).data.connectMeta, { connected: true, name: 'ChannelSync Reader' });
-  const stored = await prisma.metaConnection.findUniqueOrThrow({ where: { id: 'agency' } });
+  const stored = await prisma.metaConnection.findUniqueOrThrow({ where: { organizationId: 'org-move-fwd' } });
   assert.notEqual(stored.encryptedAccessToken, TOKEN);
   assert.equal(decryptSecret(stored.encryptedAccessToken), TOKEN);
   const status = await request('query { metaConnection { connected name updatedAt } }', 'admin');
@@ -218,14 +218,17 @@ test('users outside the organization cannot link its clients or sync their accou
   assert.equal((await sync('outsider')).errors[0].extensions.code, 'FORBIDDEN');
 });
 
-test('a self-signed-up user who owns an organization still cannot point the agency token at their own client', async () => {
+// Since Meta connections are per organization, a self-signed-up owner may link through their own
+// organization's connection only. Without one they link nothing, and another organization's token
+// is never used for their client.
+test('a self-signed-up user who owns an organization still cannot point another organization\'s token at their own client', async () => {
   const org = await request('mutation { createOrganization(name: "Stranger Co") { id } }', 'outsider');
   assert.equal(org.errors, undefined);
   const client = await request(`mutation { createClient(name: "Mine", reportingTimezone: "UTC", organizationId: "${org.data.createOrganization.id}") { id } }`, 'outsider');
   assert.equal(client.errors, undefined);
   const before = requests.length;
-  assert.equal((await link(client.data.createClient.id, 'act_456', 'outsider')).errors[0].extensions.code, 'FORBIDDEN');
-  assert.equal(requests.length, before); // refused before the token is ever used
+  assert.match((await link(client.data.createClient.id, 'act_456', 'outsider')).errors[0].message, /Meta is not connected yet/);
+  assert.equal(requests.length, before); // refused before any token is ever used
   assert.equal(await prisma.integration.count({ where: { sourceAccountId: 'act_456' } }), 0);
 });
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Server side of the main-branch API deploy (.github/workflows/deploy.yml).
+# Server side of the main-branch deploy of the API and frontend (.github/workflows/deploy.yml).
 #
 # The deploy SSH key is restricted to this script in ~/.ssh/authorized_keys:
 #   restrict,command="sh ~/channelsync/scripts/deploy-api.sh" ssh-ed25519 AAAA... channelsync-deploy
@@ -7,8 +7,8 @@
 # The copy that runs is the one already on the server, from the previous deploy.
 #
 # Steps: back up the database, unpack the new code over ~/channelsync (keeping
-# .env.production and .production-state), rebuild and restart the API, and wait
-# for its healthcheck. If the new release fails to start, the previous release is
+# .env, .env.production and .production-state), rebuild and restart the API and
+# frontend, and wait for their healthchecks. If the new release fails to start, the previous release is
 # put back. Migrations the new release already applied are not undone; the backup
 # taken first is the way back for data.
 set -eu
@@ -41,23 +41,26 @@ production() { sh "$APP/scripts/production.sh" "$@"; }
 echo "Backing up the database before $commit"
 production exec -T backend node scripts/production-backup.mjs "/data/backups/before-$commit.db"
 
-release() {
+release() (
+  # The images copy these files in and run as a non-root user, so code must stay world-readable.
+  umask 022
   staging="$RELEASES/staging"
-  rm -rf "$staging" && mkdir -p "$staging"
-  tar -xzf "$RELEASES/$1.tar.gz" -C "$staging"
+  rm -rf "$staging" && mkdir -p "$staging" && tar -xzf "$RELEASES/$1.tar.gz" -C "$staging" || exit 1
   # Tracked folders are mirrored so deleted files go too (a stale source file breaks the build).
   # Top-level files are copied over, which leaves .env.production and .production-state alone.
+  # Called from an `if`, where set -e is off, so every step is chained explicitly.
   for dir in "$staging"/*/ "$staging"/.github/; do
-    if [ -d "$dir" ]; then rsync -a --delete "$dir" "$APP/$(basename "$dir")/"; fi
+    if [ -d "$dir" ]; then rsync -a --delete "$dir" "$APP/$(basename "$dir")/" || exit 1; fi
   done
-  find "$staging" -maxdepth 1 -type f -exec cp -p {} "$APP/" \;
-  production build backend
-  production up -d --wait backend caddy
-}
+  find "$staging" -maxdepth 1 -type f -exec cp -p {} "$APP/" \; \
+    && production build backend frontend \
+    && production up -d --wait backend frontend caddy
+)
 
 echo "Deploying $commit"
 if release "$commit"; then
   printf '%s\n' "$commit" > "$RELEASES/current"
+  printf '%s\n' "$commit" > "$APP/DEPLOYED_COMMIT"
 else
   echo "Release $commit failed to start" >&2
   if [ -n "$previous" ] && [ -f "$RELEASES/$previous.tar.gz" ]; then

@@ -7,6 +7,7 @@ import {
   Plug,
   Terminal,
   TrendingUp,
+  UserPlus,
   Users,
 } from 'lucide-react';
 
@@ -22,6 +23,9 @@ export const ROUTES = {
   connections: '/settings/connections',
   metaApp: '/settings/meta',
   presentation: '/settings/presentation',
+  members: '/settings/members',
+  /** Invite links: /invite#<token>. The token stays in the fragment, out of server logs. */
+  invite: '/invite',
   /** Legacy alias; renders Settings → Connections. */
   integrations: '/integrations',
   developer: '/developer',
@@ -35,6 +39,8 @@ export interface NavItem {
   alert?: boolean;
   /** Platform admins only; hidden from everyone else. */
   adminOnly?: boolean;
+  /** OWNERs and ADMINs of the selected organization only. */
+  managerOnly?: boolean;
 }
 
 export const NAV_ITEMS: NavItem[] = [
@@ -85,6 +91,13 @@ export const SETTINGS_NAV_ITEMS: NavItem[] = [
     adminOnly: true,
   },
   {
+    label: 'Members',
+    icon: UserPlus,
+    href: ROUTES.members,
+    match: (p) => p === ROUTES.members,
+    managerOnly: true,
+  },
+  {
     label: 'Presentation',
     icon: MonitorPlay,
     href: ROUTES.presentation,
@@ -93,8 +106,10 @@ export const SETTINGS_NAV_ITEMS: NavItem[] = [
 ];
 
 /** The settings sections this user can open. */
-export function settingsNavItems(isAdmin: boolean): NavItem[] {
-  return SETTINGS_NAV_ITEMS.filter((item) => isAdmin || !item.adminOnly);
+export function settingsNavItems(isAdmin: boolean, managesOrganization = false): NavItem[] {
+  return SETTINGS_NAV_ITEMS.filter(
+    (item) => (isAdmin || !item.adminOnly) && (managesOrganization || !item.managerOnly),
+  );
 }
 
 /** True when `path` is any settings section or legacy alias. */

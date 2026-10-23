@@ -2,10 +2,12 @@ import { useEffect } from 'react';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { useDemoMode } from '@/context/DemoModeContext';
 import { RulesProvider } from '@/context/RulesContext';
-import { isLoginPath, loginRedirectUrl, validateSafeNextPath } from '@/lib/routes';
+import { OrganizationProvider } from '@/context/OrganizationContext';
+import { ROUTES, isLoginPath, loginRedirectUrl, validateSafeNextPath } from '@/lib/routes';
 import { replaceNavigate, useRoute } from '@/lib/router';
 import { AppShell } from '@/components/AppShell';
 import { LoginPage } from '@/components/LoginPage';
+import { InvitePage } from '@/components/InvitePage';
 import { OverviewView } from '@/components/views/OverviewView';
 import { ClientAccountsView } from '@/components/views/ClientAccountsView';
 import { ClientDetailView } from '@/components/views/ClientDetailView';
@@ -81,9 +83,11 @@ export function ApplicationRouter() {
   const { path } = useRoute();
   // An expired session routes exactly like a signed-out one: back to /login.
   const status = session === 'expired' ? 'unauthenticated' : session;
+  // Invite links work signed in or out, so they skip the login redirects.
+  const invite = path === ROUTES.invite;
 
   useEffect(() => {
-    if (status === 'loading') return;
+    if (status === 'loading' || invite) return;
 
     if (status === 'authenticated' && isLoginPath(path)) {
       const next = validateSafeNextPath(new URLSearchParams(window.location.search).get('next'));
@@ -95,10 +99,14 @@ export function ApplicationRouter() {
       const returnTo = `${path}${window.location.search}`;
       replaceNavigate(loginRedirectUrl(returnTo));
     }
-  }, [status, path]);
+  }, [status, path, invite]);
 
   if (status === 'loading') {
     return <AuthLoadingBoundary />;
+  }
+
+  if (invite) {
+    return <InvitePage />;
   }
 
   if (status === 'unauthenticated' && !isLoginPath(path)) {
@@ -124,7 +132,9 @@ export default function App() {
   return (
     <AuthProvider>
       <RulesProvider>
-        <ApplicationRouter />
+        <OrganizationProvider>
+          <ApplicationRouter />
+        </OrganizationProvider>
       </RulesProvider>
     </AuthProvider>
   );

@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { ChevronDown, Plus } from 'lucide-react';
-import { GET_ALL_INTEGRATIONS, GET_CLIENTS, GET_META_CONNECTION, GET_ORGANIZATIONS, GET_SHOPIFY_SETUP } from '@/lib/graphql';
+import { GET_ALL_INTEGRATIONS, GET_CLIENTS, GET_META_CONNECTION, GET_ORGANIZATIONS } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
+import { useOrganization } from '@/context/OrganizationContext';
 import { navigate, replaceNavigate } from '@/lib/router';
 import { ROUTES } from '@/lib/routes';
 import { metaTokenExpiry } from '@/lib/meta-connection';
 import { managesOrganization } from '@/lib/removal';
 import { cn } from '@/lib/utils';
-import type { Client, Integration, MetaConnection, Organization, ShopifySetup } from '@/types';
+import type { Client, Integration, MetaConnection, Organization } from '@/types';
 import { Button } from '@/components/ui/button';
 import { MetaConnectionSection } from '@/components/MetaConnectionSection';
 import { ConnectPlatformDialog } from '@/components/views/clients/connect-platform-dialog';
@@ -89,28 +90,24 @@ export function ConnectionsView() {
   const [banner, setBanner] = useState<Banner | null>(bannerFromLocation);
   const handledReturn = useRef(false);
 
-  const { data: clientsData, error: clientsError } = useQuery<{
+  const { organization, organizationId, loading: organizationLoading, manages } = useOrganization();
+  const { data: clientsData, loading: clientsLoading, error: clientsError } = useQuery<{
     clients: Client[];
-  }>(GET_CLIENTS, { variables: { limit: 500 } });
+  }>(GET_CLIENTS, { variables: { organizationId, limit: 500 }, skip: organizationLoading });
   const {
     data: integrationsData,
     loading: integrationsLoading,
     error: integrationsError,
     refetch: refetchIntegrations,
-  } = useQuery<{ allIntegrations: Integration[] }>(GET_ALL_INTEGRATIONS);
+  } = useQuery<{ allIntegrations: Integration[] }>(GET_ALL_INTEGRATIONS, {
+    variables: { organizationId },
+    skip: organizationLoading,
+  });
 
   const { data: orgsData } = useQuery<{ organizations: Organization[] }>(GET_ORGANIZATIONS);
-  const {
-    data: metaData,
-    loading: metaLoading,
-  } = useQuery<{ metaConnection: MetaConnection }>(GET_META_CONNECTION, {
-    skip: !isAdmin,
-  });
-  const {
-    data: shopifyData,
-    loading: shopifyLoading,
-  } = useQuery<{ shopifySetup: ShopifySetup }>(GET_SHOPIFY_SETUP, {
-    skip: !isAdmin,
+  const { data: metaData } = useQuery<{ metaConnection: MetaConnection }>(GET_META_CONNECTION, {
+    variables: { organizationId },
+    skip: !manages,
   });
 
   const clients = clientsData?.clients ?? [];
@@ -142,22 +139,11 @@ export function ConnectionsView() {
     replaceNavigate(ROUTES.connections);
   }, [refetchIntegrations]);
 
+  const needsAction = integrations.filter(
+    (integration) => integration.connectionStatus !== 'connected',
+  ).length;
+  const allConnected = integrations.length > 0 && needsAction === 0;
   const metaExpiring = metaTokenExpiry(metaData?.metaConnection) !== null;
-  const metaConnected = metaData?.metaConnection?.connected ?? false;
-  const shopifyConfigured = shopifyData?.shopifySetup.platformAppConfigured ?? false;
-  const agencyConfigured = metaConnected && shopifyConfigured;
-  const agencyLoading = metaLoading || shopifyLoading;
-  const agencyStatus = !isAdmin
-    ? 'Only admins can change the agency accounts.'
-    : agencyLoading
-      ? 'Checking agency accounts…'
-      : !metaConnected && !shopifyConfigured
-        ? 'Meta not connected · Shopify app not configured'
-        : !metaConnected
-          ? 'Meta not connected · Shopify app configured'
-          : !shopifyConfigured
-            ? 'Meta connected · Shopify app not configured'
-            : 'Meta connected · Shopify app configured';
   const organizationOf = new Map(clients.map((client) => [client.id, client.organizationId]));
   const canRemove = (integration: Integration) =>
     managesOrganization(orgsData?.organizations, organizationOf.get(integration.clientId));
@@ -198,7 +184,7 @@ export function ConnectionsView() {
             the client detail page.
           </p>
         </div>
-        {isAdmin && (
+        {(isAdmin || manages) && (
           <Button size="sm" onClick={() => setDialog({})}>
             <Plus className="size-4" />
             Add connection
@@ -237,16 +223,22 @@ export function ConnectionsView() {
         canRemove={canRemove}
       />
 
-      <details open={!agencyConfigured || metaExpiring} className="group rounded-xl border bg-card">
+      <details open={!allConnected || metaExpiring} className="group rounded-xl border bg-card">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
           <span className="min-w-0">
             <span className="block text-sm font-medium">Agency setup</span>
             <span className="block text-xs text-muted-foreground">
-              {agencyLoading
-                ? 'Checking agency accounts…'
-                : metaExpiring
-                  ? 'The Meta token needs reconnecting.'
-                  : agencyStatus}
+              {integrationsLoading && !integrationsData
+                ? 'Checking agency connections…'
+                : integrationsLoading || clientsLoading
+                  ? 'Loading connections…'
+                  : metaExpiring
+                    ? 'The Meta token needs reconnecting.'
+                    : allConnected
+                      ? 'All connections are ready.'
+                    : integrations.length === 0
+                      ? 'Connect the agency accounts used for every client.'
+                      : `${needsAction} connection${needsAction === 1 ? '' : 's'} need action.`}
             </span>
           </span>
           <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
@@ -254,13 +246,13 @@ export function ConnectionsView() {
 
         <div className="grid gap-5 border-t px-4 py-4 lg:grid-cols-2">
           <div className="min-w-0">
-            {isAdmin ? (
-              <MetaConnectionSection title="Meta agency token" />
+            {manages ? (
+              <MetaConnectionSection title={`Meta connection for ${organization?.name ?? 'this organization'}`} />
             ) : (
               <div>
-                <h3 className="text-[0.9375rem] font-semibold">Meta agency token</h3>
+                <h3 className="text-[0.9375rem] font-semibold">Meta connection</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Only admins can connect the agency Meta token and link client ad accounts.
+                  Only owners and admins of this organization can connect Meta and link client ad accounts.
                 </p>
               </div>
             )}

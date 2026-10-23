@@ -45,6 +45,11 @@ await prisma.user.createMany({ data: [
   { id: 'admin', email: 'admin@example.test', passwordHash: 'x', role: 'ADMIN' },
   { id: 'member', email: 'member@example.test', passwordHash: 'x' },
 ] });
+// Meta connections belong to an organization; its OWNERs and ADMINs connect it.
+await prisma.organizationMembership.createMany({ data: [
+  { userId: 'admin', organizationId: 'org-move-fwd', role: 'OWNER' },
+  { userId: 'member', organizationId: 'org-move-fwd', role: 'ANALYST' },
+] });
 
 async function request(query: string, userId: string | null) {
   const response = await server.executeOperation({ query }, {
@@ -56,10 +61,10 @@ async function request(query: string, userId: string | null) {
 const SAVE_APP = 'mutation { updateMetaAppSettings(appId: "123456789012345", appSecret: "app-secret-value") { hasMetaAppSecret } }';
 const callback = (params: Record<string, string>) =>
   realFetch(`${oauthBase}/meta/callback?${new URLSearchParams(params)}`, { redirect: 'manual' });
-const newState = (now?: number) => createMetaState('admin', now);
+const newState = (now?: number) => createMetaState('admin', 'org-move-fwd', now);
 const STATE_ERROR = 'https://app.example.test/settings/connections?meta=error&reason=state';
 const storedToken = async () => {
-  const row = await prisma.metaConnection.findUnique({ where: { id: 'agency' } });
+  const row = await prisma.metaConnection.findUnique({ where: { organizationId: 'org-move-fwd' } });
   return row && { ...row, token: decryptSecret(row.encryptedAccessToken) };
 };
 
@@ -88,7 +93,7 @@ beforeEach(() => {
 });
 afterEach(() => { globalThis.fetch = realFetch; });
 
-test('startMetaOAuth is admin-only and needs the app credentials first', async () => {
+test('startMetaOAuth is for organization OWNERs and ADMINs and needs the app credentials first', async () => {
   const START = 'mutation { startMetaOAuth }';
   assert.equal((await request(START, null)).errors[0].extensions.code, 'UNAUTHENTICATED');
   assert.equal((await request(START, 'member')).errors[0].extensions.code, 'FORBIDDEN');
@@ -103,6 +108,7 @@ test('startMetaOAuth is admin-only and needs the app credentials first', async (
   assert.equal(url.searchParams.get('response_type'), 'code');
   const stored = await prisma.metaOAuthState.findUnique({ where: { stateHash: hashToken(url.searchParams.get('state')!) } });
   assert.equal(stored?.userId, 'admin');
+  assert.equal(stored?.organizationId, 'org-move-fwd');
   assert.ok(stored!.expiresAt.getTime() - Date.now() <= 10 * 60_000);
   // Only the hash is kept, so a database read does not hand out usable states.
   assert.equal(await prisma.metaOAuthState.count({ where: { stateHash: url.searchParams.get('state')! } }), 0);
@@ -122,12 +128,14 @@ test('an unknown, expired or replayed state is rejected before any Graph call', 
   assert.equal((await callback({ code: 'abc', state: expired })).headers.get('location'), STATE_ERROR);
   assert.equal(await prisma.metaOAuthState.count({ where: { stateHash: hashToken(expired) } }), 0);
 
-  // An admin demoted after starting the flow cannot finish it.
+  // A manager demoted after starting the flow cannot finish it. Since connections are per
+  // organization, demotion means losing OWNER or ADMIN in the organization being connected.
   const demoted = await newState();
-  await prisma.user.update({ where: { id: 'admin' }, data: { role: 'USER' } });
+  const membership = { userId_organizationId: { userId: 'admin', organizationId: 'org-move-fwd' } };
+  await prisma.organizationMembership.update({ where: membership, data: { role: 'ANALYST' } });
   try {
     assert.equal((await callback({ code: 'abc', state: demoted })).headers.get('location'), STATE_ERROR);
-  } finally { await prisma.user.update({ where: { id: 'admin' }, data: { role: 'ADMIN' } }); }
+  } finally { await prisma.organizationMembership.update({ where: membership, data: { role: 'OWNER' } }); }
 
   assert.equal(graphCalls.length, 0);
   assert.equal(await storedToken(), null);
@@ -151,7 +159,7 @@ test('a state works once: replaying it, even with a different code, is rejected'
   const results = await Promise.all([callback({ code: 'a', state: raced }), callback({ code: 'b', state: raced })]);
   assert.deepEqual(results.map(r => r.headers.get('location')!.endsWith('meta=connected')).sort(), [false, true]);
 
-  await prisma.metaConnection.delete({ where: { id: 'agency' } });
+  await prisma.metaConnection.delete({ where: { organizationId: 'org-move-fwd' } });
 });
 
 test('a successful callback stores the long-lived token encrypted, with its expiry', async () => {
@@ -196,7 +204,7 @@ test('a Graph error redirects with an error flag and leaves the stored connectio
   assert.ok(!location.includes('SECRET-DETAIL'));
   assert.deepEqual(await storedToken(), kept);
 
-  await prisma.metaConnection.delete({ where: { id: 'agency' } });
+  await prisma.metaConnection.delete({ where: { organizationId: 'org-move-fwd' } });
   assert.equal((await callback({ code: 'bad-code', state: await newState() })).headers.get('location'),
     'https://app.example.test/settings/connections?meta=error&reason=exchange');
   assert.equal(await storedToken(), null);
