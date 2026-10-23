@@ -31,6 +31,9 @@ vi.mock('@/components/views/SettingsView', () => ({
 vi.mock('@/components/views/DeveloperView', () => ({
   DeveloperView: () => <div data-testid="developer-view">Developer</div>,
 }));
+vi.mock('@/components/views/CFOView', () => ({
+  CFOView: () => <div data-testid="cfo-view">CFO</div>,
+}));
 
 vi.mock('@/components/LoginPage', () => ({
   LoginPage: () => <div data-testid="login-page">Login</div>,

@@ -12,6 +12,7 @@ import { TrendsView } from '@/components/views/TrendsView';
 import { AlertsView } from '@/components/views/AlertsView';
 import { SettingsView } from '@/components/views/SettingsView';
 import { DeveloperView } from '@/components/views/DeveloperView';
+import { CFOView } from '@/components/views/CFOView';
 import { Skeleton } from '@/components/ui/skeleton';
 
 /**
@@ -51,6 +52,8 @@ function CurrentView() {
     case 'math-lab':
     case 'access':
       return <DeveloperView />;
+    case 'cfo':
+      return <CFOView />;
     default:
       return <OverviewView />;
   }

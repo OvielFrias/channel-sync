@@ -1,6 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import {
   BellRing,
+  DollarSign,
   LayoutDashboard,
   Plug,
   Terminal,
@@ -16,6 +17,7 @@ export const ROUTES = {
   clientDetail: (id: string) => `/clients/${id}`,
   trends: '/trends',
   alerts: '/alerts',
+  cfo: '/cfo',
   settings: '/settings',
   connections: '/settings/connections',
   /** Legacy alias; renders Settings → Connections. */
@@ -46,6 +48,12 @@ export const NAV_ITEMS: NavItem[] = [
     href: ROUTES.alerts,
     match: (p) => p === ROUTES.alerts || p === '/rules',
     alert: true,
+  },
+  {
+    label: 'CFO',
+    icon: DollarSign,
+    href: ROUTES.cfo,
+    match: (p) => p === ROUTES.cfo,
   },
 ];
 
