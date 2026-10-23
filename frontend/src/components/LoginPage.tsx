@@ -45,12 +45,12 @@ export function LoginPage() {
   };
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4">
-      <section className="w-full max-w-sm py-12">
+    <main className="flex min-h-screen items-center justify-center bg-canvas px-4 py-12">
+      <section className="w-full max-w-sm rounded-xl bg-background px-6 py-8 shadow-xs ring-1 ring-border sm:px-8">
         <div className="mb-8 space-y-4 text-center">
           <div className="flex justify-center">
             <span className="flex items-center gap-2.5">
-              <span aria-hidden className="size-3 rounded-[3px] bg-foreground" />
+              <span aria-hidden className="size-3 rounded-[3px] bg-primary" />
               <span className="text-lg font-semibold tracking-tight">ChannelSync</span>
             </span>
           </div>

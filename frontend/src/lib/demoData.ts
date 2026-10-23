@@ -5,7 +5,7 @@
 import type {
   AnalysisJob, AppSettings, Client, ClientNote, ClientOverview, ClientOverviewDay, ClientOverviewSummary,
   ClientOverviewTotals, Dataset, Integration, MetaAdAccount, MetaAdsInsight, MetaConnection, Metric, Organization,
-  ShopifyInventoryPage, ShopifyOrder, ShopifySetup,
+  ShopifyInventoryPage, ShopifyOrder, ShopifySetup, ThresholdRules,
 } from '@/types';
 
 const ORG_ID = 'demo-org';
@@ -251,6 +251,22 @@ export const demoMetaConnection = (now = Date.now()): MetaConnection => ({
 export const demoAppSettings: AppSettings = {
   metaAppId: '100000000000000', hasMetaAppSecret: true, metaRedirectUri: 'https://api.example.com/oauth/meta/callback',
 };
+
+export const demoAlertRules: ThresholdRules = { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 };
+
+// Admin directory sample: the presenter plus two analysts with a few client assignments.
+export interface DemoUserSummary {
+  id: string;
+  email: string;
+  role: 'USER' | 'ADMIN';
+  clientIds: string[];
+}
+
+export const demoUsers: DemoUserSummary[] = [
+  { id: 'demo-presenter', email: 'presenter@example.com', role: 'ADMIN', clientIds: [] },
+  { id: 'demo-analyst-1', email: 'analyst.one@example.com', role: 'USER', clientIds: [demoClients[0].id, demoClients[1].id] },
+  { id: 'demo-analyst-2', email: 'analyst.two@example.com', role: 'USER', clientIds: [demoClients[2].id] },
+];
 
 export const demoShopifySetup: ShopifySetup = {
   platformAppConfigured: true, oauthPublicUrl: 'https://api.example.com', appUrl: 'https://api.example.com/shopify',

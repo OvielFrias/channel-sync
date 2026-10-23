@@ -1,100 +1,61 @@
-import type { AlertItem, HealthStatus, ThresholdRules } from '@/types';
+import type { AlertItem, ThresholdRules } from '@/types';
 import type { ClientHealthItem } from '@/lib/client-health';
 import { formatCurrency } from '@/lib/utils';
-import { StatusDot } from '@/components/ui/status-dot';
 
-/** Derived rule-based alerts, newest-first by severity (bad, warn, good, system). */
+const SEVERITY_ORDER: Record<AlertItem['severity'], number> = { bad: 0, warn: 1 };
+
+/** One alert per breached rule per client, bad first, then warn; ties keep client-name order. */
 export function buildAlerts(items: ClientHealthItem[], rules: ThresholdRules): AlertItem[] {
   const alerts: AlertItem[] = [];
 
-  for (const item of items) {
-    const { client, summary, health } = item;
-    if (health.status === 'bad') {
-      const merStr = summary.totals.mer != null ? `${summary.totals.mer.toFixed(2)}x` : '—';
-      const cpaStr =
-        summary.totals.blendedCpa != null ? formatCurrency(summary.totals.blendedCpa, 2) : '—';
-      const msg =
-        health.reasons.length > 0
-          ? health.reasons.join(' · ')
-          : `MER dropped to ${merStr} (CPA: ${cpaStr}). Breached ceiling of ${formatCurrency(rules.cpaCeiling)}.`;
+  for (const { client, summary, health } of items) {
+    // Clients without spend or revenue cannot breach a performance rule.
+    if (health.noData) continue;
 
+    const { mer, blendedCpa } = summary.totals;
+    const lastDataAt = summary.lastDataAt;
+
+    if (health.breaches.mer && mer != null) {
       alerts.push({
-        id: `bad-${client.id}`,
-        title: 'MER / CPA alert',
+        id: `mer:${client.id}:${mer.toFixed(2)}:${rules.merFloor.toFixed(1)}`,
+        clientId: client.id,
         clientName: client.name,
-        time: '12m ago',
+        title: 'MER below floor',
+        message: `${mer.toFixed(2)}x vs ${rules.merFloor.toFixed(1)}x floor`,
         severity: 'bad',
-        message: msg,
+        lastDataAt,
       });
-    } else if (health.status === 'warn') {
-      const msg =
-        health.reasons.length > 0
-          ? health.reasons.join(' · ')
-          : 'MER down vs previous period.';
+    }
 
+    if (health.breaches.cpa && blendedCpa != null) {
       alerts.push({
-        id: `warn-${client.id}`,
-        title: 'MER drop alert',
+        id: `cpa:${client.id}:${blendedCpa.toFixed(2)}:${rules.cpaCeiling}`,
+        clientId: client.id,
         clientName: client.name,
-        time: '45m ago',
-        severity: 'warn',
-        message: msg,
+        title: 'CPA above ceiling',
+        message: `${formatCurrency(blendedCpa, 2)} vs ${formatCurrency(rules.cpaCeiling)} ceiling`,
+        severity: 'bad',
+        lastDataAt,
       });
-    } else {
-      const merDisplay =
-        summary.totals.mer != null
-          ? `${summary.totals.mer.toFixed(2)}x MER (blended ROAS)`
-          : 'target efficiency';
+    }
+
+    if (health.breaches.merDrop && health.merChangePct != null) {
+      const dropPct = Math.round(Math.abs(health.merChangePct));
       alerts.push({
-        id: `good-${client.id}`,
-        title: 'Target metrics achieved',
+        id: `mer-drop:${client.id}:${dropPct}:${rules.roasDrop}`,
+        clientId: client.id,
         clientName: client.name,
-        time: '2h ago',
-        severity: 'good',
-        message: health.noData
-          ? 'No channel data in this range.'
-          : `Campaign efficiency steady at ${merDisplay}. Spend pace on target.`,
+        title: 'MER dropped',
+        message: `Down ${dropPct}% vs previous period`,
+        severity: 'warn',
+        lastDataAt,
       });
     }
   }
 
-  alerts.push({
-    id: 'system-shopify-sync',
-    title: 'Shopify connector sync healthy',
-    clientName: 'Integration',
-    time: 'Just now',
-    severity: 'good',
-    message: 'Orders and revenue metrics verified across connected client stores.',
-  });
-
-  return alerts;
-}
-
-const SEVERITY_STATUS: Record<AlertItem['severity'], HealthStatus> = {
-  bad: 'bad',
-  warn: 'warn',
-  good: 'stable',
-};
-
-/** Alert rows on a hairline-divided list; callers provide the section heading. */
-export function AlertFeed({ alerts }: { alerts: AlertItem[] }) {
-  return (
-    <ul className="divide-y">
-      {alerts.map((alert) => (
-        <li key={alert.id} className="flex items-start justify-between gap-4 py-2 first:pt-0 last:pb-0">
-          <div className="flex min-w-0 items-start gap-2.5">
-            <StatusDot status={SEVERITY_STATUS[alert.severity]} dotOnly className="mt-0.5 shrink-0" />
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium">{alert.title}</p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">{alert.clientName}</span> ·{' '}
-                {alert.message}
-              </p>
-            </div>
-          </div>
-          <span className="shrink-0 text-xs text-muted-foreground">{alert.time}</span>
-        </li>
-      ))}
-    </ul>
+  return alerts.sort(
+    (a, b) =>
+      SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
+      a.clientName.localeCompare(b.clientName),
   );
 }

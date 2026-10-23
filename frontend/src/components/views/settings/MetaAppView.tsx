@@ -1,11 +1,14 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { GET_APP_SETTINGS, UPDATE_META_APP_SETTINGS } from '@/lib/graphql';
+import { ROUTES } from '@/lib/routes';
 import type { AppSettings } from '@/types';
 import { cn } from '@/lib/utils';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Link } from '@/components/ui/link';
 import { Section } from '@/components/ui/section';
 import { Skeleton } from '@/components/ui/skeleton';
 import { CopyButton } from '@/components/views/integrations/ShopifyAppPanel';
@@ -26,6 +29,12 @@ export function MetaAppView() {
   const appId = appIdDraft ?? settings?.metaAppId ?? '';
   const [appSecret, setAppSecret] = useState('');
   const [status, setStatus] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const appIdSaved = settings?.metaAppId ?? null;
+  const configured = Boolean(appIdSaved && settings?.hasMetaAppSecret);
+  const missingCredentials = [
+    !appIdSaved && 'App ID',
+    !settings?.hasMetaAppSecret && 'App Secret',
+  ].filter((value): value is string => Boolean(value));
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -47,7 +56,7 @@ export function MetaAppView() {
   return (
     <>
       <div className="space-y-1">
-        <h2 className="text-lg font-semibold tracking-tight">Meta app</h2>
+        <h2 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Meta app</h2>
         <p className="text-xs text-muted-foreground sm:text-sm">
           The Facebook app used by Connect with Facebook on the Connections page. Find these values
           in the Meta for Developers dashboard under App settings → Basic.
@@ -55,6 +64,39 @@ export function MetaAppView() {
       </div>
 
       {error && <p className="text-sm text-destructive">Could not load the Meta app: {error.message}</p>}
+
+      {!error &&
+        (loading && !settings ? (
+          <Skeleton className="h-12 w-full" />
+        ) : (
+          <div
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md border px-3 py-2.5 text-sm',
+              configured
+                ? 'border-success/40 bg-success/10'
+                : 'border-warning/40 bg-warning/10',
+            )}
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Badge variant={configured ? 'success' : 'warning'}>
+                {configured ? 'Configured' : 'Not configured'}
+              </Badge>
+              <span className={configured ? 'text-muted-foreground' : 'text-warning'}>
+                {configured
+                  ? `App ID ${appIdSaved}`
+                  : `Add the ${missingCredentials.join(' and ')} below. Connect with Facebook won't work until this is saved.`}
+              </span>
+            </div>
+            {configured && (
+              <Link
+                href={ROUTES.connections}
+                className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+              >
+                Next: connect the agency Meta account
+              </Link>
+            )}
+          </div>
+        ))}
 
       <Section title="App credentials">
         {loading && !settings ? (

@@ -24,7 +24,7 @@ vi.mock('@apollo/client/react', async () => {
   const actual = await vi.importActual<typeof import('@apollo/client/react')>('@apollo/client/react');
   return {
     ...actual,
-    useQuery: () => ({ data: { clients: [], allIntegrations: [] } }),
+    useQuery: () => ({ data: undefined, loading: false, error: undefined }),
     useMutation: () => [vi.fn(), { loading: false }],
   };
 });

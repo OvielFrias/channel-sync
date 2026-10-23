@@ -285,7 +285,7 @@ export function MathLabView() {
                           <TableCell
                             key={j}
                             className={cn(
-                              'text-right font-mono text-xs tabular-nums',
+                              'text-right text-xs tabular-nums',
                               markovResult.states[j] === markovResult.nextFromLast && 'font-semibold'
                             )}
                             style={{

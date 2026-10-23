@@ -9,7 +9,7 @@ export function PresentationView() {
   return (
     <>
       <div className="space-y-1">
-        <h2 className="text-lg font-semibold tracking-tight">Presentation</h2>
+        <h2 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Presentation</h2>
         <p className="text-xs text-muted-foreground sm:text-sm">
           Show ChannelSync to someone without showing real client data.
         </p>

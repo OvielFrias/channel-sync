@@ -3,19 +3,13 @@ import { Bell, Check } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
 import { useClientsHealth } from '@/lib/use-clients-health';
+import { ROUTES } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import { buildAlerts } from '@/components/AlertsFeed';
 import { Link } from '@/components/ui/link';
 import { StatusDot } from '@/components/ui/status-dot';
-import type { AlertItem, HealthStatus } from '@/types';
 
-const SEVERITY_STATUS: Record<AlertItem['severity'], HealthStatus> = {
-  bad: 'bad',
-  warn: 'warn',
-  good: 'stable',
-};
-
-/** Bell + panel mirroring the Alerts feed, derived from the same rules evaluation. */
+/** Bell + panel mirroring the Alerts page, derived from the same rule evaluation. */
 export function NotificationCenter() {
   const [open, setOpen] = useState(false);
   const [readIds, setReadIds] = useState<string[]>([]);
@@ -23,15 +17,16 @@ export function NotificationCenter() {
   const { rules } = useRules();
   const { items } = useClientsHealth('30d', { skip: !isLoggedIn });
 
-  const notifications = useMemo(
-    () => buildAlerts(items, rules),
-    [items, rules],
-  );
+  const notifications = useMemo(() => buildAlerts(items, rules), [items, rules]);
   const unreadCount = notifications.filter((n) => !readIds.includes(n.id)).length;
 
   const markRead = (id: string) =>
     setReadIds((current) => (current.includes(id) ? current : [...current, id]));
   const markAllRead = () => setReadIds(notifications.map((n) => n.id));
+  const openAlert = (id: string) => {
+    markRead(id);
+    setOpen(false);
+  };
 
   return (
     <div className="relative">
@@ -44,7 +39,7 @@ export function NotificationCenter() {
       >
         <Bell className="size-4" />
         {unreadCount > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 text-[9px] font-medium tabular-nums text-background">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-medium tabular-nums text-primary-foreground">
             {unreadCount}
           </span>
         )}
@@ -69,46 +64,51 @@ export function NotificationCenter() {
                   <span className="text-xs font-normal text-muted-foreground"> · {unreadCount} unread</span>
                 )}
               </h2>
-              <button
-                type="button"
-                onClick={markAllRead}
-                className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <Check className="size-3.5" /> Mark all read
-              </button>
+              {notifications.length > 0 && (
+                <button
+                  type="button"
+                  onClick={markAllRead}
+                  className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  <Check className="size-3.5" /> Mark all read
+                </button>
+              )}
             </div>
-            <ul className="-mx-3 divide-y">
-              {notifications.map((notification) => {
-                const isRead = readIds.includes(notification.id);
-                return (
-                  <li key={notification.id}>
-                    <button
-                      type="button"
-                      onClick={() => markRead(notification.id)}
-                      className={cn(
-                        'flex w-full items-start justify-between gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/50',
-                        isRead && 'opacity-50',
-                      )}
-                    >
-                      <div className="flex min-w-0 items-start gap-2.5">
-                        <StatusDot status={SEVERITY_STATUS[notification.severity]} dotOnly className="mt-0.5 shrink-0" />
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium">{notification.title}</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
+            {notifications.length === 0 ? (
+              <p className="px-3 py-5 text-center text-xs text-muted-foreground">
+                Nothing needs attention.
+              </p>
+            ) : (
+              <ul className="-mx-3 divide-y">
+                {notifications.map((notification) => {
+                  const isRead = readIds.includes(notification.id);
+                  return (
+                    <li key={notification.id}>
+                      <Link
+                        href={ROUTES.clientDetail(notification.clientId)}
+                        onClick={() => openAlert(notification.id)}
+                        className={cn(
+                          'flex w-full items-start gap-2.5 px-3 py-2.5 transition-colors hover:bg-muted/50',
+                          isRead && 'opacity-50',
+                        )}
+                      >
+                        <StatusDot status={notification.severity} dotOnly className="mt-0.5 shrink-0" />
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium">{notification.title}</span>
+                          <span className="mt-0.5 block text-xs text-muted-foreground">
                             <span className="font-medium text-foreground">{notification.clientName}</span> ·{' '}
                             {notification.message}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="shrink-0 text-xs text-muted-foreground">{notification.time}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                          </span>
+                        </span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
             <div className="border-t pt-2">
               <Link
-                href="/alerts"
+                href={ROUTES.alerts}
                 onClick={() => setOpen(false)}
                 className="text-xs text-accent-blue underline-offset-4 hover:underline"
               >

@@ -7,13 +7,16 @@ export {
   formatMoney,
   platformLabel,
   isLowStock,
+  needsConnectionSetup,
   LOW_STOCK_THRESHOLD,
   connectionBadgeVariant,
   connectionLabel,
+  connectionStateLabel,
   CONNECTION_COPY,
 } from './channel-utils';
 export {
   ChannelStatusCard,
+  StoredDataNotice,
   StatusNote,
   AccountSelector,
   EmptyPlatformPrompt,

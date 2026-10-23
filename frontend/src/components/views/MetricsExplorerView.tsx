@@ -36,13 +36,48 @@ function unscale(valueScaled: string, scale: number): string {
   return `${whole}.${frac}`;
 }
 
+interface MetricOption {
+  key: string;
+  platform: 'shopify' | 'meta_ads';
+  label: string;
+  granularity: string;
+  currency: string;
+  attributionKey: string;
+}
+
+/** Every metric key the pipeline writes, grouped by the platform that produces it. */
+const METRIC_OPTIONS: MetricOption[] = [
+  { key: 'ad_spend', platform: 'meta_ads', label: 'ad_spend (Meta - Money)', granularity: 'day', currency: 'USD', attributionKey: 'none' },
+  { key: 'conversion_value', platform: 'meta_ads', label: 'conversion_value (Meta - Money)', granularity: 'day', currency: 'USD', attributionKey: 'purchase:7d-click:1d-view:impression-time' },
+  { key: 'conversions', platform: 'meta_ads', label: 'conversions (Meta - Decimal count)', granularity: 'day', currency: 'USD', attributionKey: 'purchase:7d-click:1d-view:impression-time' },
+  { key: 'impressions', platform: 'meta_ads', label: 'impressions (Meta - Integer count)', granularity: 'day', currency: '', attributionKey: 'none' },
+  { key: 'clicks', platform: 'meta_ads', label: 'clicks (Meta - Integer count)', granularity: 'day', currency: '', attributionKey: 'none' },
+  { key: 'order_revenue', platform: 'shopify', label: 'order_revenue (Shopify - Money)', granularity: 'event', currency: 'USD', attributionKey: 'none' },
+  { key: 'order_count', platform: 'shopify', label: 'order_count (Shopify - Integer count)', granularity: 'event', currency: '', attributionKey: 'none' },
+  { key: 'discount_amount', platform: 'shopify', label: 'discount_amount (Shopify - Money)', granularity: 'event', currency: 'USD', attributionKey: 'none' },
+  { key: 'refund_amount', platform: 'shopify', label: 'refund_amount (Shopify - Money)', granularity: 'event', currency: 'USD', attributionKey: 'none' },
+];
+
+function metricOption(key: string, platform: string): MetricOption | undefined {
+  return METRIC_OPTIONS.find((option) => option.key === key && option.platform === platform)
+    ?? METRIC_OPTIONS.find((option) => option.platform === platform);
+}
+
+/** Default metric (and its granularity, currency and attribution) for a platform. */
+function firstSelection(platform: string) {
+  const first = METRIC_OPTIONS.find((option) => option.platform === platform);
+  return {
+    key: first?.key ?? '',
+    granularity: first?.granularity ?? 'day',
+    currency: first?.currency ?? 'USD',
+    attributionKey: first?.attributionKey ?? 'none',
+  };
+}
+
 export function MetricsExplorerView() {
   const [selectedClientId, setSelectedClientId] = useState('');
   const [selectedIntegrationId, setSelectedIntegrationId] = useState('');
-  const [metricKey, setMetricKey] = useState('ad_spend');
-  const [granularity, setGranularity] = useState('day');
-  const [attributionKey, setAttributionKey] = useState('none');
-  const [currency, setCurrency] = useState('USD');
+  const [metricSelection, setMetricSelection] = useState(firstSelection(''));
   const [isMock, setIsMock] = useState(false);
 
   const [from, setFrom] = useState(() => iso(-30));
@@ -58,35 +93,35 @@ export function MetricsExplorerView() {
   });
   const integrations = intData?.integrations ?? [];
   const effectiveIntegrationId = selectedIntegrationId || (integrations[0]?.id ?? '');
+  const integration = integrations.find((item) => item.id === effectiveIntegrationId);
+  const platform = integration?.platform ?? '';
+  const metricOptions = METRIC_OPTIONS.filter((option) => option.platform === platform);
+  const selectionIsValid = metricOptions.some((option) => option.key === metricSelection.key);
+  // A metric key belongs to one platform, so a different integration falls back
+  // to that platform's first key (and its matching defaults) during render.
+  const activeMetricKey = selectionIsValid ? metricSelection.key : metricOptions[0]?.key;
+  const metricKey = activeMetricKey ?? '';
+  const granularity = selectionIsValid ? metricSelection.granularity : (metricOptions[0]?.granularity ?? 'day');
+  const currency = selectionIsValid ? metricSelection.currency : (metricOptions[0]?.currency ?? 'USD');
+  const attributionKey = selectionIsValid
+    ? metricSelection.attributionKey
+    : (metricOptions[0]?.attributionKey ?? 'none');
 
   const handleMetricKeyChange = (key: string) => {
-    setMetricKey(key);
-    if (key === 'impressions' || key === 'clicks' || key === 'order_count') {
-      setCurrency('');
-    } else {
-      setCurrency('USD');
-    }
-
-    if (key === 'conversions' || key === 'conversion_value') {
-      setAttributionKey('purchase:7d-click:1d-view:impression-time');
-    } else {
-      setAttributionKey('none');
-    }
-
-    if (key === 'order_revenue' || key === 'order_count' || key === 'discount_amount' || key === 'refund_amount') {
-      setGranularity('event');
-    } else {
-      setGranularity('day');
-    }
+    const option = metricOption(key, platform);
+    if (!option) return;
+    setMetricSelection({
+      key: option.key,
+      granularity: option.granularity,
+      currency: option.currency,
+      attributionKey: option.attributionKey,
+    });
   };
 
   const resetFilters = () => {
     setSelectedClientId('');
     setSelectedIntegrationId('');
-    setMetricKey('ad_spend');
-    setGranularity('day');
-    setAttributionKey('none');
-    setCurrency('USD');
+    setMetricSelection(firstSelection(platform));
     setIsMock(false);
     setFrom(iso(-30));
     setTo(iso(1));
@@ -109,7 +144,7 @@ export function MetricsExplorerView() {
       isMock,
       limit: 100,
     },
-    skip: !effectiveIntegrationId,
+    skip: !effectiveIntegrationId || !metricKey,
     fetchPolicy: 'network-only',
   });
 
@@ -132,6 +167,9 @@ export function MetricsExplorerView() {
                 onChange={(e) => {
                   setSelectedClientId(e.target.value);
                   setSelectedIntegrationId('');
+                  // The new client's integrations load next; fall back to the
+                  // first valid key for whichever platform comes back.
+                  setMetricSelection((current) => ({ ...current, key: '' }));
                 }}
               >
                 {clients.map((c) => (
@@ -147,7 +185,12 @@ export function MetricsExplorerView() {
               <Select
                 id="metric-integration"
                 value={effectiveIntegrationId}
-                onChange={(e) => setSelectedIntegrationId(e.target.value)}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  const next = integrations.find((item) => item.id === id);
+                  setSelectedIntegrationId(id);
+                  setMetricSelection(firstSelection(next?.platform ?? ''));
+                }}
               >
                 {integrations.map((i) => (
                   <option key={i.id} value={i.id}>
@@ -163,16 +206,19 @@ export function MetricsExplorerView() {
                 id="metric-key"
                 value={metricKey}
                 onChange={(e) => handleMetricKeyChange(e.target.value)}
+                disabled={metricOptions.length === 0}
               >
-                <option value="ad_spend">ad_spend (Meta - Money)</option>
-                <option value="order_revenue">order_revenue (Shopify - Money)</option>
-                <option value="conversion_value">conversion_value (Meta - Money)</option>
-                <option value="conversions">conversions (Meta - Decimal Count)</option>
-                <option value="impressions">impressions (Meta - Integer Count)</option>
-                <option value="clicks">clicks (Meta - Integer Count)</option>
-                <option value="discount_amount">discount_amount (Shopify - Money)</option>
-                <option value="order_count">order_count (Shopify - Integer Count)</option>
-                <option value="refund_amount">refund_amount (Shopify - Money)</option>
+                {metricOptions.length === 0 ? (
+                  <option value="">
+                    {integration ? 'No metric keys for this platform' : 'Select an integration first'}
+                  </option>
+                ) : (
+                  metricOptions.map((option) => (
+                    <option key={option.key} value={option.key}>
+                      {option.label}
+                    </option>
+                  ))
+                )}
               </Select>
             </div>
 
@@ -182,7 +228,9 @@ export function MetricsExplorerView() {
                 <Input
                   id="metric-granularity"
                   value={granularity}
-                  onChange={(e) => setGranularity(e.target.value)}
+                  onChange={(e) =>
+                    setMetricSelection((current) => ({ ...current, granularity: e.target.value }))
+                  }
                   placeholder="day | event"
                 />
               </div>
@@ -191,7 +239,9 @@ export function MetricsExplorerView() {
                 <Input
                   id="metric-currency"
                   value={currency}
-                  onChange={(e) => setCurrency(e.target.value)}
+                  onChange={(e) =>
+                    setMetricSelection((current) => ({ ...current, currency: e.target.value }))
+                  }
                   placeholder="USD"
                 />
               </div>
@@ -202,7 +252,9 @@ export function MetricsExplorerView() {
               <Input
                 id="metric-attribution"
                 value={attributionKey}
-                onChange={(e) => setAttributionKey(e.target.value)}
+                onChange={(e) =>
+                  setMetricSelection((current) => ({ ...current, attributionKey: e.target.value }))
+                }
               />
             </div>
 
@@ -264,7 +316,7 @@ export function MetricsExplorerView() {
         ) : metrics.length === 0 ? (
           <EmptyState
             title="No metrics found"
-            description="No observations match these parameters. Try toggling isMock fixtures or syncing data first."
+            description="No observations match these parameters. Check the metric key and date range, or sync this connection first."
           />
         ) : (
           <Table>
@@ -289,7 +341,7 @@ export function MetricsExplorerView() {
                     {new Date(m.periodStart).toLocaleDateString()}{' '}
                     {new Date(m.periodStart).toLocaleTimeString()}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-sm font-medium tabular-nums">
+                  <TableCell className="text-right text-sm font-medium tabular-nums">
                     {m.unit === 'money'
                       ? formatCurrency(Number(unscale(m.valueScaled, m.scale)), 2)
                       : unscale(m.valueScaled, m.scale)}
@@ -300,10 +352,10 @@ export function MetricsExplorerView() {
                   <TableCell className="hidden text-xs text-muted-foreground sm:table-cell">
                     {m.granularity}
                   </TableCell>
-                  <TableCell className="hidden text-right font-mono text-xs tabular-nums text-muted-foreground md:table-cell">
+                  <TableCell className="hidden text-right text-xs tabular-nums text-muted-foreground md:table-cell">
                     {m.valueScaled}
                   </TableCell>
-                  <TableCell className="hidden text-center font-mono text-xs tabular-nums text-muted-foreground md:table-cell">
+                  <TableCell className="hidden text-center text-xs tabular-nums text-muted-foreground md:table-cell">
                     {m.scale}
                   </TableCell>
                   <TableCell className="hidden font-mono text-xs text-muted-foreground lg:table-cell">

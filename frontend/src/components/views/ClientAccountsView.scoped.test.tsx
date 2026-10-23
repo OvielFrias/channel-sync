@@ -18,7 +18,7 @@ vi.mock('@apollo/client/react', async () => {
 });
 
 vi.mock('@/context/RulesContext', () => ({
-  useRules: () => ({ rules: { roasDrop: 20, cpaCeiling: 35, stockDays: 14 } }),
+  useRules: () => ({ rules: { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 } }),
 }));
 
 describe('ClientAccountsView scoped access', () => {

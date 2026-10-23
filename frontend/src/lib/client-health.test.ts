@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateHealth, MER_FLOOR } from './client-health';
+import { evaluateHealth, healthLabel } from './client-health';
 import type { ClientOverviewTotals, ThresholdRules } from '@/types';
 
 const defaultRules: ThresholdRules = {
   roasDrop: 20,
+  merFloor: 2,
   cpaCeiling: 35,
   stockDays: 14,
 };
@@ -30,8 +31,17 @@ function makeTotals(overrides: Partial<ClientOverviewTotals> = {}): ClientOvervi
 }
 
 describe('evaluateHealth', () => {
-  it('exports MER_FLOOR as 2', () => {
-    expect(MER_FLOOR).toBe(2);
+  it('uses the MER floor from the rules', () => {
+    const summary = { totals: makeTotals({ mer: 2.5 }), previousTotals: makeTotals({ mer: 2.5 }) };
+    expect(evaluateHealth(summary, defaultRules).status).toBe('stable');
+    expect(evaluateHealth(summary, { ...defaultRules, merFloor: 3 }).status).toBe('bad');
+  });
+
+  it('labels statuses for display, with No data taking precedence', () => {
+    expect(healthLabel({ status: 'bad', noData: false })).toBe('Needs attention');
+    expect(healthLabel({ status: 'warn', noData: false })).toBe('Warning');
+    expect(healthLabel({ status: 'stable', noData: false })).toBe('On track');
+    expect(healthLabel({ status: 'stable', noData: true })).toBe('No data');
   });
 
   it('returns stable with noData: true and specific reason when spend and revenue are 0', () => {

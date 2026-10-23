@@ -3,6 +3,7 @@ import { Pencil, Plus, Trash2 } from 'lucide-react';
 import type { ClientNote } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Section } from '@/components/ui/section';
+import { NOTE_TYPE_LABEL } from './note-types';
 
 export interface NotesTabProps {
   notes: ClientNote[];
@@ -10,12 +11,6 @@ export interface NotesTabProps {
   onEditNote: (note: ClientNote) => void;
   onDeleteNote: (id: string) => void;
 }
-
-const NOTE_TYPE_LABEL: Record<ClientNote['type'], string> = {
-  PROMO: 'Promo',
-  SITE_TEST: 'Site test',
-  OTHER: 'Other',
-};
 
 export function NotesTab({
   notes,

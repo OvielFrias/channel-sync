@@ -1,33 +1,25 @@
 import { ChevronRight, Megaphone, Plus, ShoppingBag } from 'lucide-react';
-import { formatCurrency } from '@/lib/utils';
+import { cn, formatCurrency } from '@/lib/utils';
+import { formatAgo, isStale } from '@/lib/relative-time';
 import type { ClientNote, ClientOverview, Integration } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Section } from '@/components/ui/section';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TrendOverlayChart, type DailyPoint } from '@/components/TrendOverlayChart';
-import { shortAccountLabel } from '@/components/views/clients/channels';
+import {
+  connectionStateLabel,
+  shortAccountLabel,
+} from '@/components/views/clients/channels';
+import { NOTE_TYPE_LABEL } from './note-types';
 
 export interface OverviewTabProps {
   overview: ClientOverview;
   notes: ClientNote[];
   integrations: Integration[];
+  /** Period of the data, e.g. "Last 30 days"; keeps the table label in step with the range control. */
+  rangeLabel?: string;
   onSelectTab: (tab: string) => void;
   onAddNote?: () => void;
-}
-
-function formatRelativeTime(dateStr: string | null | undefined): string {
-  if (!dateStr) return 'No data yet';
-  const time = new Date(dateStr.length === 10 ? `${dateStr}T00:00:00Z` : dateStr).getTime();
-  if (isNaN(time)) return dateStr;
-  const now = Date.now();
-  const diffSec = Math.floor((now - time) / 1000);
-  if (diffSec < 60) return 'Updated just now';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `Updated ${diffMin}m ago`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `Updated ${diffHour}h ago`;
-  const diffDay = Math.floor(diffHour / 24);
-  return `Updated ${diffDay}d ago`;
 }
 
 function formatDateLabel(dateStr: string) {
@@ -42,6 +34,7 @@ export function OverviewTab({
   overview,
   notes,
   integrations,
+  rangeLabel,
   onSelectTab,
   onAddNote,
 }: OverviewTabProps) {
@@ -62,13 +55,18 @@ export function OverviewTab({
       return end >= todayIso;
     })
     .slice(0, 3);
-  const displayNotes = activeOrUpcomingNotes.length > 0 ? activeOrUpcomingNotes : notes.slice(0, 3);
+  const hasActiveNotes = activeOrUpcomingNotes.length > 0;
+  // No active note? Fall back to the latest three so the panel never looks empty
+  // while old context exists, and label the section honestly.
+  const displayNotes = hasActiveNotes
+    ? activeOrUpcomingNotes
+    : [...notes].reverse().slice(0, 3);
 
   // Integration map for short labels
   const integrationMap = new Map(integrations.map((i) => [i.id, i]));
 
   return (
-    <div className="flex flex-col gap-6 lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:gap-8">
+    <div className="flex flex-col gap-6 lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:gap-6">
       {/* Left Column (2/3) */}
       <div className="flex min-w-0 flex-col gap-5 lg:min-h-0 lg:overflow-y-auto">
         <Section
@@ -89,7 +87,10 @@ export function OverviewTab({
           />
         </Section>
 
-        <Section title="Daily metrics" description={`${overview.days.length} days`}>
+        <Section
+          title="Daily metrics"
+          description={rangeLabel ?? `${overview.days.length} days`}
+        >
           <div className="max-h-72 overflow-y-auto">
             <Table className="text-xs [&_td]:px-3 [&_td]:py-2 [&_th]:h-8 [&_th]:px-3">
               <TableHeader className="sticky top-0 bg-background shadow-xs">
@@ -99,27 +100,32 @@ export function OverviewTab({
                   <TableHead className="text-right">Revenue</TableHead>
                   <TableHead className="text-right">MER</TableHead>
                   <TableHead className="text-right">Orders</TableHead>
+                  <TableHead className="text-right">Blended CPA</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {[...overview.days].reverse().map((day) => {
                   const mer = day.spend > 0 ? (day.revenue / day.spend).toFixed(2) : null;
+                  const cpa = day.orders > 0 ? day.spend / day.orders : null;
                   return (
                     <TableRow key={day.date}>
                       <TableCell className="whitespace-nowrap font-medium">
                         {formatDateLabel(day.date)}
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      <TableCell className="text-right tabular-nums text-muted-foreground">
                         {formatCurrency(day.spend, 2)}
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">
+                      <TableCell className="text-right tabular-nums">
                         {formatCurrency(day.revenue, 2)}
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">
+                      <TableCell className="text-right tabular-nums">
                         {mer != null ? `${mer}x` : '—'}
                       </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                      <TableCell className="text-right tabular-nums text-muted-foreground">
                         {day.orders}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-muted-foreground">
+                        {cpa != null ? formatCurrency(cpa, 2) : '—'}
                       </TableCell>
                     </TableRow>
                   );
@@ -131,7 +137,7 @@ export function OverviewTab({
       </div>
 
       {/* Right Column (1/3) */}
-      <aside className="flex min-w-0 flex-col gap-5 lg:min-h-0 lg:border-l lg:pl-8 lg:overflow-y-auto">
+      <aside className="flex min-w-0 flex-col gap-5 lg:min-h-0 lg:overflow-y-auto lg:rounded-xl lg:bg-canvas/70 lg:p-5 [scrollbar-width:thin]">
         {/* Channel Breakdown */}
         <Section
           title="Channel breakdown"
@@ -147,6 +153,9 @@ export function OverviewTab({
                 const isShopify = chan.platform === 'shopify';
                 const isMeta = chan.platform === 'meta_ads';
                 const targetTab = isShopify ? 'orders' : isMeta ? 'ads' : 'overview';
+                const stateLabel = intg ? connectionStateLabel(intg.connectionStatus) : null;
+                const needsSetup = intg ? intg.connectionStatus !== 'connected' : false;
+                const updatedAt = formatAgo(chan.lastDataAt);
 
                 const totalMetric = isShopify ? overview.totals.revenue : overview.totals.spend;
                 const chanMetric = isShopify ? chan.revenue : chan.spend;
@@ -174,7 +183,7 @@ export function OverviewTab({
                     </div>
 
                     <div className="flex items-baseline justify-between text-xs">
-                      <span className="font-mono font-medium">
+                      <span className="font-medium tabular-nums">
                         {isShopify ? (
                           <>
                             {formatCurrency(chan.revenue)}{' '}
@@ -187,15 +196,32 @@ export function OverviewTab({
                           </>
                         )}
                       </span>
-                      <span className="text-[11px] text-muted-foreground">
-                        {formatRelativeTime(chan.lastDataAt)}
+                      <span className="text-right text-[11px]">
+                        {stateLabel && (
+                          <span
+                            className={cn(
+                              'block',
+                              needsSetup ? 'text-warning' : 'text-muted-foreground',
+                            )}
+                          >
+                            {stateLabel}
+                          </span>
+                        )}
+                        <span
+                          className={cn(
+                            'block',
+                            isStale(chan.lastDataAt) ? 'text-warning' : 'text-muted-foreground',
+                          )}
+                        >
+                          {updatedAt ? `Updated ${updatedAt}` : 'No data yet'}
+                        </span>
                       </span>
                     </div>
 
                     {/* Share bar */}
-                    <div className="h-1 w-full rounded-full bg-muted overflow-hidden">
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-border/70">
                       <div
-                        className="h-full rounded-full bg-primary transition-all"
+                        className="h-full rounded-full bg-primary/55 transition-all"
                         style={{ width: `${Math.max(4, sharePct)}%` }}
                       />
                     </div>
@@ -208,7 +234,7 @@ export function OverviewTab({
 
         {/* Upcoming / active notes mini-list */}
         <Section
-          title="Active notes"
+          title={hasActiveNotes ? 'Active notes' : 'Recent notes'}
           description="Context for promo spikes and changes."
           action={
             onAddNote && (
@@ -226,7 +252,9 @@ export function OverviewTab({
               {displayNotes.map((note) => (
                 <article key={note.id} className="rounded-md border p-2.5 text-xs">
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                    <span className="font-medium text-foreground">{note.type}</span>
+                    <span className="font-medium text-foreground">
+                      {NOTE_TYPE_LABEL[note.type]}
+                    </span>
                     <span>
                       {new Date(note.startDate).toLocaleDateString()}
                       {note.endDate && ` – ${new Date(note.endDate).toLocaleDateString()}`}

@@ -1,3 +1,4 @@
+import { formatConversions } from '@/lib/utils';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,7 @@ import {
   GET_SHOPIFY_ORDERS,
 } from '@/lib/graphql';
 import type {
+  ClientOverviewDay,
   Integration,
   MetaAdsInsight,
   ShopifyInventoryItem,
@@ -68,6 +70,21 @@ function makeIntegration(overrides: Partial<Integration>): Integration {
     enabled: true,
     connectionStatus: 'connected',
     installUrl: null,
+    ...overrides,
+  };
+}
+
+function makeDay(overrides: Partial<ClientOverviewDay>): ClientOverviewDay {
+  return {
+    date: '2026-02-01',
+    spend: 100,
+    metaRevenue: 200,
+    metaConversions: 3,
+    impressions: 1000,
+    clicks: 50,
+    revenue: 400,
+    orders: 8,
+    sessions: 200,
     ...overrides,
   };
 }
@@ -171,6 +188,15 @@ describe('shortAccountLabel', () => {
         makeIntegration({ platform: 'meta_ads', sourceAccountId: '123' }),
       ),
     ).toBe('123');
+  });
+});
+
+describe('formatConversions', () => {
+  it('rounds fractional Meta conversions: one decimal below 100, whole numbers above', () => {
+    expect(formatConversions(177.737)).toBe('178');
+    expect(formatConversions(99.94)).toBe('99.9');
+    expect(formatConversions(12.34)).toBe('12.3');
+    expect(formatConversions(8)).toBe('8');
   });
 });
 
@@ -282,6 +308,49 @@ describe('OrdersTab', () => {
     await userEvent.click(btn);
     expect(mockNavigate).toHaveBeenCalledWith('/settings/connections');
   });
+
+  it('shows stored daily orders, revenue and AOV when no store connection works', () => {
+    const unregistered = makeIntegration({
+      id: 'int-unregistered',
+      sourceAccountId: 'move-fwd-brand-a.myshopify.com',
+      connectionStatus: 'not_registered',
+    });
+    const days = [
+      makeDay({ date: '2026-02-01', revenue: 400, orders: 8 }),
+      makeDay({ date: '2026-02-02', revenue: 600, orders: 10 }),
+    ];
+
+    render(
+      <OrdersTab
+        integrations={[unregistered]}
+        days={days}
+        currency="USD"
+        rangeLabel="Last 30 days"
+      />,
+    );
+
+    expect(
+      screen.getByText(/Order-level detail needs a working store connection\. Daily totals below are from the last sync\./),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Not registered')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Daily totals' })).toBeInTheDocument();
+    expect(screen.getByText('Last 30 days · from the last sync')).toBeInTheDocument();
+
+    // No disabled sync control left floating above the notice.
+    expect(screen.queryByRole('button', { name: 'Sync orders' })).not.toBeInTheDocument();
+
+    // Daily table: newest day first, with AOV derived from revenue / orders.
+    expect(screen.getByRole('columnheader', { name: 'Orders' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'AOV' })).toBeInTheDocument();
+    expect(screen.getByText('$600.00')).toBeInTheDocument();
+    expect(screen.getByText('$60.00')).toBeInTheDocument();
+
+    const rows = screen.getAllByRole('row');
+    const feb2 = rows.findIndex((row) => row.textContent?.includes('Feb 2'));
+    const feb1 = rows.findIndex((row) => row.textContent?.includes('Feb 1'));
+    expect(feb2).toBeLessThan(feb1);
+    expect(ordersCalls).toHaveLength(0);
+  });
 });
 
 describe('InventoryTab', () => {
@@ -367,6 +436,24 @@ describe('InventoryTab', () => {
     expect(screen.getByText('Normal Stock Hoodie')).toBeInTheDocument();
     expect(screen.queryByText('Low Stock Cap')).not.toBeInTheDocument();
   });
+
+  it('explains that stock is live-only when the store is not registered', () => {
+    const unregistered = makeIntegration({
+      id: 'int-unregistered-stock',
+      sourceAccountId: 'move-fwd-brand-a.myshopify.com',
+      connectionStatus: 'not_registered',
+    });
+
+    render(<InventoryTab integrations={[unregistered]} />);
+
+    expect(screen.getByText('Not registered')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Stock levels are read live from Shopify and are never stored/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Register it in Settings → Connections/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Manage in Settings' })).toBeInTheDocument();
+    expect(inventoryCalls.every((call) => call.skip)).toBe(true);
+  });
 });
 
 describe('AdsTab', () => {
@@ -449,8 +536,48 @@ describe('AdsTab', () => {
     // Verify stored data row is rendered
     expect(screen.getByText('Feb 3')).toBeInTheDocument();
 
-    // Sync button must be disabled
-    const syncBtn = screen.getByRole('button', { name: 'Sync to metrics' });
-    expect(syncBtn).toBeDisabled();
+    // No unusable sync control above the notice.
+    expect(screen.queryByRole('button', { name: 'Sync to metrics' })).not.toBeInTheDocument();
+  });
+
+  it('rounds fractional Meta conversions in the stat strip and daily table', () => {
+    const intg = makeIntegration({
+      id: 'int-meta-fractional',
+      platform: 'meta_ads',
+      sourceAccountId: 'act_1092837465',
+    });
+
+    mockInsightsByIntegration['int-meta-fractional'] = [
+      {
+        date: '2026-02-03',
+        spend: 100,
+        impressions: 1000,
+        clicks: 50,
+        conversions: 177.737,
+        conversionValue: 200,
+        roas: 2,
+        cpa: 0.56,
+        isMock: false,
+      },
+      {
+        date: '2026-02-04',
+        spend: 120,
+        impressions: 1200,
+        clicks: 60,
+        conversions: 12.34,
+        conversionValue: 240,
+        roas: 2,
+        cpa: 9.72,
+        isMock: false,
+      },
+    ];
+
+    render(<AdsTab integrations={[intg]} from="2026-02-01" to="2026-02-28" />);
+
+    // 190.077 total -> whole number; each row keeps at most one decimal.
+    expect(screen.getByText('190')).toBeInTheDocument();
+    expect(screen.getByText('178')).toBeInTheDocument();
+    expect(screen.getByText('12.3')).toBeInTheDocument();
+    expect(screen.queryByText('177.737')).not.toBeInTheDocument();
   });
 });

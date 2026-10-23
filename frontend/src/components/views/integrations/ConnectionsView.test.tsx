@@ -198,6 +198,49 @@ describe('ConnectionsView', () => {
     expect(window.location.search).toBe('');
   });
 
+  it('links each client name to the client page', () => {
+    mockIntegrations = [integration({ id: 'int-connected' })];
+
+    render(<ConnectionsView />);
+
+    expect(screen.getByRole('link', { name: 'Acme' })).toHaveAttribute('href', '/clients/client-1');
+  });
+
+  it('puts needs-action rows first and filters the table to them', async () => {
+    mockClients = [
+      { id: 'client-1', name: 'Acme', reportingTimezone: 'UTC' },
+      { id: 'client-2', name: 'Beta', reportingTimezone: 'UTC' },
+    ];
+    mockIntegrations = [
+      integration({ id: 'int-beta', clientId: 'client-2', sourceAccountId: 'beta.myshopify.com' }),
+      integration({ id: 'int-acme', clientId: 'client-1' }),
+      integration({
+        id: 'int-acme-new',
+        clientId: 'client-1',
+        platform: 'meta_ads',
+        sourceAccountId: 'act_123',
+        connectionStatus: 'not_registered',
+      }),
+    ];
+    const user = userEvent.setup();
+
+    const { container } = render(<ConnectionsView />);
+
+    const rowText = () =>
+      Array.from(container.querySelectorAll('tbody tr')).map((row) => row.textContent ?? '');
+    expect(rowText()[0]).toContain('Acme');
+    expect(rowText()[0]).toContain('Not registered');
+    expect(rowText()[1]).toContain('Acme');
+    expect(rowText()[2]).toContain('Beta');
+
+    await user.click(screen.getByRole('button', { name: 'Needs action (1)' }));
+    expect(rowText()).toHaveLength(1);
+    expect(rowText()[0]).toContain('act_123');
+
+    await user.click(screen.getByRole('button', { name: 'All' }));
+    expect(rowText()).toHaveLength(3);
+  });
+
   it('offers Remove only to owners and admins of the client organization', async () => {
     mockClients = [
       { id: 'client-1', organizationId: 'org-own', name: 'Acme', reportingTimezone: 'UTC' },

@@ -30,6 +30,7 @@ import {
   AdsTab,
   InventoryTab,
   OrdersTab,
+  needsConnectionSetup,
 } from '@/components/views/clients/channels';
 import {
   ClientHeader,
@@ -45,6 +46,18 @@ import {
 const NO_CLIENTS: Client[] = [];
 const VALID_TABS = ['overview', 'orders', 'inventory', 'ads', 'notes'] as const;
 type TabKey = (typeof VALID_TABS)[number];
+
+const RANGE_DAYS: Record<DateRangePreset, number> = { '7d': 7, '30d': 30, '90d': 90 };
+
+/** Warning dot plus screen-reader text on a tab whose connection needs setup. */
+function SetupMarker({ label }: { label: string }) {
+  return (
+    <>
+      <span aria-hidden title={label} className="size-1.5 shrink-0 rounded-full bg-warning" />
+      <span className="sr-only">{label}</span>
+    </>
+  );
+}
 
 function subscribeToUrl(listener: () => void) {
   window.addEventListener('popstate', listener);
@@ -86,6 +99,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const activeRange: DateRangePreset = parseRangePreset(rawRange);
 
   const { from, to } = useMemo(() => computeDateRange(activeRange), [activeRange]);
+  const rangeDays = RANGE_DAYS[activeRange];
 
   const updateSearch = (changes: { tab?: string; range?: string }) => {
     const params = new URLSearchParams(window.location.search);
@@ -209,8 +223,9 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   // Fallback if client exists but overview hasn't returned yet
   if (!client) return null;
 
-  const hasShopify = overview?.hasShopify ?? shopifyIntegrations.some((i) => i.enabled);
-  const hasMeta = overview?.hasMeta ?? metaIntegrations.some((i) => i.enabled);
+  const shopifyNeedsSetup =
+    !integrationsQuery.loading && needsConnectionSetup(shopifyIntegrations);
+  const metaNeedsSetup = !integrationsQuery.loading && needsConnectionSetup(metaIntegrations);
 
   return (
     <Page className="gap-5 lg:h-full lg:min-h-0">
@@ -220,6 +235,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
       <ClientHeader
         client={client}
         healthStatus={healthStatus}
+        healthNoData={healthEvaluation?.noData ?? false}
         healthReasons={healthReasons}
         integrations={integrations}
         isAdmin={isAdmin}
@@ -257,33 +273,15 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="orders" className="inline-flex items-center gap-1.5">
             Orders
-            {!hasShopify && (
-              <span
-                aria-hidden
-                title="No connected Shopify stores"
-                className="size-1.5 rounded-full bg-muted-foreground/40"
-              />
-            )}
+            {shopifyNeedsSetup && <SetupMarker label="Needs Shopify connection" />}
           </TabsTrigger>
           <TabsTrigger value="inventory" className="inline-flex items-center gap-1.5">
             Inventory
-            {!hasShopify && (
-              <span
-                aria-hidden
-                title="No connected Shopify stores"
-                className="size-1.5 rounded-full bg-muted-foreground/40"
-              />
-            )}
+            {shopifyNeedsSetup && <SetupMarker label="Needs Shopify connection" />}
           </TabsTrigger>
           <TabsTrigger value="ads" className="inline-flex items-center gap-1.5">
             Ads
-            {!hasMeta && (
-              <span
-                aria-hidden
-                title="No connected Meta ad accounts"
-                className="size-1.5 rounded-full bg-muted-foreground/40"
-              />
-            )}
+            {metaNeedsSetup && <SetupMarker label="Needs Meta connection" />}
           </TabsTrigger>
           <TabsTrigger value="notes">Notes</TabsTrigger>
         </TabsList>
@@ -294,6 +292,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
               overview={overview}
               notes={notes}
               integrations={integrations}
+              rangeLabel={`Last ${rangeDays} days`}
               onSelectTab={(tab) => updateSearch({ tab })}
               onAddNote={() => setNoteDialog({ note: null })}
             />
@@ -305,7 +304,12 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         </TabsContent>
 
         <TabsContent value="orders" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <OrdersTab integrations={shopifyIntegrations} />
+          <OrdersTab
+            integrations={shopifyIntegrations}
+            days={overview?.days}
+            currency={overview?.currency ?? 'USD'}
+            rangeLabel={`Last ${rangeDays} days`}
+          />
         </TabsContent>
 
         <TabsContent value="inventory" className="mt-0 flex min-h-0 flex-1 flex-col">

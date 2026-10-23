@@ -3,13 +3,20 @@ import { useMutation, useQuery } from '@apollo/client/react';
 import { GET_SHOPIFY_ORDERS, SYNC_SHOPIFY_ORDERS } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
 import { cn } from '@/lib/utils';
-import type { Integration, ShopifyOrder, ShopifyOrderSync } from '@/types';
+import type { ClientOverviewDay, Integration, ShopifyOrder, ShopifyOrderSync } from '@/types';
 import { Button } from '@/components/ui/button';
+import { Section } from '@/components/ui/section';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatMoney, shortAccountLabel } from './channel-utils';
-import { AccountSelector, ChannelStatusCard, EmptyPlatformPrompt, StatusNote } from './shared';
+import {
+  AccountSelector,
+  ChannelStatusCard,
+  EmptyPlatformPrompt,
+  StatusNote,
+  StoredDataNotice,
+} from './shared';
 
 interface OrderWithStore extends ShopifyOrder {
   storeId?: string;
@@ -41,14 +48,7 @@ function StoreOrdersCollector({
 /**
  * Single store orders view.
  */
-function SingleStoreOrders({
-  integration,
-}: {
-  integration: Integration;
-  syncDays: number;
-  syncing: boolean;
-  onSync: (integrationId: string) => Promise<void>;
-}) {
+function SingleStoreOrders({ integration }: { integration: Integration }) {
   const connected = integration.connectionStatus === 'connected';
 
   const { data, loading, error } = useQuery<{ shopifyOrders: ShopifyOrder[] }>(
@@ -118,7 +118,7 @@ function SingleStoreOrders({
                       {(ord.financialStatus ?? 'UNPAID').toLowerCase()}
                     </span>
                   </TableCell>
-                  <TableCell className="text-right font-mono font-medium tabular-nums">
+                  <TableCell className="text-right font-medium tabular-nums">
                     {formatMoney(ord.totalPrice, ord.currency)}
                   </TableCell>
                 </TableRow>
@@ -157,9 +157,10 @@ function AllOrdersView({
   );
 
   const connected = integrations.filter((i) => i.connectionStatus === 'connected');
+  const skipped = integrations.filter((i) => i.connectionStatus !== 'connected');
 
   if (connected.length === 0) {
-    return <ChannelStatusCard integration={integrations[0]} />;
+    return integrations[0] ? <ChannelStatusCard integration={integrations[0]} /> : null;
   }
 
   const anyLoading = connected.some((intg) => storeData[intg.id]?.loading);
@@ -192,6 +193,13 @@ function AllOrdersView({
       {connected.map((intg) => (
         <StoreOrdersCollector key={intg.id} integration={intg} onData={handleData} />
       ))}
+
+      {skipped.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Not showing {skipped.map((intg) => shortAccountLabel(intg)).join(', ')} — the
+          connection needs setup.
+        </p>
+      )}
 
       {mergedOrders.length > 0 && (
         <p className="text-xs text-muted-foreground">
@@ -246,7 +254,7 @@ function AllOrdersView({
                   <TableCell className="whitespace-nowrap text-xs text-muted-foreground font-mono">
                     {ord.storeLabel}
                   </TableCell>
-                  <TableCell className="text-right font-mono font-medium tabular-nums">
+                  <TableCell className="text-right font-medium tabular-nums">
                     {formatMoney(ord.totalPrice, ord.currency)}
                   </TableCell>
                 </TableRow>
@@ -260,10 +268,84 @@ function AllOrdersView({
 }
 
 /**
+ * Daily revenue, orders and AOV kept from the last Shopify sync. Order-level
+ * rows need a live connection, but the stored daily totals still answer "how
+ * much did this client sell in the selected range".
+ */
+function StoredDailyTotals({
+  days,
+  currency,
+  rangeLabel,
+}: {
+  days: ClientOverviewDay[];
+  currency: string;
+  rangeLabel: string;
+}) {
+  const rows = [...days]
+    .filter((day) => day.orders > 0 || day.revenue > 0)
+    .reverse();
+
+  return (
+    <Section title="Daily totals" description={`${rangeLabel} · from the last sync`}>
+      {rows.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">
+          No stored daily totals for this range.
+        </p>
+      ) : (
+        <div className="max-h-[420px] overflow-y-auto rounded-md border">
+          <Table className="[&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
+            <TableHeader className="sticky top-0 bg-background z-10 shadow-xs">
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead className="text-right">Orders</TableHead>
+                <TableHead className="text-right">Revenue</TableHead>
+                <TableHead className="text-right">AOV</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((day) => (
+                <TableRow key={day.date}>
+                  <TableCell className="whitespace-nowrap font-medium">
+                    {new Date(day.date + 'T00:00:00Z').toLocaleDateString('en-US', {
+                      month: 'short',
+                      day: 'numeric',
+                      timeZone: 'UTC',
+                    })}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{day.orders}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatMoney(String(day.revenue), currency)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {day.orders > 0 ? formatMoney(String(day.revenue / day.orders), currency) : '—'}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+/**
  * OrdersTab: lists recent Shopify orders with an account selector,
  * admin sync controls in a compact toolbar, and internal scrolling.
+ * When no store connection works, the stored daily totals are still shown.
  */
-export function OrdersTab({ integrations }: { integrations: Integration[] }) {
+export function OrdersTab({
+  integrations,
+  days,
+  currency = 'USD',
+  rangeLabel,
+}: {
+  integrations: Integration[];
+  /** Daily totals from clientOverview, used when order-level data is unavailable. */
+  days?: ClientOverviewDay[];
+  currency?: string;
+  rangeLabel?: string;
+}) {
   const { isAdmin } = useAuth();
   const shopifyIntegrations = integrations.filter((i) => i.platform === 'shopify');
   const syncSelectId = useId();
@@ -286,12 +368,31 @@ export function OrdersTab({ integrations }: { integrations: Integration[] }) {
     return <EmptyPlatformPrompt platform="shopify" />;
   }
 
-  // 2. Single account awaiting install: show status card directly without query
-  if (
-    shopifyIntegrations.length === 1 &&
-    shopifyIntegrations[0].connectionStatus !== 'connected'
-  ) {
-    return <ChannelStatusCard integration={shopifyIntegrations[0]} />;
+  // 2. No working store: keep the stored daily totals visible instead of a blank tab.
+  if (!shopifyIntegrations.some((i) => i.connectionStatus === 'connected')) {
+    const connectionHint = shopifyIntegrations.every(
+      (i) => i.connectionStatus === 'awaiting_install',
+    )
+      ? 'The merchant still has to finish the Shopify install. '
+      : shopifyIntegrations.every((i) => i.connectionStatus === 'disabled')
+        ? 'This channel is turned off. '
+        : '';
+    return (
+      <div className="space-y-4">
+        <StoredDataNotice
+          integrations={shopifyIntegrations}
+          title="Showing stored daily totals"
+          message={`Order-level detail needs a working store connection. ${connectionHint}Daily totals below are from the last sync.`}
+        />
+        {days && (
+          <StoredDailyTotals
+            days={days}
+            currency={currency}
+            rangeLabel={rangeLabel ?? `${days.length} days`}
+          />
+        )}
+      </div>
+    );
   }
 
   // Build account selector options
@@ -304,6 +405,12 @@ export function OrdersTab({ integrations }: { integrations: Integration[] }) {
   ];
 
   const selectedIntegration = shopifyIntegrations.find((i) => i.id === selectedId);
+
+  // Only offer a sync when the current selection includes a connected store.
+  const hasSyncTarget =
+    selectedId === 'all'
+      ? shopifyIntegrations.some((i) => i.connectionStatus === 'connected')
+      : selectedIntegration?.connectionStatus === 'connected';
 
   const handleSync = async () => {
     try {
@@ -332,8 +439,6 @@ export function OrdersTab({ integrations }: { integrations: Integration[] }) {
     }
   };
 
-  const hasConnected = shopifyIntegrations.some((i) => i.connectionStatus === 'connected');
-
   return (
     <div className="space-y-4">
       {/* Top Toolbar */}
@@ -348,34 +453,36 @@ export function OrdersTab({ integrations }: { integrations: Integration[] }) {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor={syncSelectId} className="sr-only">
-            Days to sync
-          </label>
-          <div className="w-28">
-            <Select
-              id={syncSelectId}
-              aria-label="Days to sync"
-              value={String(syncDays)}
-              onChange={(e) => setSyncDays(Number(e.target.value))}
-              className="h-8 py-1 text-xs"
+        {hasSyncTarget && (
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor={syncSelectId} className="sr-only">
+              Days to sync
+            </label>
+            <div className="w-28">
+              <Select
+                id={syncSelectId}
+                aria-label="Days to sync"
+                value={String(syncDays)}
+                onChange={(e) => setSyncDays(Number(e.target.value))}
+                className="h-8 py-1 text-xs"
+              >
+                <option value="7">7 days</option>
+                <option value="14">14 days</option>
+                <option value="30">30 days</option>
+                <option value="60">60 days</option>
+              </Select>
+            </div>
+            <Button
+              size="sm"
+              onClick={handleSync}
+              disabled={!isAdmin || syncing}
+              title={isAdmin ? undefined : 'Admin role required to trigger sync'}
+              className="h-8 text-xs shrink-0"
             >
-              <option value="7">7 days</option>
-              <option value="14">14 days</option>
-              <option value="30">30 days</option>
-              <option value="60">60 days</option>
-            </Select>
+              {syncing ? 'Syncing…' : 'Sync orders'}
+            </Button>
           </div>
-          <Button
-            size="sm"
-            onClick={handleSync}
-            disabled={!isAdmin || syncing || !hasConnected}
-            title={isAdmin ? undefined : 'Admin role required to trigger sync'}
-            className="h-8 text-xs shrink-0"
-          >
-            {syncing ? 'Syncing…' : 'Sync orders'}
-          </Button>
-        </div>
+        )}
       </div>
 
       {syncStatus && <StatusNote tone={syncStatus.tone}>{syncStatus.text}</StatusNote>}
@@ -386,14 +493,7 @@ export function OrdersTab({ integrations }: { integrations: Integration[] }) {
       ) : selectedIntegration && selectedIntegration.connectionStatus !== 'connected' ? (
         <ChannelStatusCard integration={selectedIntegration} />
       ) : selectedIntegration ? (
-        <SingleStoreOrders
-          integration={selectedIntegration}
-          syncDays={syncDays}
-          syncing={syncing}
-          onSync={async (id) => {
-            await syncOrders({ variables: { integrationId: id, days: syncDays } });
-          }}
-        />
+        <SingleStoreOrders integration={selectedIntegration} />
       ) : null}
     </div>
   );

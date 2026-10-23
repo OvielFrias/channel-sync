@@ -1,46 +1,13 @@
 import { AlertCircle } from 'lucide-react';
-import { cn, formatCurrency } from '@/lib/utils';
+import { formatConversions, formatCurrency } from '@/lib/utils';
 import type { ClientOverview } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { StatStrip, type StatStripItem } from '@/components/ui/stat-strip';
+import { Delta, calcDelta } from '@/components/ui/delta';
 
 export interface KpiStripProps {
   overview: ClientOverview;
   onConnectPlatform?: () => void;
-}
-
-function calcDelta(curr: number | null | undefined, prev: number | null | undefined): number | null {
-  if (curr == null || prev == null || prev === 0) return null;
-  return ((curr - prev) / prev) * 100;
-}
-
-function Delta({
-  delta,
-  type = 'normal',
-}: {
-  delta: number | null;
-  type?: 'normal' | 'inverse' | 'neutral';
-}) {
-  if (delta == null || !Number.isFinite(delta)) return null;
-  const isUp = delta > 0;
-  const isDown = delta < 0;
-  if (!isUp && !isDown) {
-    return <span className="font-mono text-[11px] text-muted-foreground">0%</span>;
-  }
-
-  let color = 'text-muted-foreground';
-  if (type === 'normal') {
-    color = isUp ? 'text-success' : 'text-destructive';
-  } else if (type === 'inverse') {
-    color = isUp ? 'text-destructive' : 'text-success';
-  }
-
-  return (
-    <span className={cn('inline-flex items-center gap-0.5 font-mono text-[11px]', color)}>
-      <span>{isUp ? '↑' : '↓'}</span>
-      <span>{Math.abs(delta).toFixed(1)}%</span>
-    </span>
-  );
 }
 
 function ConnectHint({ label, onConnect }: { label: string; onConnect?: () => void }) {
@@ -102,24 +69,35 @@ export function KpiStrip({ overview, onConnectPlatform }: KpiStripProps) {
       hint: (
         <span className="flex flex-col gap-0.5">
           {hasShopify && hasMeta && merDelta != null && <Delta delta={merDelta} type="normal" />}
-          {totals.metaRoas != null && (
+          {hasMeta && totals.metaRoas != null && (
             <span className="text-[11px] text-muted-foreground">
               Meta-reported ROAS {totals.metaRoas.toFixed(1)}x
+            </span>
+          )}
+          {hasMeta && totals.metaConversions > 0 && (
+            <span className="text-[11px] text-muted-foreground">
+              {formatConversions(totals.metaConversions)} Meta conversions
             </span>
           )}
         </span>
       ),
     },
     {
+      // Blended CPA needs spend and orders, so name whichever side is missing.
       label: 'Blended CPA',
       value: !hasMeta ? (
         <ConnectHint label="Connect Meta" onConnect={onConnectPlatform} />
+      ) : !hasShopify ? (
+        <ConnectHint label="Connect Shopify" onConnect={onConnectPlatform} />
       ) : totals.blendedCpa != null ? (
         formatCurrency(totals.blendedCpa, 2)
       ) : (
         '—'
       ),
-      hint: hasMeta && cpaDelta != null ? <Delta delta={cpaDelta} type="inverse" /> : undefined,
+      hint:
+        hasMeta && hasShopify && cpaDelta != null ? (
+          <Delta delta={cpaDelta} type="inverse" />
+        ) : undefined,
     },
     {
       label: 'Orders',

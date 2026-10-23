@@ -1,7 +1,11 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Integration } from '@/types';
 import { ClientAccountsView } from './ClientAccountsView';
 import { RulesProvider } from '@/context/RulesContext';
+
+const NOW = new Date('2026-10-21T12:00:00Z');
 
 vi.mock('@/context/AuthContext', () => ({
   useAuth: () => ({
@@ -184,50 +188,266 @@ vi.mock('@/lib/use-clients-health', () => ({
   }),
 }));
 
+const mockUseQuery = vi.fn();
+
 vi.mock('@apollo/client/react', async () => {
   const actual = await vi.importActual<typeof import('@apollo/client/react')>('@apollo/client/react');
   return {
     ...actual,
-    useQuery: () => ({ data: { integrations: [] } }),
+    useQuery: () => mockUseQuery(),
     useMutation: () => [vi.fn(), { loading: false }],
   };
 });
 
-describe('ClientAccountsView with real health', () => {
-  it('renders real MER, CPA, spend, and revenue from summaries', () => {
-    render(
-      <RulesProvider>
-        <ClientAccountsView />
-      </RulesProvider>,
+function integration(overrides: Partial<Integration>): Integration {
+  return {
+    id: 'int-1',
+    clientId: 'client-1',
+    platform: 'shopify',
+    sourceAccountId: 'account',
+    sourceTimezone: 'UTC',
+    enabled: true,
+    connectionStatus: 'connected',
+    installUrl: null,
+    ...overrides,
+  };
+}
+
+let mockIntegrations: Integration[] = [];
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+  vi.clearAllMocks();
+  window.history.replaceState({}, '', '/clients');
+  mockIntegrations = [
+    integration({ id: 'alpha-shopify', clientId: 'client-1', platform: 'shopify' }),
+    integration({
+      id: 'alpha-meta',
+      clientId: 'client-1',
+      platform: 'meta_ads',
+      connectionStatus: 'not_registered',
+    }),
+    integration({
+      id: 'gamma-shopify',
+      clientId: 'client-3',
+      platform: 'shopify',
+      connectionStatus: 'awaiting_install',
+    }),
+  ];
+  mockUseQuery.mockImplementation(() => ({
+    data: { allIntegrations: mockIntegrations },
+    loading: false,
+    error: undefined,
+  }));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function renderView() {
+  return render(
+    <RulesProvider>
+      <ClientAccountsView />
+    </RulesProvider>,
+  );
+}
+
+describe('ClientAccountsView directory', () => {
+  it('renders the client directory columns and real summary numbers', () => {
+    renderView();
+
+    // The portfolio KPI band belongs to Overview, not this directory.
+    expect(screen.queryByText('MER (blended ROAS)')).not.toBeInTheDocument();
+    expect(screen.queryByText('Portfolio mix')).not.toBeInTheDocument();
+
+    for (const heading of ['Client', 'Shopify', 'Meta', 'Spend', 'Revenue', 'MER', 'Updated']) {
+      expect(screen.getByRole('columnheader', { name: heading })).toBeInTheDocument();
+    }
+    expect(screen.getByRole('columnheader', { name: /^Status/ })).toBeInTheDocument();
+
+    expect(screen.getByRole('link', { name: 'Alpha Brand' })).toHaveAttribute(
+      'href',
+      '/clients/client-1',
     );
-
-    // Alpha Brand
-    expect(screen.getAllByText('Alpha Brand')[0]).toBeInTheDocument();
-    expect(screen.getAllByText(/3.00x/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/\$25.00/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/\$4,500/).length).toBeGreaterThan(0);
-
-    // Beta Apparel
-    expect(screen.getAllByText('Beta Apparel')[0]).toBeInTheDocument();
-    expect(screen.getAllByText(/1.25x/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/\$66.67/).length).toBeGreaterThan(0);
-
-    // Gamma Silent (no data state)
-    expect(screen.getAllByText('Gamma Silent')[0]).toBeInTheDocument();
-    expect(screen.getAllByText(/No data/i).length).toBeGreaterThan(0);
+    expect(screen.getByText('3.00x')).toBeInTheDocument();
+    expect(screen.getAllByText('$1,500').length).toBeGreaterThan(0);
+    expect(screen.getByText('$4,500')).toBeInTheDocument();
+    expect(screen.getByText('1.25x')).toBeInTheDocument();
+    expect(screen.getByText('$2,500')).toBeInTheDocument();
   });
 
-  it('renders status indicators and delta arrows', () => {
-    render(
-      <RulesProvider>
-        <ClientAccountsView />
-      </RulesProvider>,
+  it('shows every health reason as the row subline and the status label when there is none', () => {
+    renderView();
+
+    expect(screen.getByText(/MER 1\.3x is below the 2\.0x floor/)).toBeInTheDocument();
+    expect(screen.getByText('No channel data in this range')).toBeInTheDocument();
+    // Alpha has no reasons, so its subline is the status label.
+    expect(screen.getAllByText('On track').length).toBeGreaterThan(0);
+  });
+
+  it('shows MER change pills and freshness', () => {
+    renderView();
+
+    expect(screen.getByText('7.1%')).toBeInTheDocument();
+    expect(screen.getByText('50.0%')).toBeInTheDocument();
+    // 3 days before the fixed clock; the Gamma row has no timestamp.
+    expect(screen.getAllByText('3d ago').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('No data').length).toBeGreaterThan(0);
+  });
+
+  it('sorts needs-attention rows first, then revenue, with no-data rows last', async () => {
+    const user = userEvent.setup();
+    renderView();
+
+    const rows = screen.getAllByRole('row').slice(1);
+    const names = rows.map((row) => within(row).getAllByRole('link')[0].textContent);
+    expect(names).toEqual(['Beta Apparel', 'Alpha Brand', 'Gamma Silent']);
+
+    // Sorting is a two-state toggle; on-track-first puts Alpha above Beta.
+    await user.click(screen.getByRole('button', { name: /status/i }));
+    const resorted = screen
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => within(row).getAllByRole('link')[0].textContent);
+    expect(resorted).toEqual(['Alpha Brand', 'Beta Apparel', 'Gamma Silent']);
+  });
+});
+
+describe('ClientAccountsView filters', () => {
+  it('shows status chip counts and filters to a status', async () => {
+    const user = userEvent.setup();
+    renderView();
+
+    expect(screen.getByRole('button', { name: /all 3/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /needs attention 1/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /warning 0/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /on track 1/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /no data 1/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /needs attention 1/i }));
+
+    expect(screen.getByRole('link', { name: 'Beta Apparel' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Alpha Brand' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Gamma Silent' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /needs attention 1/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
     );
+    expect(window.location.search).toContain('status=attention');
+  });
 
-    // Status column header with sort
-    expect(screen.getByRole('button', { name: /status/i })).toBeInTheDocument();
+  it('filters to clients with no data and renders dashes for their numbers', async () => {
+    const user = userEvent.setup();
+    renderView();
 
-    // Stat strip portfolio summary
-    expect(screen.getByText('MER (blended ROAS)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /no data 1/i }));
+
+    const gamma = screen.getByRole('row', { name: /gamma silent/i });
+    expect(within(gamma).getAllByText('—').length).toBeGreaterThanOrEqual(3);
+    expect(within(gamma).getAllByText('No data').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: 'Alpha Brand' })).not.toBeInTheDocument();
+    expect(window.location.search).toContain('status=no-data');
+  });
+
+  it('searches client names case-insensitively and keeps the query in the URL', async () => {
+    const user = userEvent.setup();
+    renderView();
+
+    await user.type(screen.getByRole('searchbox', { name: /search clients/i }), 'BETA');
+
+    expect(screen.getByRole('link', { name: 'Beta Apparel' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Alpha Brand' })).not.toBeInTheDocument();
+    expect(window.location.search).toContain('q=BETA');
+    // Counts follow the search, so the chip still says what clicking it will show.
+    expect(screen.getByRole('button', { name: /all 1/i })).toBeInTheDocument();
+  });
+
+  it('restores search and status from the URL', () => {
+    window.history.replaceState({}, '', '/clients?q=alpha&status=on-track');
+    renderView();
+
+    expect(screen.getByRole('searchbox', { name: /search clients/i })).toHaveValue('alpha');
+    expect(screen.getByRole('button', { name: /on track 1/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('link', { name: 'Alpha Brand' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Beta Apparel' })).not.toBeInTheDocument();
+  });
+
+  it('offers a clear-filters action when nothing matches', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/clients?q=zzz');
+    renderView();
+
+    expect(screen.getByText('No clients match')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /clear filters/i }));
+
+    expect(screen.getByRole('link', { name: 'Alpha Brand' })).toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: /search clients/i })).toHaveValue('');
+    expect(window.location.search).toBe('');
+  });
+
+  it('keeps the range in the URL and describes the filtered list', async () => {
+    const user = userEvent.setup();
+    renderView();
+
+    expect(screen.getByText(/3 clients · last 30 days/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '7D' }));
+
+    expect(window.location.search).toContain('range=7d');
+    expect(screen.getByText(/last 7 days/i)).toBeInTheDocument();
+  });
+});
+
+describe('ClientAccountsView connections', () => {
+  it('shows connected and needs-setup states per platform', () => {
+    renderView();
+
+    const alpha = screen.getByRole('row', { name: /alpha brand/i });
+    expect(within(alpha).getByText('Connected')).toBeInTheDocument();
+    expect(within(alpha).getByText('Needs setup')).toBeInTheDocument();
+    expect(within(alpha).getByTitle('Not registered yet')).toBeInTheDocument();
+
+    const gamma = screen.getByRole('row', { name: /gamma silent/i });
+    expect(within(gamma).getByTitle('Install not finished')).toBeInTheDocument();
+  });
+
+  it('shows a dash when a client has no integration for a platform', () => {
+    renderView();
+
+    const beta = screen.getByRole('row', { name: /beta apparel/i });
+    // Beta has neither a Shopify nor a Meta integration.
+    expect(within(beta).getAllByText('—')).toHaveLength(2);
+  });
+
+  it('summarises connections in the client cell for narrow screens', () => {
+    renderView();
+
+    const alpha = screen.getByRole('row', { name: /alpha brand/i });
+    expect(
+      within(alpha).getByText('Shopify connected · Meta needs setup · Updated 3d ago'),
+    ).toBeInTheDocument();
+  });
+
+  it('prefers a working connection when a client has more than one for a platform', () => {
+    mockIntegrations = [
+      ...mockIntegrations,
+      integration({
+        id: 'gamma-shopify-connected',
+        clientId: 'client-3',
+        platform: 'shopify',
+        connectionStatus: 'connected',
+      }),
+    ];
+    renderView();
+
+    const gamma = screen.getByRole('row', { name: /gamma silent/i });
+    expect(within(gamma).getByText('Connected')).toBeInTheDocument();
+    expect(within(gamma).queryByTitle('Install not finished')).not.toBeInTheDocument();
   });
 });

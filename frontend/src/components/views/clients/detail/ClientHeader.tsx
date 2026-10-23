@@ -3,16 +3,23 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronLeft, MoreHorizontal, Plus, ShoppingBag, Megaphone } from 'lucide-react';
 import { navigate } from '@/lib/router';
 import { cn } from '@/lib/utils';
+import { healthLabel } from '@/lib/client-health';
 import type { Client, HealthStatus, Integration } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Link } from '@/components/ui/link';
 import { StatusDot } from '@/components/ui/status-dot';
-import { shortAccountLabel } from '@/components/views/clients/channels';
+import {
+  channelLabel,
+  connectionLabel,
+  shortAccountLabel,
+} from '@/components/views/clients/channels';
 import type { DateRangePreset } from './date-range';
 
 export interface ClientHeaderProps {
   client: Client;
   healthStatus: HealthStatus;
+  /** No spend or revenue in range: show "No data", never "On track". */
+  healthNoData?: boolean;
   healthReasons?: string[];
   integrations: Integration[];
   isAdmin: boolean;
@@ -35,6 +42,7 @@ function statusDotClass(status: string) {
 export function ClientHeader({
   client,
   healthStatus,
+  healthNoData = false,
   healthReasons,
   integrations,
   isAdmin,
@@ -47,6 +55,9 @@ export function ClientHeader({
   onDeleteClient,
 }: ClientHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const statusLabel = healthLabel({ status: healthStatus, noData: healthNoData });
+  const statusTitle =
+    healthReasons && healthReasons.length > 0 ? healthReasons.join(' · ') : statusLabel;
 
   return (
     <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -61,15 +72,9 @@ export function ClientHeader({
         <span aria-hidden className="text-border">/</span>
         <div className="flex flex-col gap-0.5">
           <div className="flex items-center gap-2">
-            <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{client.name}</h1>
-            <span
-              title={
-                healthReasons && healthReasons.length > 0
-                  ? healthReasons.join(' · ')
-                  : `Status: ${healthStatus}`
-              }
-            >
-              <StatusDot status={healthStatus} />
+            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{client.name}</h1>
+            <span title={statusTitle}>
+              <StatusDot status={healthStatus} noData={healthNoData} label={statusLabel} />
             </span>
           </div>
           {healthReasons && healthReasons.length > 0 && (
@@ -83,13 +88,15 @@ export function ClientHeader({
             const isShopify = intg.platform === 'shopify';
             const isMeta = intg.platform === 'meta_ads';
             const label = shortAccountLabel(intg);
+            const state = connectionLabel(intg.connectionStatus);
             const targetTab = isShopify ? 'orders' : isMeta ? 'ads' : 'overview';
 
             return (
               <button
                 key={intg.id}
                 type="button"
-                title={intg.sourceAccountId}
+                aria-label={`${channelLabel(intg)} — ${state}`}
+                title={`${intg.sourceAccountId} · ${state}`}
                 onClick={() => onSelectTab(targetTab)}
                 className="inline-flex items-center gap-1.5 rounded-full border bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
               >
@@ -131,6 +138,7 @@ export function ClientHeader({
             <button
               key={r}
               type="button"
+              aria-pressed={activeRange === r}
               onClick={() => onSelectRange(r)}
               className={cn(
                 'rounded-sm px-2.5 py-1 font-medium transition-colors',

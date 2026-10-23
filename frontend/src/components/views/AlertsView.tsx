@@ -1,16 +1,20 @@
-import type { CSSProperties } from 'react';
-import type { ThresholdRules } from '@/types';
+import { useMemo, useSyncExternalStore, type CSSProperties } from 'react';
+import type { AlertItem } from '@/types';
 import { cn, formatCurrency } from '@/lib/utils';
-import { MER_FLOOR, type HealthBreaches } from '@/lib/client-health';
+import type { HealthBreaches } from '@/lib/client-health';
 import { useClientsHealth } from '@/lib/use-clients-health';
-import { useRules } from '@/context/RulesContext';
+import { parseRangePreset, type DateRangePreset } from '@/lib/date-range';
+import { formatAgo } from '@/lib/relative-time';
+import { ROUTES } from '@/lib/routes';
+import { replaceNavigate } from '@/lib/router';
+import { useRules, type RulesSaveState } from '@/context/RulesContext';
 import { PageHeader } from '@/components/ui/page-header';
 import { Page, PageBody } from '@/components/ui/page-layout';
 import { Section } from '@/components/ui/section';
 import { StatStrip } from '@/components/ui/stat-strip';
 import { StatusDot } from '@/components/ui/status-dot';
-import { BarList } from '@/components/ui/bar-list';
 import { Label } from '@/components/ui/label';
+import { Link } from '@/components/ui/link';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Table,
@@ -20,12 +24,13 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { AlertFeed, buildAlerts } from '@/components/AlertsFeed';
+import { buildAlerts } from '@/components/AlertsFeed';
 
-type RuleKey = keyof ThresholdRules;
+type RuleKey = 'merFloor' | 'roasDrop' | 'cpaCeiling';
 
 interface RuleDefinition {
   key: RuleKey;
+  breachKey: keyof HealthBreaches;
   label: string;
   min: number;
   max: number;
@@ -36,33 +41,60 @@ interface RuleDefinition {
 
 const RULES: RuleDefinition[] = [
   {
+    key: 'merFloor',
+    breachKey: 'mer',
+    label: 'MER floor',
+    min: 0.5,
+    max: 5,
+    step: 0.1,
+    format: (value) => `${value.toFixed(1)}x`,
+    help: 'Needs attention when MER is below this.',
+  },
+  {
     key: 'roasDrop',
+    breachKey: 'merDrop',
     label: 'MER drop',
     min: 10,
     max: 50,
     step: 5,
     format: (value) => `${value}%`,
-    help: 'Triggers action if MER falls by more than this vs previous period.',
+    help: 'Warning when MER falls by at least this much vs the previous period.',
   },
   {
     key: 'cpaCeiling',
+    breachKey: 'cpa',
     label: 'CPA ceiling',
     min: 15,
     max: 90,
     step: 5,
     format: (value) => formatCurrency(value),
-    help: 'Triggers a critical alert when a client CPA breaches this ceiling.',
-  },
-  {
-    key: 'stockDays',
-    label: 'Stock warning',
-    min: 5,
-    max: 30,
-    step: 1,
-    format: (value) => `${value}d`,
-    help: 'Coming soon — needs inventory sync',
+    help: 'Needs attention when blended CPA is above this.',
   },
 ];
+
+const SAVE_STATE_TEXT: Record<RulesSaveState, string> = {
+  idle: '',
+  saving: 'Saving…',
+  saved: 'Saved',
+  error: "Couldn't save — try again",
+};
+
+const STATUS_ORDER = { bad: 0, warn: 1, stable: 2 } as const;
+
+const RANGE_DAYS: Record<DateRangePreset, number> = { '7d': 7, '30d': 30, '90d': 90 };
+
+function subscribeToUrl(listener: () => void) {
+  window.addEventListener('popstate', listener);
+  window.addEventListener('channel-sync:navigate', listener);
+  return () => {
+    window.removeEventListener('popstate', listener);
+    window.removeEventListener('channel-sync:navigate', listener);
+  };
+}
+
+function getSearchSnapshot() {
+  return window.location.search;
+}
 
 function rangeStyle(value: number, min: number, max: number): CSSProperties {
   const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
@@ -84,7 +116,7 @@ function DangerValue({
   return (
     <span
       className={
-        'font-mono tabular-nums text-sm' +
+        'tabular-nums text-sm' +
         (breached ? (tone === 'warning' ? ' text-warning' : ' text-destructive') : '') +
         (className ? ` ${className}` : '')
       }
@@ -121,103 +153,250 @@ function Headroom({
   );
 }
 
+interface AlertGroup {
+  clientId: string;
+  clientName: string;
+  lastDataAt: string | null;
+  severity: AlertItem['severity'];
+  alerts: AlertItem[];
+}
+
+/** Collapse the flat, severity-sorted alert list into one block per client. */
+function groupAlerts(alerts: AlertItem[]): AlertGroup[] {
+  const groups = new Map<string, AlertGroup>();
+  for (const alert of alerts) {
+    const group = groups.get(alert.clientId);
+    if (group) {
+      group.alerts.push(alert);
+      if (alert.severity === 'bad') group.severity = 'bad';
+      continue;
+    }
+    groups.set(alert.clientId, {
+      clientId: alert.clientId,
+      clientName: alert.clientName,
+      lastDataAt: alert.lastDataAt,
+      severity: alert.severity,
+      alerts: [alert],
+    });
+  }
+  return [...groups.values()];
+}
+
 export function AlertsView() {
-  const { rules, setRules } = useRules();
-  const { items, loading } = useClientsHealth('30d');
-  const alerts = buildAlerts(items, rules);
+  const { rules, setRules, saveState, canEdit } = useRules();
 
-  const badCount = items.filter((c) => c.health.status === 'bad').length;
-  const warnCount = items.filter((c) => c.health.status === 'warn').length;
-  const stableCount = items.filter((c) => c.health.status === 'stable').length;
+  // Date range lives in the URL so it survives reloads and back/forward.
+  const search = useSyncExternalStore(subscribeToUrl, getSearchSnapshot, () => '');
+  const searchParams = useMemo(() => new URLSearchParams(search), [search]);
+  const activeRange: DateRangePreset = parseRangePreset(searchParams.get('range'));
+  const rangeDays = RANGE_DAYS[activeRange];
 
-  const impactRules: { key: keyof HealthBreaches; label: string }[] = [
-    { key: 'mer', label: 'MER floor' },
-    { key: 'cpa', label: 'CPA ceiling' },
-    { key: 'merDrop', label: 'MER drop' },
-  ];
-  const impact = impactRules.map(({ key, label }) => {
-    const names = items.filter((c) => c.health.breaches[key]).map((c) => c.client.name);
-    return {
-      key,
-      label,
-      value: names.length,
-      display: `${names.length} of ${items.length}`,
-      hint: names.length > 0 ? names.join(' · ') : 'No clients affected',
-    };
-  });
+  const { items, loading, error } = useClientsHealth(activeRange);
+  const alerts = useMemo(() => buildAlerts(items, rules), [items, rules]);
+  const alertGroups = useMemo(() => groupAlerts(alerts), [alerts]);
+
+  const selectRange = (range: DateRangePreset) => {
+    const params = new URLSearchParams(window.location.search);
+    if (range === '30d') {
+      params.delete('range');
+    } else {
+      params.set('range', range);
+    }
+    const qs = params.toString();
+    replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  };
+
+  const badCount = items.filter((c) => !c.health.noData && c.health.status === 'bad').length;
+  const warnCount = items.filter((c) => !c.health.noData && c.health.status === 'warn').length;
+  const onTrackCount = items.filter((c) => !c.health.noData && c.health.status === 'stable').length;
+  const noDataCount = items.filter((c) => c.health.noData).length;
+
+  const sortedItems = useMemo(
+    () =>
+      [...items].sort((a, b) => {
+        // Clients without data can't be judged, so they sit below the evaluated rows.
+        if (a.health.noData !== b.health.noData) return a.health.noData ? 1 : -1;
+        return (
+          STATUS_ORDER[a.health.status] - STATUS_ORDER[b.health.status] ||
+          a.client.name.localeCompare(b.client.name)
+        );
+      }),
+    [items],
+  );
+
+  const saveText = saveState !== 'idle' ? SAVE_STATE_TEXT[saveState] : null;
 
   return (
     <Page>
       <PageHeader
         title="Alerts"
-        description="Thresholds for when a client needs attention, applied to every connected account."
+        description={`Clients breaking your rules in the last ${rangeDays} days, and the rules themselves.`}
+        actions={
+          <div
+            role="group"
+            aria-label="Date range"
+            className="inline-flex items-center rounded-md border bg-muted/30 p-0.5 text-xs"
+          >
+            {(['7d', '30d', '90d'] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                aria-pressed={activeRange === r}
+                onClick={() => selectRange(r)}
+                className={cn(
+                  'rounded-sm px-2.5 py-1 font-medium transition-colors',
+                  activeRange === r
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {r.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        }
       />
 
       <StatStrip
         items={[
           { label: 'Needs attention', value: String(badCount) },
           { label: 'Warning', value: String(warnCount) },
-          { label: 'On track', value: String(stableCount) },
-          { label: 'Alerts', value: String(alerts.length) },
+          { label: 'On track', value: String(onTrackCount) },
+          { label: 'No data', value: String(noDataCount) },
         ]}
       />
 
       <PageBody
         aside={
-          <>
-            <Section title="Rules" description="Changes re-evaluate every client immediately.">
-              <div className="divide-y">
-                {RULES.map((rule) => {
-                  const isStock = rule.key === 'stockDays';
-                  const value = rules[rule.key];
-                  return (
-                    <div key={rule.key} className={cn('py-3 first:pt-0 last:pb-0', isStock && 'opacity-60')}>
-                      <div className="flex items-center justify-between">
-                        <Label htmlFor={`rule-${rule.key}`}>{rule.label}</Label>
-                        {isStock && (
-                          <span className="text-[11px] font-medium text-warning">
-                            Coming soon — needs inventory sync
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-xs text-muted-foreground">{rule.help}</p>
-                      <div className="mt-2 flex items-center gap-3">
-                        <input
-                          id={`rule-${rule.key}`}
-                          type="range"
-                          min={rule.min}
-                          max={rule.max}
-                          step={rule.step}
-                          value={value}
-                          disabled={isStock}
-                          onChange={(event) =>
-                            !isStock &&
-                            setRules({ ...rules, [rule.key]: Number(event.target.value) })
-                          }
-                          style={rangeStyle(value, rule.min, rule.max)}
-                          className="threshold-range w-full disabled:cursor-not-allowed"
-                        />
-                        <span className="w-14 shrink-0 text-right font-mono text-sm tabular-nums">
-                          {rule.format(value)}
-                        </span>
-                      </div>
+          <Section
+            title="Rules"
+            description={
+              canEdit
+                ? 'Changes re-evaluate every client immediately.'
+                : 'Only admins can change rules.'
+            }
+            action={
+              saveText ? (
+                <span
+                  role="status"
+                  className={cn(
+                    'text-xs',
+                    saveState === 'error' ? 'text-destructive' : 'text-muted-foreground',
+                  )}
+                >
+                  {saveText}
+                </span>
+              ) : undefined
+            }
+          >
+            <div className="divide-y">
+              {RULES.map((rule) => {
+                const value = rules[rule.key];
+                const breaching = items
+                  .filter((item) => item.health.breaches[rule.breachKey])
+                  .map((item) => item.client.name);
+                return (
+                  <div key={rule.key} className="py-3 first:pt-0 last:pb-0">
+                    <div className="flex items-center justify-between gap-3">
+                      <Label htmlFor={`rule-${rule.key}`}>{rule.label}</Label>
+                      <span className="shrink-0 text-sm tabular-nums">{rule.format(value)}</span>
                     </div>
-                  );
-                })}
-              </div>
-            </Section>
-
-            <Section fill title="Rule impact" description="Clients breaching each rule right now.">
-              <BarList items={impact} />
-            </Section>
-          </>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{rule.help}</p>
+                    <input
+                      id={`rule-${rule.key}`}
+                      type="range"
+                      min={rule.min}
+                      max={rule.max}
+                      step={rule.step}
+                      value={value}
+                      disabled={!canEdit}
+                      onChange={(event) =>
+                        canEdit && setRules({ ...rules, [rule.key]: Number(event.target.value) })
+                      }
+                      style={rangeStyle(value, rule.min, rule.max)}
+                      className="threshold-range mt-2 w-full disabled:cursor-not-allowed disabled:opacity-60"
+                    />
+                    <p className="mt-1.5 text-xs text-muted-foreground">
+                      {breaching.length > 0 ? `Breaching now: ${breaching.join(', ')}` : 'No clients'}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-3 text-xs text-muted-foreground">
+              Stock runway alerts will arrive with inventory sync.
+            </p>
+          </Section>
         }
       >
         <Section
-          title="Live evaluation"
-          description="How the current thresholds classify each client, right now."
+          title="Active alerts"
+          description="One line per rule a client is breaking in the selected range."
         >
-          {loading && items.length === 0 ? (
+          {error ? (
+            <p className="py-4 text-sm text-destructive">{error.message}</p>
+          ) : loading && items.length === 0 ? (
+            <div aria-busy className="space-y-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : items.length === 0 ? (
+            <p className="py-4 text-sm text-muted-foreground">No connected clients to evaluate yet.</p>
+          ) : alertGroups.length === 0 ? (
+            <p className="py-4 text-sm text-muted-foreground">No client is breaking a rule.</p>
+          ) : (
+            <ul className="divide-y">
+              {alertGroups.map((group) => {
+                const ago = formatAgo(group.lastDataAt);
+                return (
+                  <li key={group.clientId} className="py-2.5 first:pt-0 last:pb-0">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <StatusDot status={group.severity} dotOnly className="shrink-0" />
+                        <Link
+                          href={ROUTES.clientDetail(group.clientId)}
+                          className="truncate text-sm font-medium"
+                        >
+                          {group.clientName}
+                        </Link>
+                      </div>
+                      {ago && (
+                        <span className="shrink-0 text-xs text-muted-foreground">Data as of {ago}</span>
+                      )}
+                    </div>
+                    <ul className="mt-1 space-y-0.5 pl-4">
+                      {group.alerts.map((alert) => (
+                        <li key={alert.id} className="text-xs">
+                          <span
+                            className={cn(
+                              'font-medium',
+                              alert.severity === 'bad' ? 'text-destructive' : 'text-warning',
+                            )}
+                          >
+                            {alert.title}
+                          </span>
+                          <span className="text-muted-foreground">
+                            {' · '}
+                            <span className="tabular-nums">{alert.message}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Section>
+
+        <Section
+          title="All clients"
+          fill
+          description="How the current thresholds classify each client in the selected range."
+        >
+          {error ? (
+            <p className="py-4 text-sm text-muted-foreground">Couldn&apos;t load clients.</p>
+          ) : loading && items.length === 0 ? (
             <div aria-busy className="space-y-2">
               <Skeleton className="h-8 w-full" />
               <Skeleton className="h-8 w-full" />
@@ -228,29 +407,33 @@ export function AlertsView() {
           ) : (
             <>
               <ul className="divide-y sm:hidden">
-                {items.map(({ client, summary, health }) => {
-                  const mer = summary.totals.mer;
-                  const cpa = summary.totals.blendedCpa;
+                {sortedItems.map(({ client, summary, health }) => {
+                  const mer = health.noData ? null : summary.totals.mer;
+                  const cpa = health.noData ? null : summary.totals.blendedCpa;
                   return (
                     <li key={client.id} className={cn('py-2 first:pt-0', health.noData && 'opacity-60')}>
-                      <div className="truncate text-sm font-medium text-foreground">{client.name}</div>
-                      <div className="flex items-center gap-1.5 mt-1">
-                        <StatusDot status={health.status} />
-                        {health.noData && <span className="text-xs text-muted-foreground">No data</span>}
+                      <Link
+                        href={ROUTES.clientDetail(client.id)}
+                        className="block truncate text-sm font-medium text-foreground"
+                      >
+                        {client.name}
+                      </Link>
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <StatusDot status={health.status} noData={health.noData} />
                       </div>
-                      <p className="mt-0.5 font-mono text-xs tabular-nums text-muted-foreground">
+                      <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
                         MER{' '}
                         <DangerValue
                           className="text-xs"
                           value={mer != null ? `${mer.toFixed(2)}x` : '—'}
-                          breached={health.breaches.mer || health.breaches.merDrop}
+                          breached={!health.noData && (health.breaches.mer || health.breaches.merDrop)}
                         />
                         {' · '}
                         CPA{' '}
                         <DangerValue
                           className="text-xs"
                           value={cpa != null ? formatCurrency(cpa, 2) : '—'}
-                          breached={health.breaches.cpa}
+                          breached={!health.noData && health.breaches.cpa}
                         />
                       </p>
                     </li>
@@ -270,9 +453,9 @@ export function AlertsView() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {items.map(({ client, summary, health }) => {
-                      const mer = summary.totals.mer;
-                      const cpa = summary.totals.blendedCpa;
+                    {sortedItems.map(({ client, summary, health }) => {
+                      const mer = health.noData ? null : summary.totals.mer;
+                      const cpa = health.noData ? null : summary.totals.blendedCpa;
                       const spend = summary.totals.spend;
                       const revenue = summary.totals.revenue;
 
@@ -282,27 +465,24 @@ export function AlertsView() {
                           className={cn('[&_td]:px-2 [&_td]:py-2 sm:[&_td]:px-3', health.noData && 'opacity-60')}
                         >
                           <TableCell className="max-w-36 truncate pl-0 font-medium">
-                            {client.name}
+                            <Link href={ROUTES.clientDetail(client.id)}>{client.name}</Link>
                           </TableCell>
                           <TableCell>
-                            <div className="flex items-center gap-1.5">
-                              <StatusDot status={health.status} />
-                              {health.noData && <span className="text-xs text-muted-foreground">No data</span>}
-                            </div>
+                            <StatusDot status={health.status} noData={health.noData} />
                           </TableCell>
                           <TableCell className="text-right">
                             <DangerValue
                               value={mer != null ? `${mer.toFixed(2)}x` : '—'}
-                              breached={health.breaches.mer || health.breaches.merDrop}
+                              breached={!health.noData && (health.breaches.mer || health.breaches.merDrop)}
                             />
                             {mer != null && (
-                              <Headroom text={signed(mer - MER_FLOOR)} breached={health.breaches.mer} />
+                              <Headroom text={signed(mer - rules.merFloor)} breached={health.breaches.mer} />
                             )}
                           </TableCell>
                           <TableCell className="hidden text-right sm:table-cell">
                             <DangerValue
                               value={cpa != null ? formatCurrency(cpa, 2) : '—'}
-                              breached={health.breaches.cpa}
+                              breached={!health.noData && health.breaches.cpa}
                             />
                             {cpa != null && (
                               <Headroom
@@ -315,11 +495,11 @@ export function AlertsView() {
                               />
                             )}
                           </TableCell>
-                          <TableCell className="hidden text-right font-mono tabular-nums text-muted-foreground lg:table-cell">
-                            {formatCurrency(spend)}
+                          <TableCell className="hidden text-right tabular-nums text-muted-foreground lg:table-cell">
+                            {health.noData ? '—' : formatCurrency(spend)}
                           </TableCell>
-                          <TableCell className="pr-0 text-right font-mono tabular-nums text-muted-foreground">
-                            {formatCurrency(revenue)}
+                          <TableCell className="pr-0 text-right tabular-nums text-muted-foreground">
+                            {health.noData ? '—' : formatCurrency(revenue)}
                           </TableCell>
                         </TableRow>
                       );
@@ -328,14 +508,6 @@ export function AlertsView() {
                 </Table>
               </div>
             </>
-          )}
-        </Section>
-
-        <Section title="Alert feed" fill>
-          {alerts.length === 0 ? (
-            <p className="py-4 text-sm text-muted-foreground">No alerts yet.</p>
-          ) : (
-            <AlertFeed alerts={alerts} />
           )}
         </Section>
       </PageBody>

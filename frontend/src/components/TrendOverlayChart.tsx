@@ -33,6 +33,8 @@ export interface ChartNoteMarker {
 
 export interface TrendOverlayChartProps {
   data: DailyPoint[];
+  /** Name of the line series; the Ads tab plots Meta-reported conversion value, not Shopify revenue. */
+  revenueLabel?: string;
   roasLabel?: string;
   notes?: ChartNoteMarker[];
 }
@@ -68,10 +70,12 @@ function LegendSwatch({ series }: { series: 'spend' | 'revenue' | 'roas' }) {
 function ChartTooltip({
   active,
   payload,
+  revenueLabel = 'Shopify revenue',
   roasLabel = 'ROAS',
 }: {
   active?: boolean;
   payload?: Array<{ payload?: DailyPoint }>;
+  revenueLabel?: string;
   roasLabel?: string;
 }) {
   if (!active || !payload?.length) return null;
@@ -87,14 +91,14 @@ function ChartTooltip({
             <LegendSwatch series="spend" />
             Meta ad spend
           </span>
-          <span className="font-mono tabular-nums">{money(item.spend)}</span>
+          <span className="tabular-nums">{money(item.spend)}</span>
         </div>
         <div className="flex items-center justify-between gap-4">
           <span className="flex items-center gap-1.5 text-muted-foreground">
             <LegendSwatch series="revenue" />
-            Shopify revenue
+            {revenueLabel}
           </span>
-          <span className="font-mono tabular-nums">{money(item.revenue)}</span>
+          <span className="tabular-nums">{money(item.revenue)}</span>
         </div>
         {item.roas > 0 && (
           <div className="flex items-center justify-between gap-4">
@@ -102,7 +106,7 @@ function ChartTooltip({
               <LegendSwatch series="roas" />
               {roasLabel}
             </span>
-            <span className="font-mono tabular-nums">{roas}x</span>
+            <span className="tabular-nums">{roas}x</span>
           </div>
         )}
       </div>
@@ -117,7 +121,12 @@ const CHART_HEIGHT = 'h-56 lg:h-60 2xl:h-72';
  * Spend bars (grey) + revenue line (accent blue) + dashed ROAS/MER line on a right
  * axis. Bare chart — no card or border; callers place it inside a Section.
  */
-export function TrendOverlayChart({ data, roasLabel = 'ROAS', notes }: TrendOverlayChartProps) {
+export function TrendOverlayChart({
+  data,
+  revenueLabel = 'Shopify revenue',
+  roasLabel = 'ROAS',
+  notes,
+}: TrendOverlayChartProps) {
   const hasRoas = data.some((d) => d.roas > 0);
 
   // Map notes to chart data bounds
@@ -177,7 +186,7 @@ export function TrendOverlayChart({ data, roasLabel = 'ROAS', notes }: TrendOver
                 tickFormatter={(value: number) => `${value.toFixed(1)}x`}
               />
             )}
-            <Tooltip content={<ChartTooltip roasLabel={roasLabel} />} cursor={{ stroke: 'var(--border)' }} />
+            <Tooltip content={<ChartTooltip revenueLabel={revenueLabel} roasLabel={roasLabel} />} cursor={{ stroke: 'var(--border)' }} />
 
             {notesInRange.map((note) => {
               const isSpan = note.startPoint.label !== note.endPoint.label;
@@ -223,7 +232,7 @@ export function TrendOverlayChart({ data, roasLabel = 'ROAS', notes }: TrendOver
               yAxisId="amount"
               type="monotone"
               dataKey="revenue"
-              name="Shopify revenue"
+              name={revenueLabel}
               stroke="var(--accent-blue)"
               strokeWidth={2}
               dot={false}
@@ -252,7 +261,7 @@ export function TrendOverlayChart({ data, roasLabel = 'ROAS', notes }: TrendOver
           </span>
           <span className="flex items-center gap-1.5">
             <LegendSwatch series="revenue" />
-            Shopify revenue
+            {revenueLabel}
           </span>
           {hasRoas && (
             <span className="flex items-center gap-1.5">

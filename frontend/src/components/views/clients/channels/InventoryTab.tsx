@@ -113,35 +113,46 @@ function InventoryStoreView({
 
   return (
     <div className="space-y-4">
-      {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
-        <div className="flex flex-wrap items-center gap-2">{accountSelector}</div>
+      {/* Top Toolbar: omit the empty bordered row when there is nothing to filter or switch. */}
+      {(connected || accountSelector) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+          <div className="flex flex-wrap items-center gap-2">{accountSelector}</div>
 
-        {connected && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              type="search"
-              placeholder="Search product or SKU…"
-              aria-label="Search product or SKU"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="h-8 w-48 text-xs sm:w-60"
-            />
-            <Button
-              size="sm"
-              variant={lowStockOnly ? 'default' : 'outline'}
-              onClick={() => setLowStockOnly(!lowStockOnly)}
-              className="h-8 text-xs shrink-0"
-            >
-              Low stock
-            </Button>
-          </div>
-        )}
-      </div>
+          {connected && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                type="search"
+                placeholder="Search product or SKU…"
+                aria-label="Search product or SKU"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="h-8 w-48 text-xs sm:w-60"
+              />
+              <Button
+                size="sm"
+                variant={lowStockOnly ? 'default' : 'outline'}
+                onClick={() => setLowStockOnly(!lowStockOnly)}
+                className="h-8 text-xs shrink-0"
+              >
+                Low stock
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Tab Content */}
       {!connected ? (
-        <ChannelStatusCard integration={integration} />
+        <ChannelStatusCard
+          integration={integration}
+          description={
+            integration.connectionStatus === 'awaiting_install'
+              ? 'Stock levels are read live from Shopify and are never stored, so there is nothing to show until the merchant finishes the install. Check the connection in Settings → Connections.'
+              : integration.connectionStatus === 'not_registered'
+                ? 'Stock levels are read live from Shopify and are never stored, so this store has no inventory to show until it is registered with the agency app. Register it in Settings → Connections.'
+                : 'Stock levels are read live from Shopify and are never stored, so there is nothing to show while this channel is turned off. Turn it back on in Settings → Connections.'
+          }
+        />
       ) : error ? (
         <p className="text-sm text-destructive">{error.message}</p>
       ) : loading && rawItems.length === 0 ? (
