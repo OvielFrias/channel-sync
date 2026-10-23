@@ -143,9 +143,10 @@ function expenseData(input: ExpenseInput) {
 export const businessHealthMutations = {
   addClientExpense: (_: unknown, args: { clientId: string; input: ExpenseInput }, ctx: Context) =>
     prisma.$transaction(async db => {
+      // managedClient has confirmed ctx.userId belongs to an existing user.
       await managedClient(ctx, args.clientId, db);
       return serialize(await db.clientExpense.create({
-        data: { clientId: args.clientId, ...expenseData(args.input) },
+        data: { clientId: args.clientId, ...expenseData(args.input), createdBy: ctx.userId },
       }));
     }),
   endClientExpense: (_: unknown, args: { id: string; endDate: string }, ctx: Context) =>
@@ -172,7 +173,7 @@ export const businessHealthMutations = {
         return badInput('New startDate must be after the existing expense startDate');
       }
       await db.clientExpense.update({ where: { id: previous.id }, data: { endDate: dayBefore(data.startDate) } });
-      return serialize(await db.clientExpense.create({ data: { clientId: previous.clientId, ...data } }));
+      return serialize(await db.clientExpense.create({ data: { clientId: previous.clientId, ...data, createdBy: user.id } }));
     }),
   upsertProductSetting: (_: unknown, args: { clientId: string; input: ProductSettingInput }, ctx: Context) =>
     prisma.$transaction(async db => {
