@@ -157,6 +157,7 @@ model Integration {
   client            Client             @relation(fields: [clientId], references: [id], onDelete: Restrict)
   metrics           Metric[]
   shopifyCredential ShopifyCredential?
+  emailCredential   EmailCredential?
 
   // A provider account has one client owner across all organizations.
   @@unique([platform, sourceAccountId])
@@ -201,6 +202,19 @@ model ShopifyCredential {
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
   integration           Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+}
+
+// A Klaviyo or Omnisend private API key for one client's account. The key is checked
+// with the provider before it is saved, encrypted at rest (src/services/secret-box.ts)
+// and never exposed by GraphQL. Only the account's display name is shown back.
+model EmailCredential {
+  id              String      @id @default(cuid())
+  integrationId   String      @unique
+  encryptedApiKey String
+  accountName     String
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  integration     Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 }
 
 // One row per "Connect with Facebook" click, bound to the organization being connected.

@@ -12,6 +12,8 @@ export const safeIntegration = {
   sourceTimezone: true, enabled: true,
   // Token presence only: the value never reaches a GraphQL field.
   shopifyCredential: { select: { encryptedAccessToken: true } },
+  // Email keys stay unselected; only the account name is shown.
+  emailCredential: { select: { accountName: true } },
   // Meta reads use the client's organization connection.
   client: { select: { organization: { select: { metaConnection: { select: { organizationId: true } } } } } },
 } as const;
@@ -19,6 +21,7 @@ export const safeIntegration = {
 type IntegrationRow = {
   platform: string; sourceAccountId: string; enabled: boolean;
   shopifyCredential: { encryptedAccessToken: string | null } | null;
+  emailCredential: { accountName: string } | null;
   client: { organization: { metaConnection: { organizationId: string } | null } };
 };
 
@@ -40,8 +43,10 @@ export const integrationResolvers = {
       return parent.shopifyCredential.encryptedAccessToken ? 'connected' : 'awaiting_install';
     }
     if (parent.platform === 'meta_ads') return parent.client.organization.metaConnection ? 'connected' : 'not_registered';
+    if (parent.platform === 'klaviyo' || parent.platform === 'omnisend') return parent.emailCredential ? 'connected' : 'not_registered';
     return 'connected';
   },
+  accountName: (parent: IntegrationRow) => parent.emailCredential?.accountName ?? null,
   installUrl: async (parent: IntegrationRow, _: unknown, ctx: Context) => {
     if (!parent.enabled || parent.platform !== 'shopify' || !parent.shopifyCredential) return null;
     if (!(await viewerIsAdmin(ctx))) return null;

@@ -31,7 +31,14 @@ function StatusBadge({ status }: { status: IntegrationConnectionStatus }) {
 function platformLabel(integration: Integration) {
   if (integration.platform === 'shopify') return 'Shopify';
   if (integration.platform === 'meta_ads') return 'Meta Ads';
+  if (integration.platform === 'klaviyo') return 'Klaviyo';
+  if (integration.platform === 'omnisend') return 'Omnisend';
   return integration.platform;
+}
+
+/** Email accounts are connected but not synced yet, so there is no data page to open. */
+function isEmail(integration: Integration) {
+  return integration.platform === 'klaviyo' || integration.platform === 'omnisend';
 }
 
 function isShopify(integration: Integration) {
@@ -188,7 +195,7 @@ export function IntegrationConnectionsTable({
   const actionsFor = (integration: Integration) => {
     const actions = [];
 
-    if (integration.connectionStatus === 'connected') {
+    if (integration.connectionStatus === 'connected' && !isEmail(integration)) {
       actions.push(
         <Button key="view" variant="ghost" size="sm" onClick={() => onViewData(integration)}>
           View data
@@ -308,8 +315,8 @@ export function IntegrationConnectionsTable({
             title="No connections yet"
             description={
               isAdmin
-                ? 'Connect a client Shopify store or Meta ad account. Client data then appears on the client detail page.'
-                : 'Ask an admin to connect a client Shopify store or Meta ad account.'
+                ? 'Connect a client Shopify store, Meta ad account, or Klaviyo or Omnisend account. Client data then appears on the client detail page.'
+                : 'Ask an admin to connect a client Shopify store, Meta ad account, or Klaviyo or Omnisend account.'
             }
             action={
               isAdmin ? (
@@ -352,8 +359,9 @@ export function IntegrationConnectionsTable({
                   )}
                 </TableCell>
                 <TableCell className="whitespace-nowrap">{platformLabel(integration)}</TableCell>
-                <TableCell className="font-mono text-xs text-muted-foreground">
-                  {integration.sourceAccountId}
+                <TableCell className="text-xs text-muted-foreground">
+                  {integration.accountName && <div className="text-foreground">{integration.accountName}</div>}
+                  <span className="font-mono">{integration.sourceAccountId}</span>
                 </TableCell>
                 <TableCell>
                   <div className="space-y-1">
