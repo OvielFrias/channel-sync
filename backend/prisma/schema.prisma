@@ -20,6 +20,7 @@ model User {
   role                    UserRole                 @default(USER)
   memberships             ClientMembership[]
   clientNotes             ClientNote[]
+  clientExpenses          ClientExpense[]
   organizationMemberships OrganizationMembership[]
   notificationReceipts    NotificationReceipt[]
 }
@@ -293,9 +294,12 @@ model ClientExpense {
   // YYYY-MM-DD day strings; endDate is inclusive.
   startDate String
   endDate   String?
+  // Null for rows added before creators were recorded, or after the user is deleted.
+  createdBy String?
   createdAt DateTime    @default(now())
   updatedAt DateTime    @updatedAt
   client    Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  creator   User?       @relation(fields: [createdBy], references: [id], onDelete: SetNull)
 
   @@index([clientId, startDate])
 }

@@ -334,3 +334,26 @@ test('clientExpenses asOf returns only rows active on that inclusive day', async
   assert.deepEqual(await ids('2026-04-01'), ['asof-2']);
   denied(await request(query, 'owner-a', { asOf: '2026-02-30' }), 'BAD_USER_INPUT');
 });
+
+test('expenses record who created them, and deleting that user keeps the expense', async () => {
+  await prisma.user.create({ data: { id: 'admin-a2', email: 'admin-a2@example.test', passwordHash: 'x' } });
+  await prisma.organizationMembership.create({ data: { userId: 'admin-a2', organizationId: 'org-a', role: 'ADMIN' } });
+  const created = await request(addExpenseMutation, 'admin-a2', expenseVariables({ clientId: 'client-a2', name: 'Creator check' }));
+  allowed(created);
+  const oldId = (created.data!.addClientExpense as { id: string }).id;
+  assert.equal((await prisma.clientExpense.findUniqueOrThrow({ where: { id: oldId } })).createdBy, 'admin-a2');
+
+  const replaced = await request(`mutation($id: ID!, $input: ClientExpenseInput!) {
+    replaceClientExpense(id: $id, input: $input) { id }
+  }`, 'owner-a', { id: oldId, input: { name: 'Creator check', type: 'FIXED_MONTHLY', amount: '120.00', startDate: '2026-02-01' } });
+  allowed(replaced);
+  const newId = (replaced.data!.replaceClientExpense as { id: string }).id;
+  assert.equal((await prisma.clientExpense.findUniqueOrThrow({ where: { id: newId } })).createdBy, 'owner-a');
+  assert.equal((await prisma.clientExpense.findUniqueOrThrow({ where: { id: oldId } })).createdBy, 'admin-a2');
+
+  await prisma.user.delete({ where: { id: 'admin-a2' } });
+  const kept = await prisma.clientExpense.findUniqueOrThrow({ where: { id: oldId } });
+  assert.equal(kept.createdBy, null);
+  assert.equal(kept.amount, '100.00');
+  assert.equal(kept.endDate, '2026-01-31');
+});
