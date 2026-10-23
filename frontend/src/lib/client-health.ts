@@ -7,8 +7,6 @@ import type {
 } from '@/types';
 import { formatCurrency } from '@/lib/utils';
 
-export const MER_FLOOR = 2;
-
 export interface HealthBreaches {
   mer: boolean;
   cpa: boolean;
@@ -56,11 +54,11 @@ export function evaluateHealth(
   }
 
   const reasons: string[] = [];
-  const badMer = totals.spend > 0 && totals.mer != null && totals.mer < MER_FLOOR;
+  const badMer = totals.spend > 0 && totals.mer != null && totals.mer < rules.merFloor;
   const badCpa = totals.blendedCpa != null && totals.blendedCpa > rules.cpaCeiling;
 
   if (badMer && totals.mer != null) {
-    reasons.push(`MER ${totals.mer.toFixed(1)}x is below the ${MER_FLOOR.toFixed(1)}x floor`);
+    reasons.push(`MER ${totals.mer.toFixed(1)}x is below the ${rules.merFloor.toFixed(1)}x floor`);
   }
   if (badCpa && totals.blendedCpa != null) {
     reasons.push(
@@ -101,4 +99,10 @@ export function evaluateHealth(
     merChangePct,
     noData: false,
   };
+}
+
+/** User-facing status name; "No data" wins over the underlying status. */
+export function healthLabel(health: Pick<ClientHealthEvaluation, 'status' | 'noData'>): string {
+  if (health.noData) return 'No data';
+  return health.status === 'bad' ? 'Needs attention' : health.status === 'warn' ? 'Warning' : 'On track';
 }

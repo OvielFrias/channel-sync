@@ -9,6 +9,7 @@ import {
   CONNECTION_COPY,
   connectionBadgeVariant,
   connectionLabel,
+  shortAccountLabel,
 } from './channel-utils';
 
 /** Inline result of a sync or other action: a dot plus one line, red only for errors. */
@@ -28,7 +29,14 @@ export function StatusNote({ tone, children }: { tone: 'success' | 'error'; chil
  * Placeholder for an integration that cannot show data yet. Keeps the same tab
  * shell as a connected channel so the page never looks half-built.
  */
-export function ChannelStatusCard({ integration }: { integration: Integration }) {
+export function ChannelStatusCard({
+  integration,
+  description,
+}: {
+  integration: Integration;
+  /** Replaces the default connection copy when a tab needs a more specific explanation. */
+  description?: string;
+}) {
   const status = integration.connectionStatus;
   return (
     <div className="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:flex-row sm:items-start sm:justify-between">
@@ -40,8 +48,52 @@ export function ChannelStatusCard({ integration }: { integration: Integration })
           </span>
         </div>
         <p className="max-w-prose text-sm text-muted-foreground">
-          {status === 'connected' ? 'This channel has no data view yet.' : CONNECTION_COPY[status]}
+          {description ??
+            (status === 'connected' ? 'This channel has no data view yet.' : CONNECTION_COPY[status])}
         </p>
+      </div>
+      <Button
+        size="sm"
+        variant="outline"
+        className="shrink-0"
+        onClick={() => navigate('/settings/connections')}
+      >
+        Manage in Settings
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Compact notice above a stored-data view: which accounts need setup, what is
+ * still available, and the one action that fixes it.
+ */
+export function StoredDataNotice({
+  integrations,
+  title,
+  message,
+}: {
+  integrations: Integration[];
+  title?: string;
+  message: string;
+}) {
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:flex-row sm:items-start sm:justify-between">
+      <div className="min-w-0 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          {integrations.map((integration) => (
+            <span key={integration.id} className="inline-flex items-center gap-2">
+              <Badge variant={connectionBadgeVariant(integration.connectionStatus)}>
+                {connectionLabel(integration.connectionStatus)}
+              </Badge>
+              <span className="truncate font-mono text-xs text-muted-foreground">
+                {shortAccountLabel(integration)}
+              </span>
+            </span>
+          ))}
+          {title && <span className="text-sm font-medium">{title}</span>}
+        </div>
+        <p className="max-w-prose text-sm text-muted-foreground">{message}</p>
       </div>
       <Button
         size="sm"

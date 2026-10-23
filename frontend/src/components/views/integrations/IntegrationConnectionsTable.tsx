@@ -3,11 +3,14 @@ import { useMutation } from '@apollo/client/react';
 import { ExternalLink, Plug } from 'lucide-react';
 import { DELETE_INTEGRATION, SET_INTEGRATION_ENABLED } from '@/lib/graphql';
 import { integrationRemovalNotes } from '@/lib/removal';
+import { ROUTES } from '@/lib/routes';
+import { cn } from '@/lib/utils';
 import type { Client, Integration, IntegrationConnectionStatus } from '@/types';
 import { ConfirmRemoveDialog } from '@/components/ConfirmRemoveDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
+import { Link } from '@/components/ui/link';
 import { Section } from '@/components/ui/section';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -35,6 +38,53 @@ function isShopify(integration: Integration) {
   return integration.platform === 'shopify';
 }
 
+/** Disabled is a deliberate state, so only a broken or half-finished install needs action. */
+function needsActionStatus(status: IntegrationConnectionStatus) {
+  return status === 'awaiting_install' || status === 'not_registered';
+}
+
+type ConnectionFilter = 'all' | 'needs_action';
+
+/** Minimal segmented toggle, matching the date-range control on the Overview page. */
+function FilterToggle({
+  filter,
+  needsAction,
+  onChange,
+}: {
+  filter: ConnectionFilter;
+  needsAction: number;
+  onChange: (filter: ConnectionFilter) => void;
+}) {
+  const options: { value: ConnectionFilter; label: string; disabled?: boolean }[] = [
+    {
+      value: 'needs_action',
+      label: `Needs action (${needsAction})`,
+      disabled: needsAction === 0,
+    },
+    { value: 'all', label: 'All' },
+  ];
+
+  return (
+    <div role="group" aria-label="Connection filter" className="inline-flex h-8 items-center rounded-md border p-0.5">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={filter === option.value}
+          disabled={option.disabled}
+          onClick={() => onChange(option.value)}
+          className={cn(
+            'h-7 rounded-sm px-2.5 text-xs transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50',
+            filter === option.value ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground',
+          )}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export interface IntegrationConnectionsTableProps {
   integrations: Integration[];
   clients: Client[];
@@ -52,9 +102,9 @@ export interface IntegrationConnectionsTableProps {
 }
 
 /**
- * One row per integration across every client. Rows are sorted by client name
- * so an agency can scan a client's connections together without grouping
- * markup. Status hints double as the next setup step.
+ * One row per integration across every client. Needs-action rows come first,
+ * then rows are sorted by client name so an agency can scan a client's
+ * connections together without grouping markup.
  */
 export function IntegrationConnectionsTable({
   integrations,
@@ -68,6 +118,7 @@ export function IntegrationConnectionsTable({
   onChanged,
   canRemove = () => false,
 }: IntegrationConnectionsTableProps) {
+  const [filter, setFilter] = useState<ConnectionFilter>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -80,6 +131,9 @@ export function IntegrationConnectionsTable({
     clientNames.get(integration.clientId) ?? `Client ${integration.clientId}`;
 
   const rows = [...integrations].sort((a, b) => {
+    const byAction =
+      Number(needsActionStatus(b.connectionStatus)) - Number(needsActionStatus(a.connectionStatus));
+    if (byAction !== 0) return byAction;
     const byClient = clientName(a).localeCompare(clientName(b));
     if (byClient !== 0) return byClient;
     const byPlatform = platformLabel(a).localeCompare(platformLabel(b));
@@ -87,7 +141,10 @@ export function IntegrationConnectionsTable({
     return a.sourceAccountId.localeCompare(b.sourceAccountId);
   });
 
-  const needsAction = integrations.filter((integration) => integration.connectionStatus !== 'connected').length;
+  const needsAction = integrations.filter((integration) =>
+    needsActionStatus(integration.connectionStatus),
+  ).length;
+  const visibleRows = filter === 'needs_action' ? rows.filter((row) => needsActionStatus(row.connectionStatus)) : rows;
 
   const copyInstallLink = async (integration: Integration) => {
     if (!integration.installUrl) return;
@@ -212,8 +269,13 @@ export function IntegrationConnectionsTable({
         integrations.length === 0
           ? 'Client stores and ad accounts appear here once they are connected.'
           : `${integrations.length} connection${integrations.length === 1 ? '' : 's'} · ${
-              needsAction === 0 ? 'all healthy' : `${needsAction} need action`
+              needsAction === 0 ? 'none need action' : needsAction === 1 ? '1 needs action' : `${needsAction} need action`
             }`
+      }
+      action={
+        integrations.length > 0 ? (
+          <FilterToggle filter={filter} needsAction={needsAction} onChange={setFilter} />
+        ) : undefined
       }
     >
       {removing && (
@@ -258,6 +320,16 @@ export function IntegrationConnectionsTable({
             }
           />
         )
+      ) : visibleRows.length === 0 ? (
+        <EmptyState
+          title="No connections need action"
+          description="Every store and ad account is connected."
+          action={
+            <Button size="sm" variant="outline" onClick={() => setFilter('all')}>
+              Show all
+            </Button>
+          }
+        />
       ) : (
         <Table className="[&_td]:px-2 [&_td]:py-2 [&_th]:h-8 [&_th]:px-2">
           <TableHeader>
@@ -270,9 +342,15 @@ export function IntegrationConnectionsTable({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((integration) => (
+            {visibleRows.map((integration) => (
               <TableRow key={integration.id}>
-                <TableCell className="font-medium">{clientName(integration)}</TableCell>
+                <TableCell className="font-medium">
+                  {clientNames.has(integration.clientId) ? (
+                    <Link href={ROUTES.clientDetail(integration.clientId)}>{clientName(integration)}</Link>
+                  ) : (
+                    clientName(integration)
+                  )}
+                </TableCell>
                 <TableCell className="whitespace-nowrap">{platformLabel(integration)}</TableCell>
                 <TableCell className="font-mono text-xs text-muted-foreground">
                   {integration.sourceAccountId}

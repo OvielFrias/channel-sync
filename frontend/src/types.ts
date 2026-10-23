@@ -221,19 +221,25 @@ export interface AnalysisJob {
 
 export interface ThresholdRules {
   roasDrop: number; // e.g. 20 (percent drop trigger)
+  merFloor: number; // e.g. 2 (MER below this needs attention)
   cpaCeiling: number; // e.g. 35 (max acceptable CPA in $)
   stockDays: number; // e.g. 14 (warning runway days)
 }
 
 export type HealthStatus = 'stable' | 'warn' | 'bad';
 
+/** One breached rule for one client; there are no synthetic or "all good" items. */
 export interface AlertItem {
+  /** Changes when the rule or the breaching value changes, so the bell can re-notify. */
   id: string;
-  title: string;
+  clientId: string;
   clientName: string;
-  time: string;
-  severity: 'good' | 'warn' | 'bad';
+  title: string;
+  /** Actual value against the rule threshold, e.g. "1.68x vs 2.0x floor". */
   message: string;
+  severity: 'warn' | 'bad';
+  /** Latest data timestamp for the client's summary; null when it has never synced. */
+  lastDataAt: string | null;
 }
 
 export type ActiveTab =

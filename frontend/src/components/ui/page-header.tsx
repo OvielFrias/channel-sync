@@ -22,7 +22,7 @@ export function PageHeader({ title, description, actions, back, className }: Pag
             <span aria-hidden>&larr;</span> {back.label}
           </Link>
         )}
-        <h1 className="text-xl font-semibold tracking-tight lg:text-2xl">{title}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">{title}</h1>
         {description && <p className="text-xs text-muted-foreground sm:text-sm">{description}</p>}
       </div>
       {actions && <div className="flex max-w-full shrink-0 items-center gap-2">{actions}</div>}

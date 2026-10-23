@@ -55,6 +55,11 @@ export function isLowStock(item: Pick<ShopifyInventoryItem, 'tracked' | 'quantit
   return item.tracked && item.quantity !== null && item.quantity <= LOW_STOCK_THRESHOLD;
 }
 
+/** True when no account of this platform has a working connection, so its tab needs setup. */
+export function needsConnectionSetup(integrations: Integration[]): boolean {
+  return !integrations.some((integration) => integration.connectionStatus === 'connected');
+}
+
 export function connectionBadgeVariant(status: IntegrationConnectionStatus): BadgeProps['variant'] {
   if (status === 'connected') return 'success';
   if (status === 'awaiting_install') return 'warning';
@@ -65,6 +70,14 @@ export function connectionBadgeVariant(status: IntegrationConnectionStatus): Bad
 export function connectionLabel(status: IntegrationConnectionStatus) {
   if (status === 'connected') return 'Connected';
   if (status === 'awaiting_install') return 'Awaiting merchant install';
+  if (status === 'not_registered') return 'Not registered';
+  return 'Disabled';
+}
+
+/** Compact state for channel rows, e.g. "Install not finished" next to a last-update time. */
+export function connectionStateLabel(status: IntegrationConnectionStatus) {
+  if (status === 'connected') return 'Connected';
+  if (status === 'awaiting_install') return 'Install not finished';
   if (status === 'not_registered') return 'Not registered';
   return 'Disabled';
 }

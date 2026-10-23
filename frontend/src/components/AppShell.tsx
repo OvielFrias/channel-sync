@@ -68,7 +68,7 @@ export function Wordmark() {
       href={ROUTES.home}
       className="-mx-1 flex items-center gap-2.5 rounded-md px-1 py-0.5 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <span aria-hidden className="size-3 rounded-[3px] bg-foreground" />
+      <span aria-hidden className="size-3 rounded-[3px] bg-primary" />
       <span className="text-lg font-semibold tracking-tight">ChannelSync</span>
     </Link>
   );
@@ -86,7 +86,7 @@ function SettingsLink() {
       size="icon-sm"
       className={cn(
         active
-          ? 'bg-muted text-foreground'
+          ? 'bg-background text-primary shadow-xs ring-1 ring-border'
           : 'text-muted-foreground hover:text-foreground',
       )}
       asChild
@@ -102,12 +102,16 @@ function SettingsLink() {
   );
 }
 
-/** Count of clients whose status is not `stable`; only evaluated when signed in. */
+/** Clients that need attention or a warning in the same 30-day range the bell uses; only evaluated when signed in. */
 function useAlertCount() {
   const { isLoggedIn } = useAuth();
   const { items } = useClientsHealth('30d', { skip: !isLoggedIn });
   return useMemo(
-    () => items.filter((c) => c.health.status !== 'stable').length,
+    () =>
+      items.filter(
+        (c) =>
+          !c.health.noData && (c.health.status === 'bad' || c.health.status === 'warn'),
+      ).length,
     [items],
   );
 }
@@ -121,7 +125,7 @@ function ThemeToggle() {
   ];
 
   return (
-    <div className="grid grid-cols-3 gap-1 rounded-md border p-1">
+    <div className="grid grid-cols-3 gap-0.5 rounded-md bg-muted p-0.5 ring-1 ring-border">
       {options.map(({ value, icon: Icon, label }) => (
         <button
           key={value}
@@ -132,7 +136,7 @@ function ThemeToggle() {
           className={cn(
             'flex h-8 items-center justify-center rounded-sm transition-colors',
             theme === value
-              ? 'bg-muted text-foreground'
+              ? 'bg-background text-foreground shadow-xs'
               : 'text-muted-foreground hover:text-foreground',
           )}
         >
@@ -162,7 +166,7 @@ function AccountRow({ onSwitchAccount }: AccountRowProps) {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium">
+        <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-background text-xs font-medium ring-1 ring-border">
           {user?.email[0].toUpperCase()}
         </div>
         <div className="min-w-0 flex-1">
@@ -220,11 +224,13 @@ function DesktopNavLink({ item }: { item: NavItem }) {
       href={item.href}
       aria-current={active ? 'page' : undefined}
       className={cn(
-        'flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-sm transition-colors hover:bg-muted/50',
-        active ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
+        'flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-sm transition-colors',
+        active
+          ? 'bg-background font-medium text-foreground shadow-xs ring-1 ring-border'
+          : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',
       )}
     >
-      <item.icon className="size-4 shrink-0" />
+      <item.icon className={cn('size-4 shrink-0', active && 'text-primary')} />
       <span className="truncate">{item.label}</span>
       {item.alert && <AlertCount />}
     </Link>
@@ -247,7 +253,7 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
     <aside
       aria-label="Sidebar"
       data-testid="desktop-sidebar"
-      className="hidden h-dvh w-56 shrink-0 flex-col border-r bg-background lg:flex"
+      className="hidden h-dvh w-56 shrink-0 flex-col bg-canvas lg:flex"
     >
       <div className="flex items-center justify-between px-3 py-4">
         <Wordmark />
@@ -258,15 +264,13 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
         <div className="flex flex-1 flex-col gap-3 px-3">
           <Link
             href={ROUTES.home}
-            className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-sm text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+            className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-sm text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground"
           >
             <ChevronLeft className="size-4 shrink-0" />
             <span>Back to app</span>
           </Link>
           <div className="flex flex-col gap-1">
-            <h2 className="px-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Settings
-            </h2>
+            <h2 className="px-2.5 text-xs font-medium text-muted-foreground">Settings</h2>
             <nav aria-label="Settings" className="flex flex-col gap-0.5">
               {settingsNavItems(isAdmin, manages).map((item) => (
                 <DesktopNavLink key={item.href} item={item} />
@@ -281,8 +285,8 @@ function DesktopSidebar({ onSwitchAccount }: AccountRowProps) {
           ))}
         </nav>
       )}
-      <div className="mt-auto flex flex-col gap-2.5 border-t px-3 py-3">
-        {!inSettings && <DesktopNavLink item={DEVELOPER_NAV_ITEM} />}
+      <div className="mt-auto flex flex-col gap-2.5 px-3 py-3">
+        {!inSettings && isAdmin && <DesktopNavLink item={DEVELOPER_NAV_ITEM} />}
         <DesktopSidebarFooter onSwitchAccount={onSwitchAccount} />
       </div>
     </aside>
@@ -325,7 +329,7 @@ function MobileTopBar() {
                 className={cn(
                   'flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors',
                   active
-                    ? 'bg-foreground text-background'
+                    ? 'bg-primary text-primary-foreground'
                     : 'bg-muted text-muted-foreground hover:text-foreground',
                 )}
               >
@@ -360,10 +364,10 @@ function MobileTabButton({ item }: { item: NavItem }) {
       aria-current={active ? 'page' : undefined}
       className={cn(
         'flex h-14 flex-col items-center justify-center gap-0.5 transition-colors',
-        active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
+        active ? 'font-medium text-foreground' : 'text-muted-foreground hover:text-foreground',
       )}
     >
-      <item.icon className="size-5 shrink-0" aria-hidden />
+      <item.icon className={cn('size-5 shrink-0', active && 'text-primary')} aria-hidden />
       <span className="text-[11px] leading-none">{item.label}</span>
     </Link>
   );
@@ -371,7 +375,7 @@ function MobileTabButton({ item }: { item: NavItem }) {
 
 function MoreSheet({ onSwitchAccount }: AccountRowProps) {
   const [open, setOpen] = useState(false);
-  const { logout } = useAuth();
+  const { logout, isAdmin } = useAuth();
 
   const rowClass =
     'flex items-center justify-between gap-2 py-3 text-sm text-foreground transition-colors hover:bg-muted/50';
@@ -390,14 +394,16 @@ function MoreSheet({ onSwitchAccount }: AccountRowProps) {
       <SheetContent side="bottom">
         <SheetTitle className="sr-only">More navigation</SheetTitle>
         <SheetDescription className="sr-only">
-          Settings, developer tools and account
+          {isAdmin ? 'Settings, developer tools and account' : 'Settings and account'}
         </SheetDescription>
         <div className="-mx-4 divide-y">
           <Link href={ROUTES.settings} className={rowClass} onClick={() => setOpen(false)}><Settings />Settings<ChevronRight className="size-4 shrink-0 text-muted-foreground" /></Link>
-          <Link href={ROUTES.developer} className={rowClass} onClick={() => setOpen(false)}>
-            Developer
-            <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-          </Link>
+          {isAdmin && (
+            <Link href={ROUTES.developer} className={rowClass} onClick={() => setOpen(false)}>
+              Developer
+              <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+            </Link>
+          )}
         </div>
         <AccountRow onSwitchAccount={onSwitchAccount} />
         <div className="flex items-center gap-2">
@@ -433,9 +439,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [authOpen, setAuthOpen] = useState(false);
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground lg:h-dvh lg:min-h-0 lg:overflow-hidden">
+    <div className="flex min-h-screen bg-background text-foreground lg:h-dvh lg:min-h-0 lg:overflow-hidden lg:bg-canvas">
       <DesktopSidebar onSwitchAccount={() => setAuthOpen(true)} />
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col lg:my-2 lg:mr-2 lg:overflow-hidden lg:rounded-xl lg:bg-background lg:shadow-xs lg:ring-1 lg:ring-border">
         <MobileTopBar />
         <PresentationBanner />
         <main className="min-w-0 flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:flex lg:min-h-0 lg:flex-col lg:overflow-y-auto lg:pb-0">

@@ -6,6 +6,14 @@ export const typeDefs = /* GraphQL */ `
     createdAt: String!
   }
 
+  # Admin-only directory entry: the user plus the clients explicitly assigned to them.
+  type UserSummary {
+    id: ID!
+    email: String!
+    role: UserRole!
+    clientIds: [ID!]!
+  }
+
   type AuthPayload {
     accessToken: String!
     refreshToken: String!
@@ -186,6 +194,9 @@ export const typeDefs = /* GraphQL */ `
   type MetaConnection { connected: Boolean! name: String updatedAt: String expiresAt: String }
   # The App Secret is write-only: only whether one is saved is ever returned.
   type AppSettings { metaAppId: String hasMetaAppSecret: Boolean! metaRedirectUri: String }
+  # Agency-wide thresholds for "needs attention"; every page evaluates clients with these.
+  type AlertRules { roasDrop: Float! merFloor: Float! cpaCeiling: Float! stockDays: Int! }
+  input AlertRulesInput { roasDrop: Float! merFloor: Float! cpaCeiling: Float! stockDays: Int! }
   type ShopifySetup {
     platformAppConfigured: Boolean!
     oauthPublicUrl: String
@@ -377,6 +388,8 @@ export const typeDefs = /* GraphQL */ `
       attributionKey: String!, currency: String!, from: String!, to: String!,
       isMock: Boolean, limit: Int, after: ID): [Metric!]!
     me: User
+    users: [UserSummary!]!
+    alertRules: AlertRules!
     organizations: [Organization!]!
     organizationMembers(organizationId: ID): [OrganizationMember!]!
     organizationInvites(organizationId: ID): [OrganizationInvite!]!
@@ -432,6 +445,7 @@ export const typeDefs = /* GraphQL */ `
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!
     updateMetaAppSettings(appId: String!, appSecret: String): AppSettings!
+    updateAlertRules(input: AlertRulesInput!): AlertRules!
     startMetaOAuth(organizationId: ID): String!
     connectMeta(accessToken: String!, organizationId: ID): MetaConnection!
     disconnectMeta(organizationId: ID): Boolean!

@@ -5,6 +5,57 @@ import { redirectUri } from './public-url.js';
 
 const SETTINGS_ID = 'instance';
 
+export interface AlertRules {
+  roasDrop: number;
+  merFloor: number;
+  cpaCeiling: number;
+  stockDays: number;
+}
+
+/** Matches the column defaults so a fresh install evaluates clients before anyone saves. */
+export const DEFAULT_ALERT_RULES: AlertRules = { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 };
+
+const RULE_RANGES: Record<keyof AlertRules, readonly [number, number]> = {
+  roasDrop: [1, 100],
+  merFloor: [0.1, 20],
+  cpaCeiling: [1, 100_000],
+  stockDays: [1, 365],
+};
+
+function validateAlertRules(input: AlertRules): AlertRules {
+  const rules = {} as AlertRules;
+  for (const key of Object.keys(RULE_RANGES) as (keyof AlertRules)[]) {
+    const value = input[key];
+    const [min, max] = RULE_RANGES[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+      return badInput(`${key} must be between ${min} and ${max}`);
+    }
+    rules[key] = value;
+  }
+  if (!Number.isInteger(input.stockDays)) return badInput('stockDays must be a whole number');
+  return rules;
+}
+
+/** The agency's shared alert thresholds; every signed-in user may read them. */
+export async function readAlertRules(): Promise<AlertRules> {
+  const row = await prisma.appSetting.findUnique({
+    where: { id: SETTINGS_ID },
+    select: { roasDrop: true, merFloor: true, cpaCeiling: true, stockDays: true },
+  });
+  return row ?? DEFAULT_ALERT_RULES;
+}
+
+/** Saves the thresholds for everyone. The caller enforces the admin role. */
+export async function saveAlertRules(input: AlertRules): Promise<AlertRules> {
+  const rules = validateAlertRules(input);
+  await prisma.appSetting.upsert({
+    where: { id: SETTINGS_ID },
+    create: { id: SETTINGS_ID, ...rules },
+    update: rules,
+  });
+  return rules;
+}
+
 /** What the settings screen may see. The secret is reported only as set or not. */
 export async function readAppSettings() {
   const row = await prisma.appSetting.findUnique({ where: { id: SETTINGS_ID } });

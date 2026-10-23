@@ -17,7 +17,7 @@ export interface BarListProps {
   className?: string
 }
 
-/** Ranked breakdown: label + mono value on one line, a thin hairline-weight bar beneath. */
+/** Ranked breakdown: label + value on one line, a thin cobalt bar beneath. */
 export function BarList({ items, className }: BarListProps) {
   const max = Math.max(...items.map((item) => item.value), 0)
   return (
@@ -26,11 +26,11 @@ export function BarList({ items, className }: BarListProps) {
         <li key={item.key} className="min-w-0">
           <div className="flex items-baseline justify-between gap-3 text-sm">
             <span className="min-w-0 truncate">{item.label}</span>
-            <span className="shrink-0 font-mono tabular-nums">{item.display ?? item.value}</span>
+            <span className="shrink-0 font-medium tabular-nums">{item.display ?? item.value}</span>
           </div>
-          <div className="mt-1.5 h-1 rounded-full bg-muted">
+          <div className="mt-1.5 h-1 rounded-full bg-border/70">
             <div
-              className="h-full rounded-full bg-foreground/70"
+              className="h-full rounded-full bg-primary/55"
               style={{ width: `${max > 0 ? (item.value / max) * 100 : 0}%` }}
             />
           </div>

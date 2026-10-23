@@ -174,7 +174,7 @@ describe('sample data', () => {
   });
 
   it('shows one stable, one warning and one bad client over the last 30 days', () => {
-    const rules = { roasDrop: 20, cpaCeiling: 35, stockDays: 14 };
+    const rules = { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 };
     const statuses = demoClientsOverview('2026-09-17', '2026-10-16', now).map((s) => evaluateHealth(s, rules).status);
     expect(statuses).toEqual(['stable', 'warn', 'bad']);
   });

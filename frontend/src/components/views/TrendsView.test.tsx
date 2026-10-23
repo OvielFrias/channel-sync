@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET_CLIENTS, GET_CLIENT_OVERVIEW } from '@/lib/graphql';
@@ -7,15 +7,14 @@ import { TrendsView } from './TrendsView';
 
 const mockUseQuery = vi.fn();
 const mockApolloQuery = vi.fn();
+const mockApolloClient = { query: (options: any) => mockApolloQuery(options) };
 
 vi.mock('@apollo/client/react', async () => {
   const actual = await vi.importActual<typeof import('@apollo/client/react')>('@apollo/client/react');
   return {
     ...actual,
     useQuery: (query: unknown, options?: any) => mockUseQuery(query, options),
-    useApolloClient: () => ({
-      query: (options: any) => mockApolloQuery(options),
-    }),
+    useApolloClient: () => mockApolloClient,
   };
 });
 
@@ -39,7 +38,41 @@ function emptyTotals(): ClientOverviewTotals {
   };
 }
 
-function makeOverview(clientId: string, days: ClientOverviewDay[], isMock = false): ClientOverview {
+function totalsFromDays(days: ClientOverviewDay[]): ClientOverviewTotals {
+  const sum = (pick: (day: ClientOverviewDay) => number) => days.reduce((acc, day) => acc + pick(day), 0);
+  const spend = sum((day) => day.spend);
+  const revenue = sum((day) => day.revenue);
+  const orders = sum((day) => day.orders);
+  const metaRevenue = sum((day) => day.metaRevenue);
+  const metaConversions = sum((day) => day.metaConversions);
+  const impressions = sum((day) => day.impressions);
+  const clicks = sum((day) => day.clicks);
+  const sessions = days.some((day) => day.sessions !== null) ? sum((day) => day.sessions ?? 0) : null;
+  return {
+    spend,
+    revenue,
+    orders,
+    metaRevenue,
+    metaConversions,
+    impressions,
+    clicks,
+    sessions,
+    mer: spend > 0 ? revenue / spend : null,
+    blendedCpa: orders > 0 ? spend / orders : null,
+    aov: orders > 0 ? revenue / orders : null,
+    metaRoas: spend > 0 ? metaRevenue / spend : null,
+    ctr: impressions > 0 ? clicks / impressions : null,
+    cpm: impressions > 0 ? (spend / impressions) * 1000 : null,
+    conversionRate: clicks > 0 ? metaConversions / clicks : null,
+  };
+}
+
+function makeOverview(
+  clientId: string,
+  days: ClientOverviewDay[],
+  isMock = false,
+  previousTotals: ClientOverviewTotals = emptyTotals(),
+): ClientOverview {
   return {
     clientId,
     from: '2026-09-20',
@@ -50,14 +83,15 @@ function makeOverview(clientId: string, days: ClientOverviewDay[], isMock = fals
     hasShopify: true,
     hasMeta: true,
     days,
-    totals: emptyTotals(),
-    previousTotals: emptyTotals(),
+    totals: totalsFromDays(days),
+    previousTotals,
     channels: [],
   };
 }
 
 const clientA: Client = { id: 'client-a', name: 'Alpha Brand', reportingTimezone: 'UTC' };
 const clientB: Client = { id: 'client-b', name: 'Beta Apparel', reportingTimezone: 'UTC' };
+const clientC: Client = { id: 'client-c', name: 'Gamma Goods', reportingTimezone: 'UTC' };
 
 const clientADays: ClientOverviewDay[] = [
   {
@@ -109,33 +143,35 @@ const clientBDays: ClientOverviewDay[] = [
   },
 ];
 
+function mockSingleClientOverview(overview: ClientOverview, clientId = 'client-a') {
+  mockUseQuery.mockImplementation((query: unknown, options?: any) => {
+    if (query === GET_CLIENTS) {
+      return {
+        data: { clients: [clientA, clientB] },
+        loading: false,
+        error: undefined,
+      };
+    }
+    if (query === GET_CLIENT_OVERVIEW && options?.variables?.clientId === clientId) {
+      return {
+        data: { clientOverview: overview },
+        loading: false,
+        error: undefined,
+      };
+    }
+    return { data: undefined, loading: false, error: undefined };
+  });
+}
+
 describe('TrendsView with real client overview data', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.history.replaceState({}, '', '/trends');
   });
 
   it('renders values computed from mocked days for a single client', async () => {
     const user = userEvent.setup();
-
-    mockUseQuery.mockImplementation((query: unknown, options?: any) => {
-      if (query === GET_CLIENTS) {
-        return {
-          data: { clients: [clientA, clientB] },
-          loading: false,
-          error: undefined,
-        };
-      }
-      if (query === GET_CLIENT_OVERVIEW) {
-        if (options?.variables?.clientId === 'client-a') {
-          return {
-            data: { clientOverview: makeOverview('client-a', clientADays) },
-            loading: false,
-            error: undefined,
-          };
-        }
-      }
-      return { data: undefined, loading: false, error: undefined };
-    });
+    mockSingleClientOverview(makeOverview('client-a', clientADays));
 
     render(<TrendsView />);
 
@@ -165,6 +201,9 @@ describe('TrendsView with real client overview data', () => {
     expect(screen.getAllByText('Oct 19').length).toBeGreaterThan(0);
     expect(screen.getByText('$300.00')).toBeInTheDocument();
     expect(screen.getAllByText('$1,200.00').length).toBeGreaterThan(0);
+
+    // Single-client scope links back to the client page.
+    expect(screen.getByRole('link', { name: /Open client/ })).toHaveAttribute('href', '/clients/client-a');
   });
 
   it('"All clients" sums two clients days and derives ratios', async () => {
@@ -232,6 +271,165 @@ describe('TrendsView with real client overview data', () => {
     expect(screen.getByText('$13.64')).toBeInTheDocument();
   });
 
+  it('sorts the daily table newest first', async () => {
+    const user = userEvent.setup();
+    mockSingleClientOverview(makeOverview('client-a', clientADays));
+
+    render(<TrendsView />);
+    await user.selectOptions(screen.getByLabelText('Scope'), 'client-a');
+
+    const table = await screen.findByRole('table');
+    const rows = within(table).getAllByRole('row').slice(1);
+
+    expect(within(rows[0]).getByText('Oct 19')).toBeInTheDocument();
+    expect(within(rows[1]).getByText('Oct 18')).toBeInTheDocument();
+  });
+
+  it('rounds fractional Meta conversions in the table and summary', async () => {
+    const user = userEvent.setup();
+    const fractionalDays: ClientOverviewDay[] = [
+      { ...clientADays[0], metaConversions: 17.933 },
+      { ...clientADays[1], metaConversions: 619.366 },
+    ];
+    mockSingleClientOverview(makeOverview('client-a', fractionalDays));
+
+    render(<TrendsView />);
+    await user.selectOptions(screen.getByLabelText('Scope'), 'client-a');
+
+    expect(screen.getByText('17.9')).toBeInTheDocument();
+    expect(screen.getByText('619')).toBeInTheDocument();
+    expect(screen.getByText('637')).toBeInTheDocument();
+    expect(screen.queryByText('619.366')).not.toBeInTheDocument();
+  });
+
+  it('keeps scope and range in the URL', async () => {
+    const user = userEvent.setup();
+    mockUseQuery.mockImplementation((query: unknown, options?: any) => {
+      if (query === GET_CLIENTS) {
+        return { data: { clients: [clientA, clientB] }, loading: false, error: undefined };
+      }
+      if (query === GET_CLIENT_OVERVIEW) {
+        const id = options?.variables?.clientId;
+        return {
+          data: { clientOverview: makeOverview(id, id === 'client-b' ? clientBDays : clientADays) },
+          loading: false,
+          error: undefined,
+        };
+      }
+      return { data: undefined, loading: false, error: undefined };
+    });
+
+    window.history.replaceState({}, '', '/trends?client=client-a&range=7d');
+    render(<TrendsView />);
+
+    const select = screen.getByLabelText('Scope');
+    expect(select).toHaveValue('client-a');
+    expect(screen.getByRole('button', { name: '7D' })).toHaveAttribute('aria-pressed', 'true');
+
+    await user.selectOptions(select, 'client-b');
+    expect(window.location.search).toBe('?client=client-b&range=7d');
+
+    await user.click(screen.getByRole('button', { name: '90D' }));
+    expect(window.location.search).toBe('?client=client-b&range=90d');
+
+    await user.selectOptions(select, 'all');
+    expect(window.location.search).toBe('?range=90d');
+  });
+
+  it('lists each client with revenue share and MER in portfolio scope', async () => {
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_CLIENTS) {
+        return { data: { clients: [clientA, clientB] }, loading: false, error: undefined };
+      }
+      return { data: undefined, loading: false, error: undefined };
+    });
+
+    mockApolloQuery.mockImplementation(({ variables }: any) => {
+      if (variables.clientId === 'client-a') {
+        return Promise.resolve({ data: { clientOverview: makeOverview('client-a', clientADays) } });
+      }
+      if (variables.clientId === 'client-b') {
+        return Promise.resolve({ data: { clientOverview: makeOverview('client-b', clientBDays) } });
+      }
+      return Promise.reject(new Error('Unknown client'));
+    });
+
+    render(<TrendsView />);
+
+    await waitFor(() => expect(screen.getByText('$2,850')).toBeInTheDocument());
+
+    const section = screen.getByRole('heading', { name: 'Clients' }).closest('section');
+    expect(section).not.toBeNull();
+
+    const items = within(section!).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent('Alpha Brand');
+    expect(items[0]).toHaveTextContent('$2,000');
+    expect(items[1]).toHaveTextContent('Beta Apparel');
+    expect(items[1]).toHaveTextContent('$850');
+
+    expect(within(items[0]).getByRole('link', { name: 'Alpha Brand' })).toHaveAttribute(
+      'href',
+      '/clients/client-a',
+    );
+    expect(within(section!).getByText(/70% of revenue/)).toHaveTextContent('MER 4.00x');
+    expect(within(section!).getByRole('link', { name: 'View all' })).toHaveAttribute(
+      'href',
+      '/clients',
+    );
+  });
+
+  it('shows clients without data last in portfolio scope', async () => {
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_CLIENTS) {
+        return { data: { clients: [clientA, clientB, clientC] }, loading: false, error: undefined };
+      }
+      return { data: undefined, loading: false, error: undefined };
+    });
+
+    mockApolloQuery.mockImplementation(({ variables }: any) => {
+      if (variables.clientId === 'client-a') {
+        return Promise.resolve({ data: { clientOverview: makeOverview('client-a', clientADays) } });
+      }
+      if (variables.clientId === 'client-b') {
+        return Promise.resolve({ data: { clientOverview: makeOverview('client-b', clientBDays) } });
+      }
+      return Promise.resolve({ data: { clientOverview: makeOverview('client-c', []) } });
+    });
+
+    render(<TrendsView />);
+
+    await waitFor(() => expect(screen.getByText('$2,850')).toBeInTheDocument());
+
+    const section = screen.getByRole('heading', { name: 'Clients' }).closest('section');
+    const items = within(section!).getAllByRole('listitem');
+
+    expect(items).toHaveLength(3);
+    expect(items[2]).toHaveTextContent('Gamma Goods');
+    expect(items[2]).toHaveTextContent('No data in this period');
+  });
+
+  it('shows deltas against the previous equal-length period', async () => {
+    const user = userEvent.setup();
+    const previous = {
+      ...emptyTotals(),
+      spend: 400,
+      revenue: 1000,
+      orders: 20,
+    };
+    mockSingleClientOverview(makeOverview('client-a', clientADays, false, previous));
+
+    render(<TrendsView />);
+    await user.selectOptions(screen.getByLabelText('Scope'), 'client-a');
+
+    // Spend 500 vs 400, revenue 2000 vs 1000, MER 4.00x vs 2.50x,
+    // CPA $12.50 vs $20.00, orders 40 vs 20.
+    expect(screen.getByText('25.0%')).toBeInTheDocument();
+    expect(screen.getAllByText('100.0%')).toHaveLength(2);
+    expect(screen.getByText('60.0%')).toBeInTheDocument();
+    expect(screen.getByText('37.5%')).toBeInTheDocument();
+  });
+
   it('renders "—" for MER and CPA when spend or orders are zero', async () => {
     const user = userEvent.setup();
 
@@ -249,25 +447,7 @@ describe('TrendsView with real client overview data', () => {
       },
     ];
 
-    mockUseQuery.mockImplementation((query: unknown, options?: any) => {
-      if (query === GET_CLIENTS) {
-        return {
-          data: { clients: [clientA] },
-          loading: false,
-          error: undefined,
-        };
-      }
-      if (query === GET_CLIENT_OVERVIEW) {
-        if (options?.variables?.clientId === 'client-a') {
-          return {
-            data: { clientOverview: makeOverview('client-a', zeroSpendDays) },
-            loading: false,
-            error: undefined,
-          };
-        }
-      }
-      return { data: undefined, loading: false, error: undefined };
-    });
+    mockSingleClientOverview(makeOverview('client-a', zeroSpendDays));
 
     render(<TrendsView />);
 
@@ -287,23 +467,7 @@ describe('TrendsView with real client overview data', () => {
   it('displays "Sample data" badge when overview isMock is true', async () => {
     const user = userEvent.setup();
 
-    mockUseQuery.mockImplementation((query: unknown) => {
-      if (query === GET_CLIENTS) {
-        return {
-          data: { clients: [clientA] },
-          loading: false,
-          error: undefined,
-        };
-      }
-      if (query === GET_CLIENT_OVERVIEW) {
-        return {
-          data: { clientOverview: makeOverview('client-a', clientADays, true) },
-          loading: false,
-          error: undefined,
-        };
-      }
-      return { data: undefined, loading: false, error: undefined };
-    });
+    mockSingleClientOverview(makeOverview('client-a', clientADays, true));
 
     render(<TrendsView />);
 
@@ -313,7 +477,7 @@ describe('TrendsView with real client overview data', () => {
     expect(screen.getByText('Sample data')).toBeInTheDocument();
   });
 
-  it('shows inline error when portfolio query fails', async () => {
+  it('shows an error state when the portfolio query fails', async () => {
     mockUseQuery.mockImplementation((query: unknown) => {
       if (query === GET_CLIENTS) {
         return {
@@ -332,5 +496,6 @@ describe('TrendsView with real client overview data', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('Failed to load client overview');
     });
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
 });

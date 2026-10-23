@@ -732,3 +732,38 @@ export const GET_CLIENTS_OVERVIEW = gql`
     }
   }
 `;
+
+/** Agency-wide thresholds; every signed-in user reads the same set. */
+export const GET_ALERT_RULES = gql`
+  query GetAlertRules {
+    alertRules {
+      roasDrop
+      merFloor
+      cpaCeiling
+      stockDays
+    }
+  }
+`;
+
+export const UPDATE_ALERT_RULES = gql`
+  mutation UpdateAlertRules($input: AlertRulesInput!) {
+    updateAlertRules(input: $input) {
+      roasDrop
+      merFloor
+      cpaCeiling
+      stockDays
+    }
+  }
+`;
+
+/** Admin-only directory for Access & roles. */
+export const GET_USERS = gql`
+  query GetUsers {
+    users {
+      id
+      email
+      role
+      clientIds
+    }
+  }
+`;

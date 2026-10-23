@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
-import { GET_CLIENTS, SET_CLIENT_MEMBERSHIP } from '../../lib/graphql';
+import { GET_CLIENTS, GET_USERS, SET_CLIENT_MEMBERSHIP } from '../../lib/graphql';
 import { useAuth } from '../../context/AuthContext';
 import { useOrganization } from '../../context/OrganizationContext';
 import type { Client } from '../../types';
@@ -8,9 +8,16 @@ import { cn } from '@/lib/utils';
 import { PageBody } from '@/components/ui/page-layout';
 import { Section } from '@/components/ui/section';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
+
+/** Row from the admin-only `users` query: who exists and which clients they can open. */
+interface DirectoryUser {
+  id: string;
+  email: string;
+  role: 'USER' | 'ADMIN';
+  clientIds: string[];
+}
 
 function DefRow({ label, value }: { label: string; value: string }) {
   return (
@@ -32,30 +39,37 @@ export function AdminView() {
     variables: { organizationId },
     skip: organizationLoading,
   });
+  const { data: usersData, refetch: refetchUsers } = useQuery<{ users: DirectoryUser[] }>(GET_USERS, {
+    skip: !isAdmin,
+  });
   const clients = clientsData?.clients ?? [];
+  const users = usersData?.users ?? [];
+  const membersOf = (clientId: string) => users.filter((entry) => entry.clientIds.includes(clientId));
 
   const [setMembership] = useMutation(SET_CLIENT_MEMBERSHIP);
 
-  const handleAssign = async (assigned: boolean) => {
-    if (!targetUserId || !selectedClientId) {
-      setMembershipStatus('Please enter a User ID and select a client.');
-      return;
-    }
+  const updateMembership = async (clientId: string, userId: string, assigned: boolean) => {
     try {
-      setMembershipStatus('Updating membership...');
-      await setMembership({
-        variables: { clientId: selectedClientId, userId: targetUserId, assigned },
-      });
-      setMembershipStatus(`Successfully ${assigned ? 'granted' : 'revoked'} access.`);
-      refetchClients();
+      setMembershipStatus('Updating membership…');
+      await setMembership({ variables: { clientId, userId, assigned } });
+      setMembershipStatus(`${assigned ? 'Granted' : 'Revoked'} access for ${users.find((entry) => entry.id === userId)?.email ?? 'the user'}.`);
+      await Promise.all([refetchClients(), refetchUsers()]);
       setTimeout(() => setMembershipStatus(null), 4000);
     } catch (err: any) {
       setMembershipStatus(`Failed: ${err.message}`);
     }
   };
 
+  const handleAssign = async (assigned: boolean) => {
+    if (!targetUserId || !selectedClientId) {
+      setMembershipStatus('Select a user and a client first.');
+      return;
+    }
+    await updateMembership(selectedClientId, targetUserId, assigned);
+  };
+
   const statusIsError =
-    membershipStatus?.startsWith('Failed') || membershipStatus?.startsWith('Please');
+    membershipStatus?.startsWith('Failed') || membershipStatus?.startsWith('Select');
 
   return (
     <PageBody
@@ -112,13 +126,20 @@ export function AdminView() {
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <Label htmlFor="membership-user">User ID</Label>
-            <Input
+            <Label htmlFor="membership-user">User</Label>
+            <Select
               id="membership-user"
-              placeholder="e.g. cmurd0huh..."
               value={targetUserId}
               onChange={(e) => setTargetUserId(e.target.value)}
-            />
+            >
+              <option value="">Select user…</option>
+              {users.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.email}
+                  {entry.role === 'ADMIN' ? ' (admin)' : ''}
+                </option>
+              ))}
+            </Select>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="membership-client">Client</Label>
@@ -127,10 +148,10 @@ export function AdminView() {
               value={selectedClientId}
               onChange={(e) => setSelectedClientId(e.target.value)}
             >
-              <option value="">Select client...</option>
+              <option value="">Select client…</option>
               {clients.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} ({c.id})
+                  {c.name}
                 </option>
               ))}
             </Select>
@@ -166,7 +187,7 @@ export function AdminView() {
 
       <Section
         title="Client accounts"
-        description="Accounts available for membership assignment."
+        description="Members listed under each client can open it."
         action={<span className="text-xs text-muted-foreground">{clients.length} clients</span>}
         fill
       >
@@ -174,17 +195,47 @@ export function AdminView() {
           <p className="py-4 text-sm text-muted-foreground">No client accounts yet.</p>
         ) : (
           <ul className="divide-y">
-            {clients.map((c) => (
-              <li key={c.id} className="flex items-baseline justify-between gap-4 py-2">
-                <span className="min-w-0 flex-1 truncate text-sm font-medium">{c.name}</span>
-                <span
-                  title={c.id}
-                  className="min-w-0 max-w-[55%] shrink-0 truncate font-mono text-xs text-muted-foreground"
-                >
-                  {c.id}
-                </span>
-              </li>
-            ))}
+            {clients.map((c) => {
+              const members = membersOf(c.id);
+              return (
+                <li key={c.id} className="py-2.5 first:pt-0 last:pb-0">
+                  <div className="flex items-baseline justify-between gap-4">
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium" title={c.id}>
+                      {c.name}
+                    </span>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {members.length === 1 ? '1 member' : `${members.length} members`}
+                    </span>
+                  </div>
+                  {members.length === 0 ? (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {isAdmin ? 'No members. Grant access above.' : 'Only administrators can see members.'}
+                    </p>
+                  ) : (
+                    <ul className="mt-1 space-y-1">
+                      {members.map((entry) => (
+                        <li key={entry.id} className="flex items-center justify-between gap-3">
+                          <span className="min-w-0 truncate text-xs text-muted-foreground" title={entry.id}>
+                            {entry.email}
+                            {entry.role === 'ADMIN' ? ' · admin' : ''}
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 shrink-0 px-2 text-xs text-destructive hover:text-destructive"
+                            onClick={() => void updateMembership(c.id, entry.id, false)}
+                            disabled={!isAdmin}
+                            aria-label={`Revoke ${entry.email} from ${c.name}`}
+                          >
+                            Revoke
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Section>

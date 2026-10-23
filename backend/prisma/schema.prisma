@@ -242,6 +242,11 @@ model AppSetting {
   encryptedMetaAppSecret String?
   // Facebook Login for Business uses a configuration ID instead of scopes.
   metaLoginConfigId      String?
+  // Agency-wide alert thresholds. One row means every staff member evaluates clients the same way.
+  roasDrop               Float    @default(20)
+  merFloor               Float    @default(2)
+  cpaCeiling             Float    @default(35)
+  stockDays              Int      @default(14)
   updatedAt              DateTime @updatedAt
 }
 

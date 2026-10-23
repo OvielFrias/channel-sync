@@ -13,10 +13,12 @@ import type { MetaAdAccount, MetaConnection } from '../types';
 import { useOrganization } from '@/context/OrganizationContext';
 import { ConfirmRemoveDialog } from '@/components/ConfirmRemoveDialog';
 import { metaTokenExpiry } from '@/lib/meta-connection';
+import { ROUTES } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Link } from '@/components/ui/link';
 import { Section } from '@/components/ui/section';
 import { StatusDot } from '@/components/ui/status-dot';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -34,7 +36,7 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
 
   const { data, refetch } = useQuery<{ metaConnection: MetaConnection }>(GET_META_CONNECTION, { variables });
   const connection = data?.metaConnection;
-  const { data: accountsData, error: accountsError } = useQuery<{ metaAdAccounts: MetaAdAccount[] }>(
+  const { data: accountsData, error: accountsError, loading: accountsLoading } = useQuery<{ metaAdAccounts: MetaAdAccount[] }>(
     GET_META_AD_ACCOUNTS,
     { variables, skip: !connection?.connected },
   );
@@ -105,11 +107,16 @@ export function MetaConnectionSection({ title = 'Connection' }: { title?: string
       {connection?.connected ? (
         <p className="mb-3 text-sm text-muted-foreground">
           Connected as <span className="text-foreground">{connection.name}</span> ·{' '}
-          {accounts.length} ad accounts available
+          {accountsLoading ? 'loading ad accounts…' : `${accounts.length} ad accounts available`}
         </p>
       ) : (
         <p className="mb-3 text-sm text-muted-foreground">
           Sign in with the Facebook account that manages this organization&apos;s ad accounts (ads_read).
+          Connect with Facebook needs the App ID and App Secret in{' '}
+          <Link href={ROUTES.metaApp} className="text-foreground underline-offset-4 hover:underline">
+            Settings → Meta app
+          </Link>
+          .
         </p>
       )}
 

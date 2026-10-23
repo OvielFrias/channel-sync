@@ -6,9 +6,9 @@
 import { map, of, type Observable } from 'rxjs';
 import type { DocumentNode, FieldNode, OperationDefinitionNode, ValueNode } from 'graphql';
 import {
-  demoAllIntegrations, demoAppSettings, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoDatasets,
+  demoAllIntegrations, demoAlertRules, demoAppSettings, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoDatasets,
   demoIntegrations, demoInventory, demoJobs, demoMetaAdAccounts, demoMetaConnection, demoMetaDailyStats, demoMetaInsights,
-  demoMetrics, demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup,
+  demoMetrics, demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup, demoUsers,
 } from './demoData';
 
 export const DEMO_MODE_KEY = 'channelsync:presentation-mode';
@@ -29,6 +29,8 @@ const today = () => new Date().toISOString().slice(0, 10);
 // Root field -> [GraphQL type of the answer, sample answer]. Every Query field in the schema has one.
 export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   clients: ['Client', () => demoClients],
+  users: ['UserSummary', () => demoUsers],
+  alertRules: ['AlertRules', () => demoAlertRules],
   clientOverview: ['ClientOverview', args => demoClientOverview(args.clientId, args.from, args.to)],
   clientsOverview: ['ClientOverviewSummary', args => demoClientsOverview(args.from, args.to)],
   clientNotes: ['ClientNote', args => demoClientNotes(args.clientId)],

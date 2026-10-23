@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { AlertCircle, ChevronRight } from 'lucide-react';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import {
   CartesianGrid,
@@ -13,25 +14,31 @@ import {
 import { GET_CLIENTS, GET_CLIENT_OVERVIEW } from '../../lib/graphql';
 import { useOrganization } from '../../context/OrganizationContext';
 import type { Client, ClientOverview, ClientOverviewDay } from '../../types';
-import { cn, formatCurrency } from '@/lib/utils';
+import { cn, formatConversions, formatCurrency } from '@/lib/utils';
+import { computeDateRange, parseRangePreset, type DateRangePreset } from '@/lib/date-range';
+import { replaceNavigate } from '@/lib/router';
+import { ROUTES } from '@/lib/routes';
 import { Page, PageBody } from '@/components/ui/page-layout';
 import { PageHeader } from '@/components/ui/page-header';
 import { Section } from '@/components/ui/section';
 import { StatStrip } from '@/components/ui/stat-strip';
-import { BarList } from '@/components/ui/bar-list';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Select } from '@/components/ui/select';
+import { Button } from '@/components/ui/button';
+import { Link } from '@/components/ui/link';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { computeDateRange, type DateRangePreset } from '@/lib/date-range';
+import { Delta, calcDelta } from '@/components/ui/delta';
 
 type LineMetric = 'revenue' | 'conversionValue';
 type BarMetric = 'spend' | 'clicks' | 'cpa';
 
+const RANGE_DAYS: Record<DateRangePreset, number> = { '7d': 7, '30d': 30, '90d': 90 };
+
 const LINE_LABEL: Record<LineMetric, string> = {
   revenue: 'Shopify revenue',
-  conversionValue: 'Meta revenue',
+  conversionValue: 'Meta-reported revenue',
 };
 
 const BAR_LABEL: Record<BarMetric, string> = {
@@ -39,6 +46,14 @@ const BAR_LABEL: Record<BarMetric, string> = {
   clicks: 'Ad clicks',
   cpa: 'Cost per acquisition',
 };
+
+const BAR_TOGGLE_LABEL: Record<BarMetric, string> = {
+  spend: 'Spend',
+  cpa: 'CPA',
+  clicks: 'Clicks',
+};
+
+const BAR_KEYS = new Set<string>(Object.keys(BAR_LABEL));
 
 export interface TrendRow {
   date: string;
@@ -55,8 +70,21 @@ export interface TrendRow {
   cpa: number | null;
 }
 
+function subscribeToUrl(listener: () => void) {
+  window.addEventListener('popstate', listener);
+  window.addEventListener('channel-sync:navigate', listener);
+  return () => {
+    window.removeEventListener('popstate', listener);
+    window.removeEventListener('channel-sync:navigate', listener);
+  };
+}
+
+function getSearchSnapshot() {
+  return window.location.search;
+}
+
 // Spend-like metrics plot as grey bars; there are no coloured duplications between axes.
-// ROAS is always the dashed foreground line on the right axis.
+// MER is always the dashed foreground line on the right axis.
 function compactNumber(n: number) {
   return n >= 1000 ? `${Math.round((n / 1000) * 10) / 10}k` : `${n}`;
 }
@@ -86,11 +114,11 @@ function ChartTooltip({ active, payload, label }: any) {
         {payload.map((entry: any) => (
           <div key={entry.dataKey} className="flex items-center gap-2">
             <Swatch
-              kind={entry.dataKey === 'roas' ? 'dashed' : 'line'}
+              kind={entry.dataKey === 'roas' ? 'dashed' : BAR_KEYS.has(entry.dataKey) ? 'bar' : 'line'}
               color={entry.color}
             />
             <span className="text-muted-foreground">{entry.name}</span>
-            <span className="ml-auto pl-3 font-mono tabular-nums">{formatValue(entry.dataKey, entry.value)}</span>
+            <span className="ml-auto pl-3 tabular-nums">{formatValue(entry.dataKey, entry.value)}</span>
           </div>
         ))}
       </div>
@@ -103,13 +131,18 @@ function Segmented<T extends string>({
   value,
   onChange,
   options,
+  label,
+  compact = false,
 }: {
   value: T;
   onChange: (value: T) => void;
   options: { value: T; label: string }[];
+  label: string;
+  /** Slightly smaller type and padding on narrow screens. */
+  compact?: boolean;
 }) {
   return (
-    <div role="group" className="inline-flex h-8 items-center rounded-md border p-0.5">
+    <div role="group" aria-label={label} className="inline-flex h-8 items-center rounded-md border p-0.5">
       {options.map((option) => (
         <button
           key={option.value}
@@ -117,7 +150,8 @@ function Segmented<T extends string>({
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
           className={cn(
-            'h-7 rounded-sm px-2.5 text-sm transition-colors hover:text-foreground',
+            'h-7 rounded-sm transition-colors hover:text-foreground',
+            compact ? 'px-2 text-xs sm:px-2.5 sm:text-sm' : 'px-2.5 text-sm',
             value === option.value ? 'font-medium text-foreground' : 'text-muted-foreground',
             option.value === value && 'bg-muted',
           )}
@@ -136,7 +170,7 @@ function DefRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-4 py-2 first:pt-0 last:pb-0">
       <span className="shrink-0 text-sm text-muted-foreground">{label}</span>
-      <span className="min-w-0 truncate text-right font-mono text-sm tabular-nums">{value}</span>
+      <span className="min-w-0 truncate text-right text-sm tabular-nums">{value}</span>
     </div>
   );
 }
@@ -241,18 +275,39 @@ function aggregateDays(overviews: ClientOverview[]): { days: ClientOverviewDay[]
   return { days: aggregatedDays, isMock };
 }
 
+interface PeriodTotals {
+  spend: number;
+  revenue: number;
+  orders: number;
+  mer: number | null;
+  cpa: number | null;
+}
+
+interface ClientBreakdownRow {
+  id: string;
+  name: string;
+  revenue: number;
+  mer: number | null;
+  share: number;
+  noData: boolean;
+}
+
 export function TrendsView() {
-  const [selectedClientId, setSelectedClientId] = useState<string>('all');
-  const [rangePreset, setRangePreset] = useState<DateRangePreset>('30d');
+  // Scope and range live in the URL so a view can be shared and survives reloads.
+  const search = useSyncExternalStore(subscribeToUrl, getSearchSnapshot, () => '');
+  const searchParams = useMemo(() => new URLSearchParams(search), [search]);
+  const rangePreset = parseRangePreset(searchParams.get('range'));
+  const selectedClientId = searchParams.get('client') || 'all';
   const [lineMetric, setLineMetric] = useState<LineMetric>('revenue');
   const [barMetric, setBarMetric] = useState<BarMetric>('spend');
+  const [reloadKey, setReloadKey] = useState(0);
 
   const { from, to } = useMemo(() => computeDateRange(rangePreset), [rangePreset]);
 
   const client = useApolloClient();
 
   const { organizationId, loading: organizationLoading } = useOrganization();
-  const { data: clientsData, loading: clientsLoading, error: clientsError } = useQuery<{ clients: Client[] }>(
+  const { data: clientsData, loading: clientsLoading, error: clientsError, refetch: refetchClients } = useQuery<{ clients: Client[] }>(
     GET_CLIENTS,
     { variables: { organizationId, limit: 500 }, skip: organizationLoading },
   );
@@ -265,6 +320,7 @@ export function TrendsView() {
     data: singleOverviewData,
     loading: singleLoading,
     error: singleError,
+    refetch: refetchSingle,
   } = useQuery<{ clientOverview: ClientOverview }>(GET_CLIENT_OVERVIEW, {
     variables: { clientId: selectedClientId, from, to },
     skip: !isSingleClient,
@@ -283,20 +339,24 @@ export function TrendsView() {
     overviews: [],
   });
 
-  const portfolioKey = isSingleClient ? '' : `${from}:${to}:${clients.map((c) => c.id).sort().join(',')}`;
+  // A stable id key keeps the portfolio request tied to the client set, not to a
+  // fresh array reference (which would re-run the effect on every render).
+  const clientIdsKey = clients.map((c) => c.id).sort().join(',');
+  const portfolioKey = isSingleClient ? '' : `${from}:${to}:${clientIdsKey}`;
 
   useEffect(() => {
-    if (isSingleClient || clientsLoading || clients.length === 0) {
+    const clientIds = clientIdsKey ? clientIdsKey.split(',') : [];
+    if (isSingleClient || clientsLoading || clientIds.length === 0) {
       return;
     }
 
     let cancelled = false;
 
     Promise.all(
-      clients.map((c) =>
+      clientIds.map((clientId) =>
         client.query<{ clientOverview: ClientOverview }>({
           query: GET_CLIENT_OVERVIEW,
-          variables: { clientId: c.id, from, to },
+          variables: { clientId, from, to },
         }),
       ),
     )
@@ -322,7 +382,7 @@ export function TrendsView() {
     return () => {
       cancelled = true;
     };
-  }, [isSingleClient, clients, clientsLoading, from, to, client, portfolioKey]);
+  }, [isSingleClient, clientsLoading, clientIdsKey, from, to, client, portfolioKey, reloadKey]);
 
   const isPortfolioStale = !isSingleClient && !clientsLoading && clients.length > 0 && portfolioState.key !== portfolioKey;
   const portfolioLoading = (!isSingleClient && (isPortfolioStale || portfolioState.loading)) || false;
@@ -332,15 +392,20 @@ export function TrendsView() {
   const isLoading = clientsLoading || (isSingleClient ? singleLoading : portfolioLoading);
   const queryError = clientsError || (isSingleClient ? singleError : portfolioError);
 
+  // Never show a previous client's overview while a newly selected client is loading.
+  const singleOverview =
+    isSingleClient && singleOverviewData?.clientOverview?.clientId === selectedClientId
+      ? singleOverviewData.clientOverview
+      : undefined;
+
   const { trendData, isMock } = useMemo(() => {
     if (isSingleClient) {
-      if (!singleOverviewData?.clientOverview) {
+      if (!singleOverview) {
         return { trendData: [] as TrendRow[], isMock: false };
       }
-      const overview = singleOverviewData.clientOverview;
       return {
-        trendData: buildTrendRows(overview.days),
-        isMock: overview.isMock,
+        trendData: buildTrendRows(singleOverview.days),
+        isMock: singleOverview.isMock,
       };
     } else {
       if (portfolioOverviews.length === 0) {
@@ -352,105 +417,215 @@ export function TrendsView() {
         isMock: aggregated.isMock,
       };
     }
-  }, [isSingleClient, singleOverviewData, portfolioOverviews]);
+  }, [isSingleClient, singleOverview, portfolioOverviews]);
 
-  const totals = useMemo(() => {
-    const totalSpend = trendData.reduce((acc, d) => acc + d.spend, 0);
-    const totalRev = trendData.reduce((acc, d) => acc + d.revenue, 0);
-    const avgRoas = totalSpend > 0 ? totalRev / totalSpend : null;
-    return { totalSpend, totalRev, avgRoas };
+  const totals = useMemo<PeriodTotals>(() => {
+    const spend = trendData.reduce((acc, d) => acc + d.spend, 0);
+    const revenue = trendData.reduce((acc, d) => acc + d.revenue, 0);
+    const orders = trendData.reduce((acc, d) => acc + d.orders, 0);
+    return {
+      spend,
+      revenue,
+      orders,
+      mer: spend > 0 ? revenue / spend : null,
+      cpa: orders > 0 ? spend / orders : null,
+    };
   }, [trendData]);
+
+  // Each overview already carries the equal-length period before its range, so the
+  // portfolio total is the sum of those per-client baselines.
+  const previousTotals = useMemo<PeriodTotals | null>(() => {
+    if (isSingleClient) {
+      const prev = singleOverview?.previousTotals;
+      if (!prev) return null;
+      return {
+        spend: prev.spend,
+        revenue: prev.revenue,
+        orders: prev.orders,
+        mer: prev.spend > 0 ? prev.revenue / prev.spend : null,
+        cpa: prev.orders > 0 ? prev.spend / prev.orders : null,
+      };
+    }
+
+    if (portfolioOverviews.length === 0) return null;
+    let spend = 0;
+    let revenue = 0;
+    let orders = 0;
+    for (const overview of portfolioOverviews) {
+      spend += overview.previousTotals.spend;
+      revenue += overview.previousTotals.revenue;
+      orders += overview.previousTotals.orders;
+    }
+    return {
+      spend,
+      revenue,
+      orders,
+      mer: spend > 0 ? revenue / spend : null,
+      cpa: orders > 0 ? spend / orders : null,
+    };
+  }, [isSingleClient, singleOverview, portfolioOverviews]);
 
   const summary = useMemo(() => {
     if (trendData.length === 0) return null;
     const days = trendData.length;
     const totalClicks = trendData.reduce((acc, d) => acc + d.clicks, 0);
     const totalConversions = trendData.reduce((acc, d) => acc + d.conversions, 0);
-    const totalOrders = trendData.reduce((acc, d) => acc + d.orders, 0);
     const daysWithRoas = trendData.filter((d): d is TrendRow & { roas: number } => d.roas !== null);
     const best = daysWithRoas.length > 0 ? daysWithRoas.reduce((a, d) => (d.roas > a.roas ? d : a)) : null;
     const worst = daysWithRoas.length > 0 ? daysWithRoas.reduce((a, d) => (d.roas < a.roas ? d : a)) : null;
     return {
-      days,
-      avgSpend: totals.totalSpend / days,
-      avgRevenue: totals.totalRev / days,
+      avgSpend: totals.spend / days,
+      avgRevenue: totals.revenue / days,
       best,
       worst,
       totalClicks,
       totalConversions,
-      blendedCpa: totalOrders > 0 ? totals.totalSpend / totalOrders : null,
     };
   }, [trendData, totals]);
+
+  const clientBreakdown = useMemo<ClientBreakdownRow[]>(() => {
+    if (isSingleClient || portfolioOverviews.length === 0) return [];
+    const portfolioRevenue = portfolioOverviews.reduce((acc, o) => acc + o.totals.revenue, 0);
+    return portfolioOverviews
+      .map((overview) => {
+        const matched = clients.find((c) => c.id === overview.clientId);
+        const spend = overview.totals.spend;
+        const revenue = overview.totals.revenue;
+        return {
+          id: overview.clientId,
+          name: matched?.name ?? overview.clientId,
+          revenue,
+          mer: spend > 0 ? revenue / spend : null,
+          share: portfolioRevenue > 0 ? (revenue / portfolioRevenue) * 100 : 0,
+          noData: spend === 0 && revenue === 0,
+        };
+      })
+      .sort((a, b) => {
+        if (a.noData !== b.noData) return a.noData ? 1 : -1;
+        return b.revenue - a.revenue;
+      });
+  }, [isSingleClient, portfolioOverviews, clients]);
+
+  const mixedCurrency = useMemo(() => {
+    if (isSingleClient) return Boolean(singleOverview?.mixedCurrency);
+    const currencies = new Set(
+      portfolioOverviews.map((o) => o.currency).filter((currency): currency is string => Boolean(currency)),
+    );
+    return currencies.size > 1 || portfolioOverviews.some((o) => o.mixedCurrency);
+  }, [isSingleClient, singleOverview, portfolioOverviews]);
+
+  const rangeDays = RANGE_DAYS[rangePreset];
+  const selectedClient = clients.find((c) => c.id === selectedClientId);
+  const scopeLabel = isSingleClient ? (selectedClient?.name ?? 'this client') : 'the whole portfolio';
+  const hasData = trendData.length > 0;
+
+  const updateSearch = (changes: { range?: DateRangePreset; client?: string }) => {
+    const params = new URLSearchParams(window.location.search);
+    if (changes.range !== undefined) {
+      if (changes.range === '30d') {
+        params.delete('range');
+      } else {
+        params.set('range', changes.range);
+      }
+    }
+    if (changes.client !== undefined) {
+      if (changes.client === 'all') {
+        params.delete('client');
+      } else {
+        params.set('client', changes.client);
+      }
+    }
+    const qs = params.toString();
+    replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  };
+
+  const retry = () => {
+    if (isSingleClient) {
+      void refetchSingle();
+      return;
+    }
+    if (clientsError) {
+      void refetchClients();
+      return;
+    }
+    setPortfolioState((prev) => ({ ...prev, loading: true, error: null }));
+    setReloadKey((key) => key + 1);
+  };
+
+  const header = (
+    <PageHeader
+      title="Trends"
+      description={`Last ${rangeDays} days for ${scopeLabel}, compared with the previous ${rangeDays} days.`}
+      actions={
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">Scope</span>
+            <Select
+              id="trends-scope"
+              aria-label="Scope"
+              className="h-8 w-52 truncate py-0 leading-5"
+              value={selectedClientId}
+              onChange={(e) => updateSearch({ client: e.target.value })}
+            >
+              <option value="all">Portfolio total (all clients)</option>
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+              {isSingleClient && !clientsLoading && !selectedClient && (
+                <option value={selectedClientId}>Client unavailable</option>
+              )}
+            </Select>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">Range</span>
+            <Segmented
+              label="Date range"
+              value={rangePreset}
+              onChange={(range) => updateSearch({ range })}
+              options={[
+                { value: '7d', label: '7D' },
+                { value: '30d', label: '30D' },
+                { value: '90d', label: '90D' },
+              ]}
+            />
+          </div>
+        </div>
+      }
+    />
+  );
+
+  if (queryError && !hasData) {
+    return (
+      <Page>
+        {header}
+        <Section title="Trends unavailable">
+          <p role="alert" className="text-sm text-destructive">
+            {queryError.message}
+          </p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {import.meta.env.DEV
+              ? 'Ensure the API server is running on port 4000, then try again.'
+              : 'Try again. If the problem continues, contact your administrator.'}
+          </p>
+          <Button variant="outline" size="sm" className="mt-3" onClick={retry}>
+            Try again
+          </Button>
+        </Section>
+      </Page>
+    );
+  }
 
   const legend = [
     { key: barMetric, label: BAR_LABEL[barMetric], kind: 'bar' as const, color: 'var(--chart-muted)' },
     { key: lineMetric, label: LINE_LABEL[lineMetric], kind: 'line' as const, color: 'var(--accent-blue)' },
-    { key: 'roas', label: 'MER (blended ROAS) (right axis)', kind: 'dashed' as const, color: 'var(--foreground)' },
+    { key: 'roas', label: 'MER (right axis)', kind: 'dashed' as const, color: 'var(--foreground)' },
   ];
 
   return (
     <Page>
-      <PageHeader
-        title="Trends"
-        description="Day-by-day performance for a client or the whole portfolio."
-        actions={
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            {isMock && <Badge variant="warning">Sample data</Badge>}
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">Scope</span>
-              <Select
-                id="trends-scope"
-                aria-label="Scope"
-                className="h-8 w-56 truncate py-0 leading-5"
-                value={selectedClientId}
-                onChange={(e) => setSelectedClientId(e.target.value)}
-              >
-                <option value="all">Portfolio total (all clients)</option>
-                {clients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">Range</span>
-              <Segmented
-                value={rangePreset}
-                onChange={setRangePreset}
-                options={[
-                  { value: '7d', label: '7D' },
-                  { value: '30d', label: '30D' },
-                  { value: '90d', label: '90D' },
-                ]}
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">Line</span>
-              <Segmented
-                value={lineMetric}
-                onChange={setLineMetric}
-                options={[
-                  { value: 'revenue', label: 'Revenue' },
-                  { value: 'conversionValue', label: 'Meta revenue' },
-                ]}
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">Bars</span>
-              <Segmented
-                value={barMetric}
-                onChange={setBarMetric}
-                options={[
-                  { value: 'spend', label: 'Spend' },
-                  { value: 'cpa', label: 'CPA' },
-                  { value: 'clicks', label: 'Clicks' },
-                ]}
-              />
-            </div>
-          </div>
-        }
-      />
+      {header}
 
       {queryError && (
         <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
@@ -458,11 +633,58 @@ export function TrendsView() {
         </div>
       )}
 
+      {(isMock || mixedCurrency) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {isMock && <Badge variant="warning">Sample data</Badge>}
+          {mixedCurrency && (
+            <div
+              role="alert"
+              className="flex items-center gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1 text-xs text-warning"
+            >
+              <AlertCircle className="size-3.5 shrink-0" />
+              <span>Multiple currencies detected. Figures are summed without currency conversion.</span>
+            </div>
+          )}
+        </div>
+      )}
+
       <StatStrip
         items={[
-          { label: 'Ad spend', value: formatCurrency(totals.totalSpend) },
-          { label: 'Shopify revenue', value: formatCurrency(totals.totalRev) },
-          { label: 'MER (blended ROAS)', value: totals.avgRoas != null ? `${totals.avgRoas.toFixed(2)}x` : '—' },
+          {
+            label: 'Ad spend',
+            value: hasData ? formatCurrency(totals.spend) : '—',
+            hint: hasData && (
+              <Delta delta={calcDelta(totals.spend, previousTotals?.spend)} type="neutral" />
+            ),
+          },
+          {
+            label: 'Revenue',
+            value: hasData ? formatCurrency(totals.revenue) : '—',
+            hint: hasData && (
+              <Delta delta={calcDelta(totals.revenue, previousTotals?.revenue)} />
+            ),
+          },
+          {
+            label: 'MER (blended ROAS)',
+            value: hasData && totals.mer != null ? `${totals.mer.toFixed(2)}x` : '—',
+            hint: hasData && (
+              <Delta delta={calcDelta(totals.mer, previousTotals?.mer)} />
+            ),
+          },
+          {
+            label: 'Blended CPA',
+            value: hasData && totals.cpa != null ? formatCurrency(totals.cpa, 2) : '—',
+            hint: hasData && (
+              <Delta delta={calcDelta(totals.cpa, previousTotals?.cpa)} type="inverse" />
+            ),
+          },
+          {
+            label: 'Orders',
+            value: hasData ? totals.orders.toLocaleString() : '—',
+            hint: hasData && (
+              <Delta delta={calcDelta(totals.orders, previousTotals?.orders)} />
+            ),
+          },
         ]}
       />
 
@@ -478,7 +700,6 @@ export function TrendsView() {
                 </div>
               ) : summary ? (
                 <div className="divide-y">
-                  <DefRow label="Days" value={String(summary.days)} />
                   <DefRow label="Avg daily spend" value={formatCurrency(summary.avgSpend, 2)} />
                   <DefRow label="Avg daily revenue" value={formatCurrency(summary.avgRevenue, 2)} />
                   <DefRow
@@ -490,10 +711,13 @@ export function TrendsView() {
                     value={summary.worst ? `${summary.worst.label} · ${summary.worst.roas!.toFixed(2)}x` : '—'}
                   />
                   <DefRow label="Total clicks" value={summary.totalClicks.toLocaleString()} />
-                  <DefRow label="Total conversions" value={summary.totalConversions.toLocaleString()} />
+                  <DefRow
+                    label="Meta-reported conversions"
+                    value={formatConversions(summary.totalConversions)}
+                  />
                   <DefRow
                     label="Blended CPA"
-                    value={summary.blendedCpa != null ? formatCurrency(summary.blendedCpa, 2) : '—'}
+                    value={totals.cpa != null ? formatCurrency(totals.cpa, 2) : '—'}
                   />
                 </div>
               ) : (
@@ -501,39 +725,114 @@ export function TrendsView() {
               )}
             </Section>
 
-            <Section title="Revenue by day" fill>
-              {isLoading && trendData.length === 0 ? (
-                <div className="space-y-2 py-2">
-                  <Skeleton className="h-6 w-full" />
-                  <Skeleton className="h-6 w-full" />
-                  <Skeleton className="h-6 w-full" />
-                </div>
-              ) : trendData.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No daily revenue for this selection.</p>
-              ) : (
-                <BarList
-                  items={[...trendData].reverse().map((d) => ({
-                    key: d.date,
-                    label: d.label,
-                    value: d.revenue,
-                    display: formatCurrency(d.revenue, 2),
-                    hint: d.roas != null ? `MER ${d.roas.toFixed(2)}x` : 'MER —',
-                  }))}
-                />
-              )}
-            </Section>
+            {isSingleClient ? (
+              <Section title="Client">
+                <Link
+                  href={ROUTES.clientDetail(selectedClientId)}
+                  className="inline-flex items-center gap-1 text-sm text-accent-blue underline-offset-4 hover:underline"
+                >
+                  Open client
+                  <ChevronRight aria-hidden className="size-3.5" />
+                </Link>
+              </Section>
+            ) : (
+              <Section
+                title="Clients"
+                description="Revenue share and MER by client."
+                action={
+                  <Link href={ROUTES.clients} className="text-sm text-muted-foreground transition-colors hover:text-foreground">
+                    View all
+                  </Link>
+                }
+              >
+                {isLoading && clientBreakdown.length === 0 ? (
+                  <div className="space-y-2 py-2">
+                    <Skeleton className="h-6 w-full" />
+                    <Skeleton className="h-6 w-full" />
+                    <Skeleton className="h-6 w-full" />
+                  </div>
+                ) : clientBreakdown.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No client data for this selection.</p>
+                ) : (
+                  <ul className="space-y-3">
+                    {clientBreakdown.map((row) => (
+                      <li key={row.id} className="min-w-0">
+                        <div className="flex items-baseline justify-between gap-3 text-sm">
+                          <Link
+                            href={ROUTES.clientDetail(row.id)}
+                            className="min-w-0 truncate transition-colors hover:text-accent-blue"
+                          >
+                            {row.name}
+                          </Link>
+                          <span className="shrink-0 font-medium tabular-nums">
+                            {row.noData ? '—' : formatCurrency(row.revenue)}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1 rounded-full bg-border/70">
+                          {row.share > 0 && (
+                            <div
+                              className="h-full rounded-full bg-primary/55"
+                              style={{ width: `${Math.max(2, row.share)}%` }}
+                            />
+                          )}
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {row.noData
+                            ? 'No data in this period'
+                            : `${row.share.toFixed(0)}% of revenue · MER ${row.mer != null ? `${row.mer.toFixed(2)}x` : '—'}`}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Section>
+            )}
           </>
         }
       >
-        <Section title={`${LINE_LABEL[lineMetric]} vs ${BAR_LABEL[barMetric]}`}>
-          {isLoading && trendData.length === 0 ? (
+        <Section
+          title="Daily trend"
+          description={`${LINE_LABEL[lineMetric]} (line) and ${BAR_LABEL[barMetric].toLowerCase().replace('meta', 'Meta')} (bars). MER on the right axis is Shopify revenue divided by Meta ad spend.`}
+          action={
+            <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="hidden text-xs text-muted-foreground md:inline">Line</span>
+                <Segmented
+                  label="Line metric"
+                  value={lineMetric}
+                  onChange={setLineMetric}
+                  compact
+                  options={[
+                    { value: 'revenue', label: LINE_LABEL.revenue },
+                    { value: 'conversionValue', label: LINE_LABEL.conversionValue },
+                  ]}
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="hidden text-xs text-muted-foreground md:inline">Bars</span>
+                <Segmented
+                  label="Bar metric"
+                  value={barMetric}
+                  onChange={setBarMetric}
+                  compact
+                  options={[
+                    { value: 'spend', label: BAR_TOGGLE_LABEL.spend },
+                    { value: 'cpa', label: BAR_TOGGLE_LABEL.cpa },
+                    { value: 'clicks', label: BAR_TOGGLE_LABEL.clicks },
+                  ]}
+                />
+              </div>
+            </div>
+          }
+        >
+          {isLoading && !hasData ? (
             <div className="space-y-3 py-6">
               <Skeleton className="h-48 w-full" />
             </div>
-          ) : trendData.length === 0 ? (
+          ) : !hasData ? (
             <EmptyState
-              title="No trend data"
-              description="No overview data available for this selection."
+              title="No daily data"
+              description={`No performance data for ${scopeLabel} in the last ${rangeDays} days.`}
             />
           ) : (
             <div>
@@ -592,7 +891,7 @@ export function TrendsView() {
                       yAxisId="right"
                       type="monotone"
                       dataKey="roas"
-                      name="MER (blended ROAS) (right axis)"
+                      name="MER (right axis)"
                       stroke="var(--foreground)"
                       strokeWidth={1.5}
                       strokeDasharray="4 3"
@@ -614,60 +913,52 @@ export function TrendsView() {
           )}
         </Section>
 
-        <Section title="Daily" fill>
-          {isLoading && trendData.length === 0 ? (
-            <div className="space-y-2 py-2">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
-          ) : trendData.length === 0 ? (
-            <EmptyState title="No observations" description="There is no daily data for this selection yet." />
-          ) : (
+        {hasData && (
+          <Section title="Daily" description="Newest first." fill>
             <Table className="text-xs [&_td]:px-2 [&_td]:py-1.5 [&_th]:h-8 [&_th]:px-2">
               <TableHeader className="sticky top-0 bg-background">
                 <TableRow>
                   <TableHead>Date</TableHead>
                   <TableHead className="text-right">Meta spend</TableHead>
-                  <TableHead className="text-right">Shopify rev</TableHead>
+                  <TableHead className="text-right">Shopify revenue</TableHead>
                   <TableHead className="text-right">MER</TableHead>
-                  <TableHead className="text-right">Meta ROAS</TableHead>
+                  <TableHead className="text-right">Meta-reported ROAS</TableHead>
                   <TableHead className="text-right">CPA</TableHead>
                   <TableHead className="text-right">Clicks</TableHead>
                   <TableHead className="text-right">Conversions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {trendData.map((d) => (
+                {[...trendData].reverse().map((d) => (
                   <TableRow key={d.date}>
                     <TableCell className="whitespace-nowrap font-medium">{d.label}</TableCell>
-                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
                       {formatCurrency(d.spend, 2)}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
+                    <TableCell className="text-right tabular-nums">
                       {formatCurrency(d.revenue, 2)}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
+                    <TableCell className="text-right tabular-nums">
                       {d.roas != null ? `${d.roas.toFixed(2)}x` : '—'}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
+                    <TableCell className="text-right tabular-nums">
                       {d.metaRoas != null ? `${d.metaRoas.toFixed(2)}x` : '—'}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
+                    <TableCell className="text-right tabular-nums">
                       {d.cpa != null ? formatCurrency(d.cpa, 2) : '—'}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
+                    <TableCell className="text-right tabular-nums">
                       {d.clicks.toLocaleString()}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
-                      {d.conversions.toLocaleString()}
+                    <TableCell className="text-right tabular-nums">
+                      {formatConversions(d.conversions)}
                     </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
-          )}
-        </Section>
+          </Section>
+        )}
       </PageBody>
     </Page>
   );

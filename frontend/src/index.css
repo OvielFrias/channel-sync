@@ -5,103 +5,98 @@
 @custom-variant fhd (@media (min-width: 1800px) and (min-height: 1000px));
 
 /*
-  Swiss / Stripe-like tokens. Light is the default; dark is neutral zinc-950
-  (never navy or blue-tinted). Primary = foreground: buttons are black on
-  light, white on dark. --accent-blue is reserved for links, focus rings,
-  selected states and the primary chart series.
+  Two surfaces: a cool grey canvas holds the navigation, and the workspace sits on
+  it as a white sheet. One accent, cobalt, marks where you are and what to do:
+  primary buttons, the active nav item and tab, links, focus, and revenue in
+  charts. Ad spend is drawn as a pale cobalt tint so the two read as a pair.
+  Dark mode keeps the same structure on a near-neutral slate, never navy.
 */
 :root {
-  --radius: 0.375rem;
+  --radius: 0.5rem;
 
+  --canvas: oklch(0.962 0.004 265);
   --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  --foreground: oklch(0.2 0.012 265);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
+  --card-foreground: oklch(0.2 0.012 265);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.145 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.145 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.552 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.145 0 0);
-  --accent-blue: oklch(0.55 0.17 255);
-  --destructive: oklch(0.58 0.19 27);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.92 0 0);
-  --input: oklch(0.92 0 0);
+  --popover-foreground: oklch(0.2 0.012 265);
+  --primary: oklch(0.51 0.19 264);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.962 0.004 265);
+  --secondary-foreground: oklch(0.2 0.012 265);
+  --muted: oklch(0.962 0.004 265);
+  --muted-foreground: oklch(0.52 0.016 265);
+  --accent: oklch(0.95 0.006 265);
+  --accent-foreground: oklch(0.2 0.012 265);
+  --accent-blue: oklch(0.51 0.19 264);
+  --destructive: oklch(0.57 0.2 27);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.915 0.006 265);
+  --input: oklch(0.89 0.008 265);
   --ring: var(--accent-blue);
 
-  --success: oklch(0.6 0.12 156);
-  --success-foreground: oklch(0.985 0 0);
-  --warning: oklch(0.68 0.12 70);
-  --warning-foreground: oklch(0.145 0 0);
+  --success: oklch(0.58 0.13 156);
+  --success-foreground: oklch(0.99 0 0);
+  --warning: oklch(0.67 0.13 70);
+  --warning-foreground: oklch(0.2 0.012 265);
 
   --chart-1: var(--accent-blue);
   --chart-2: oklch(0.55 0.1 178);
   --chart-3: oklch(0.63 0.11 76);
   --chart-4: oklch(0.5 0.13 293);
   --chart-5: oklch(0.52 0.14 16);
-  --chart-muted: oklch(0.871 0.006 286);
+  --chart-muted: oklch(0.87 0.045 264);
 
-  /* Kept for legacy consumers: sidebar now shares the page background. */
-  --sidebar: oklch(1 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.145 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.145 0 0);
-  --sidebar-border: oklch(0.92 0 0);
+  /* Kept for legacy consumers: the sidebar sits on the canvas. */
+  --sidebar: var(--canvas);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
   --sidebar-ring: var(--accent-blue);
 }
 
 .dark {
-  --background: oklch(0.235 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.27 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.27 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.985 0 0);
-  --primary-foreground: oklch(0.235 0 0);
-  --secondary: oklch(0.32 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.32 0 0);
-  --muted-foreground: oklch(0.78 0 0);
-  --accent: oklch(0.32 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --accent-blue: oklch(0.68 0.14 255);
-  --destructive: oklch(0.68 0.15 24);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(1 0 0 / 16%);
-  --input: oklch(1 0 0 / 18%);
+  --canvas: oklch(0.17 0.005 265);
+  --background: oklch(0.21 0.006 265);
+  --foreground: oklch(0.97 0.003 265);
+  --card: oklch(0.235 0.006 265);
+  --card-foreground: oklch(0.97 0.003 265);
+  --popover: oklch(0.235 0.006 265);
+  --popover-foreground: oklch(0.97 0.003 265);
+  --primary: oklch(0.68 0.15 264);
+  --primary-foreground: oklch(0.17 0.01 265);
+  --secondary: oklch(0.26 0.006 265);
+  --secondary-foreground: oklch(0.97 0.003 265);
+  --muted: oklch(0.26 0.006 265);
+  --muted-foreground: oklch(0.72 0.012 265);
+  --accent: oklch(0.28 0.008 265);
+  --accent-foreground: oklch(0.97 0.003 265);
+  --accent-blue: oklch(0.7 0.14 264);
+  --destructive: oklch(0.68 0.16 24);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
   --ring: var(--accent-blue);
 
-  --success: oklch(0.72 0.12 156);
-  --success-foreground: oklch(0.235 0 0);
+  --success: oklch(0.72 0.13 156);
+  --success-foreground: oklch(0.17 0.01 265);
   --warning: oklch(0.79 0.12 70);
-  --warning-foreground: oklch(0.235 0 0);
+  --warning-foreground: oklch(0.17 0.01 265);
 
   --chart-1: var(--accent-blue);
   --chart-2: oklch(0.65 0.1 178);
   --chart-3: oklch(0.73 0.11 76);
   --chart-4: oklch(0.62 0.13 293);
   --chart-5: oklch(0.62 0.14 16);
-  --chart-muted: oklch(0.45 0 0);
-
-  --sidebar: oklch(0.235 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.985 0 0);
-  --sidebar-primary-foreground: oklch(0.235 0 0);
-  --sidebar-accent: oklch(0.32 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 16%);
-  --sidebar-ring: var(--accent-blue);
+  --chart-muted: oklch(0.37 0.05 264);
 }
 
 @theme inline {
+  --color-canvas: var(--canvas);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -146,7 +141,7 @@
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 
-  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
 }
 
@@ -157,6 +152,8 @@
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
+    /* Instrument Sans is set tight; open it slightly for small UI text. */
+    letter-spacing: 0.006em;
   }
 
   /* 1080p-class desktops: scale the whole rem-based UI up so it isn't laptop-sized on a big screen. */
@@ -199,7 +196,7 @@
 
 /* Native range inputs with accent-color paint past the track on Chromium; these
    rules keep the fill inside the track and the thumb inside the card. Fill and
-   thumb use the foreground colour, the track remainder the border colour. */
+   thumb use the primary colour, the track remainder the border colour. */
 .threshold-range {
   -webkit-appearance: none;
   appearance: none;
@@ -227,8 +224,8 @@
   border-radius: 2px;
   background: linear-gradient(
     to right,
-    var(--foreground) 0%,
-    var(--foreground) var(--range-pct, 50%),
+    var(--primary) 0%,
+    var(--primary) var(--range-pct, 50%),
     var(--border) var(--range-pct, 50%),
     var(--border) 100%
   );
@@ -241,7 +238,7 @@
   margin-top: -5px;
   border: 2px solid var(--background);
   border-radius: 50%;
-  background: var(--foreground);
+  background: var(--primary);
 }
 
 .threshold-range::-moz-range-track {
@@ -253,7 +250,7 @@
 .threshold-range::-moz-range-progress {
   height: 4px;
   border-radius: 2px;
-  background: var(--foreground);
+  background: var(--primary);
 }
 
 .threshold-range::-moz-range-thumb {
@@ -261,5 +258,5 @@
   height: 14px;
   border: 2px solid var(--background);
   border-radius: 50%;
-  background: var(--foreground);
+  background: var(--primary);
 }

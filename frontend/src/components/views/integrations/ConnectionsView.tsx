@@ -178,7 +178,7 @@ export function ConnectionsView() {
 
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="space-y-1">
-          <h2 className="text-lg font-semibold tracking-tight">Connections</h2>
+          <h2 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Connections</h2>
           <p className="text-xs text-muted-foreground sm:text-sm">
             Agency accounts and each client&apos;s Shopify store or Meta ad account. Data appears on
             the client detail page.
@@ -210,6 +210,19 @@ export function ConnectionsView() {
         <p className="text-sm text-destructive">Could not load clients: {clientsError.message}</p>
       )}
 
+      <IntegrationConnectionsTable
+        integrations={integrations}
+        clients={clients}
+        loading={integrationsLoading}
+        error={integrationsError?.message ?? null}
+        isAdmin={isAdmin}
+        onAdd={() => setDialog({})}
+        onViewData={(integration) => navigate(ROUTES.clientDetail(integration.clientId))}
+        onFinishSetup={finishSetup}
+        onChanged={() => refetchIntegrations()}
+        canRemove={canRemove}
+      />
+
       <details open={!allConnected || metaExpiring} className="group rounded-xl border bg-card">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
           <span className="min-w-0">
@@ -236,8 +249,8 @@ export function ConnectionsView() {
             {manages ? (
               <MetaConnectionSection title={`Meta connection for ${organization?.name ?? 'this organization'}`} />
             ) : (
-              <div className="border-t pt-3">
-                <h3 className="text-sm font-medium">Meta connection</h3>
+              <div>
+                <h3 className="text-[0.9375rem] font-semibold">Meta connection</h3>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Only owners and admins of this organization can connect Meta and link client ad accounts.
                 </p>
@@ -245,32 +258,19 @@ export function ConnectionsView() {
             )}
           </div>
 
-          <div className="min-w-0 border-t pt-3">
-            <h3 className="text-sm font-medium">Shopify app</h3>
+          <div className="min-w-0 border-t pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
+            <h3 className="text-[0.9375rem] font-semibold">Shopify app</h3>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {isAdmin
                 ? 'Platform app status and the URLs for the Shopify Dev Dashboard.'
                 : 'Only admins can configure the Shopify app.'}
             </p>
-            <div className="mt-2">
+            <div className="mt-3">
               {isAdmin && <ShopifyAppPanel />}
             </div>
           </div>
         </div>
       </details>
-
-      <IntegrationConnectionsTable
-        integrations={integrations}
-        clients={clients}
-        loading={integrationsLoading}
-        error={integrationsError?.message ?? null}
-        isAdmin={isAdmin}
-        onAdd={() => setDialog({})}
-        onViewData={(integration) => navigate(ROUTES.clientDetail(integration.clientId))}
-        onFinishSetup={finishSetup}
-        onChanged={() => refetchIntegrations()}
-        canRemove={canRemove}
-      />
     </>
   );
 }

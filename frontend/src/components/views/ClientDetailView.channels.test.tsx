@@ -178,7 +178,7 @@ beforeEach(() => {
   clientsLoading = false;
 
   mockUseAuth.mockReturnValue({ isAdmin: true });
-  mockUseRules.mockReturnValue({ rules: { roasDrop: 20, cpaCeiling: 35, stockDays: 14 } });
+  mockUseRules.mockReturnValue({ rules: { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 } });
   window.history.replaceState({}, '', '/clients/client-1');
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 
@@ -280,13 +280,19 @@ describe('ClientDetailView', () => {
     render(<ClientDetailView clientId="client-1" />);
 
     const header = screen.getByRole('banner');
-    const shopifyChip = within(header).getByTitle('move-fwd-brand-a.myshopify.com');
-    const metaChip = within(header).getByTitle('act_1092837465');
+    const shopifyChip = within(header).getByTitle(/move-fwd-brand-a\.myshopify\.com/);
+    const metaChip = within(header).getByTitle(/act_1092837465/);
     expect(shopifyChip).toBeInTheDocument();
     expect(metaChip).toBeInTheDocument();
 
     expect(within(shopifyChip).getByText('move-fwd-brand-a')).toBeInTheDocument();
     expect(within(metaChip).getByText('act_…7465')).toBeInTheDocument();
+
+    // The state dot is not the only carrier of the connection state.
+    expect(within(header).getByRole('button', { name: /move-fwd-brand-a.*Connected/i })).toBe(
+      shopifyChip,
+    );
+    expect(within(header).getByRole('button', { name: /act_1092837465.*Connected/i })).toBe(metaChip);
 
     // Click Shopify chip -> switches to Orders tab
     await user.click(shopifyChip);
@@ -390,6 +396,101 @@ describe('ClientDetailView', () => {
     render(<ClientDetailView clientId="client-1" />);
 
     expect(screen.getByText('Sample data')).toBeInTheDocument();
+  });
+
+  it('marks Orders, Inventory and Ads tabs when their channel needs setup', () => {
+    mockIntegrations = [
+      integration({
+        id: 'int-shopify',
+        sourceAccountId: 'move-fwd-brand-a.myshopify.com',
+        connectionStatus: 'not_registered',
+      }),
+      integration({
+        id: 'int-meta',
+        platform: 'meta_ads',
+        sourceAccountId: 'act_1092837465',
+        connectionStatus: 'not_registered',
+      }),
+    ];
+
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(
+      screen.getByRole('tab', { name: /Orders.*Needs Shopify connection/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('tab', { name: /Inventory.*Needs Shopify connection/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('tab', { name: /Ads.*Needs Meta connection/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Overview' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Notes' })).toBeInTheDocument();
+  });
+
+  it('does not mark tabs when the channels are connected', () => {
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(screen.getByRole('tab', { name: 'Orders' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Ads' })).toBeInTheDocument();
+  });
+
+  it('shows connection state and last update in the channel breakdown', async () => {
+    const user = userEvent.setup();
+    mockIntegrations = [
+      integration({ id: 'int-shopify', sourceAccountId: 'move-fwd-brand-a.myshopify.com' }),
+      integration({
+        id: 'int-meta',
+        platform: 'meta_ads',
+        sourceAccountId: 'act_1092837465',
+        connectionStatus: 'not_registered',
+      }),
+    ];
+
+    render(<ClientDetailView clientId="client-1" />);
+
+    const aside = screen.getByRole('complementary');
+    expect(within(aside).getByText('Not registered')).toBeInTheDocument();
+    expect(within(aside).getByText('Connected')).toBeInTheDocument();
+    expect(within(aside).getAllByText(/^Updated /).length).toBeGreaterThanOrEqual(2);
+
+    // The row opens the tab that holds that account's data.
+    await user.click(within(aside).getByRole('button', { name: /act_…7465/ }));
+    expect(window.location.search).toContain('tab=ads');
+  });
+
+  it('shows the selected range on Daily metrics and adds Blended CPA per day', async () => {
+    const user = userEvent.setup();
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(screen.getByText('Last 30 days')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Blended CPA' })).toBeInTheDocument();
+    // Oct 15: $100 spend / 8 orders; Oct 16: $120 / 10.
+    expect(screen.getByText('$12.50')).toBeInTheDocument();
+    expect(screen.getByText('$12.00')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '7D' }));
+    expect(screen.getByText('Last 7 days')).toBeInTheDocument();
+  });
+
+  it('shows "No data" in the header when the range has no spend or revenue', () => {
+    mockOverviewData = createOverview({
+      totals: {
+        ...createOverview().totals,
+        spend: 0,
+        revenue: 0,
+        orders: 0,
+        mer: null,
+        blendedCpa: null,
+        aov: null,
+      },
+    });
+
+    render(<ClientDetailView clientId="client-1" />);
+
+    const header = screen.getByRole('banner');
+    expect(within(header).getByText('No data')).toBeInTheDocument();
+    expect(within(header).getByText(/No channel data in this range/)).toBeInTheDocument();
   });
 
   it('derives healthStatus as bad when MER is below 2 with spend > 0', () => {

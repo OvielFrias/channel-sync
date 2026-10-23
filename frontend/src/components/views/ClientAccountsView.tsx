@@ -1,15 +1,19 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
-import { ArrowUpDown, ChevronRight, Plus } from 'lucide-react';
-import { CREATE_CLIENT, GET_INTEGRATIONS } from '@/lib/graphql';
+import { ArrowUpDown, ChevronRight, Plus, Search } from 'lucide-react';
+import { CREATE_CLIENT, GET_ALL_INTEGRATIONS } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
 import { useOrganization } from '@/context/OrganizationContext';
 import { useClientsHealth } from '@/lib/use-clients-health';
-import { navigate } from '@/lib/router';
+import { healthLabel } from '@/lib/client-health';
+import { parseRangePreset, type DateRangePreset } from '@/lib/date-range';
+import { formatAgo, isStale } from '@/lib/relative-time';
+import { navigate, replaceNavigate } from '@/lib/router';
+import { ROUTES } from '@/lib/routes';
 import { cn, formatCurrency } from '@/lib/utils';
-import type { HealthStatus, Integration } from '@/types';
-import { BarList } from '@/components/ui/bar-list';
+import type { Integration, IntegrationConnectionStatus } from '@/types';
 import { Button } from '@/components/ui/button';
+import { Delta } from '@/components/ui/delta';
 import {
   Dialog,
   DialogContent,
@@ -21,12 +25,12 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Page, PageBody } from '@/components/ui/page-layout';
+import { Link } from '@/components/ui/link';
+import { Page } from '@/components/ui/page-layout';
 import { PageHeader } from '@/components/ui/page-header';
 import { Section } from '@/components/ui/section';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { StatStrip } from '@/components/ui/stat-strip';
 import { StatusDot } from '@/components/ui/status-dot';
 import {
   Table,
@@ -36,8 +40,16 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Link } from '@/components/ui/link';
-import { PortfolioMix } from '@/components/PortfolioMix';
+import {
+  STATUS_FILTERS,
+  bestConnection,
+  countStatusFilters,
+  filterClientRows,
+  parseStatusFilter,
+  sortClientRows,
+  type StatusFilter,
+  type StatusSort,
+} from './clients/list/clients-list';
 
 const TIMEZONES = [
   { value: 'America/Denver', label: 'America/Denver (Mountain)' },
@@ -47,21 +59,34 @@ const TIMEZONES = [
   { value: 'UTC', label: 'UTC' },
 ];
 
+const RANGE_DAYS: Record<DateRangePreset, number> = { '7d': 7, '30d': 30, '90d': 90 };
+
+/** Connection detail behind the generic "Needs setup" label. */
+const CONNECTION_TITLES: Record<IntegrationConnectionStatus, string> = {
+  connected: 'Connected',
+  awaiting_install: 'Install not finished',
+  not_registered: 'Not registered yet',
+  disabled: 'Disabled in Settings',
+};
+
+function subscribeToUrl(listener: () => void) {
+  window.addEventListener('popstate', listener);
+  window.addEventListener('channel-sync:navigate', listener);
+  return () => {
+    window.removeEventListener('popstate', listener);
+    window.removeEventListener('channel-sync:navigate', listener);
+  };
+}
+
+function getSearchSnapshot() {
+  return window.location.search;
+}
+
 function Notice({ text }: { text: string }) {
   return (
     <p role="status" className="text-sm text-success">
       {text}
     </p>
-  );
-}
-
-/** A status breakdown bar row: coloured dot, then the status label. */
-function StatusLabel({ status, label }: { status: HealthStatus; label: string }) {
-  return (
-    <span className="flex items-center gap-2">
-      <StatusDot status={status} dotOnly />
-      {label}
-    </span>
   );
 }
 
@@ -128,78 +153,117 @@ function NewClientDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (
   );
 }
 
-/** Connected platforms for a client row — kept as its own query so the list stays a single query. */
-function PlatformNames({ clientId }: { clientId: string }) {
-  const { data } = useQuery<{ integrations: Integration[] }>(GET_INTEGRATIONS, {
-    variables: { clientId },
-  });
-  const platforms = Array.from(new Set((data?.integrations ?? []).map((i) => i.platform)));
-  if (platforms.length === 0) return <span className="text-muted-foreground">—</span>;
-  return (
-    <span className="whitespace-nowrap text-xs text-muted-foreground">
-      {platforms.map((platform) => platform.replace('_', ' ')).join(', ')}
-    </span>
-  );
-}
+/** One platform cell: connected, needs setup, or no integration at all. */
+function ConnectionCell({ integration, loading }: { integration: Integration | null; loading: boolean }) {
+  if (loading) return <span className="text-xs text-muted-foreground">…</span>;
+  if (!integration) return <span className="text-xs text-muted-foreground">—</span>;
 
-function MerDelta({ pct }: { pct: number | null }) {
-  if (pct == null || !Number.isFinite(pct)) return null;
-  const isUp = pct > 0;
-  const isDown = pct < 0;
-  if (!isUp && !isDown) return <span className="font-mono text-xs text-muted-foreground">0%</span>;
+  const connected = integration.connectionStatus === 'connected';
   return (
     <span
-      className={cn(
-        'inline-flex items-center font-mono text-xs',
-        isUp ? 'text-success' : 'text-destructive',
-      )}
-      title={`${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% vs previous period`}
+      className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground"
+      title={CONNECTION_TITLES[integration.connectionStatus]}
     >
-      {isUp ? '↑' : '↓'}
-      {Math.abs(pct).toFixed(0)}%
+      <span
+        aria-hidden
+        className={cn('size-1.5 shrink-0 rounded-full', connected ? 'bg-success' : 'bg-warning')}
+      />
+      {connected ? 'Connected' : 'Needs setup'}
     </span>
   );
 }
 
-const STATUS_ORDER: Record<HealthStatus, number> = { bad: 0, warn: 1, stable: 2 };
-
-type SortOrder = 'none' | 'attention-first' | 'stable-first';
+/** Mobile-only summary for the columns collapsed out of the table at narrow widths. */
+function connectionNote(integrations: Integration[]) {
+  const parts: string[] = [];
+  for (const [platform, label] of [
+    ['shopify', 'Shopify'],
+    ['meta_ads', 'Meta'],
+  ] as const) {
+    const connection = bestConnection(integrations, platform);
+    if (!connection) continue;
+    parts.push(`${label} ${connection.connectionStatus === 'connected' ? 'connected' : 'needs setup'}`);
+  }
+  return parts.join(' · ');
+}
 
 export function ClientAccountsView() {
   const { isAdmin } = useAuth();
   const [notice, setNotice] = useState<string | null>(null);
   const [showNewClient, setShowNewClient] = useState(false);
-  const [statusSort, setStatusSort] = useState<SortOrder>('none');
+  const [statusOrder, setStatusOrder] = useState<StatusSort>('attention-first');
 
-  const { items, loading, error, refetch } = useClientsHealth('30d');
+  // Search, status and range live in the URL so a filtered list is shareable and survives back/forward.
+  const search = useSyncExternalStore(subscribeToUrl, getSearchSnapshot, () => '');
+  const searchParams = useMemo(() => new URLSearchParams(search), [search]);
+  const query = searchParams.get('q') ?? '';
+  const statusFilter = parseStatusFilter(searchParams.get('status'));
+  const activeRange = parseRangePreset(searchParams.get('range'));
+  const rangeDays = RANGE_DAYS[activeRange];
 
-  const sortedItems = useMemo(() => {
-    if (statusSort === 'none') return items;
-    return [...items].sort((a, b) => {
-      const orderA = STATUS_ORDER[a.health.status];
-      const orderB = STATUS_ORDER[b.health.status];
-      return statusSort === 'attention-first' ? orderA - orderB : orderB - orderA;
-    });
-  }, [items, statusSort]);
+  const { items, loading, error, refetch } = useClientsHealth(activeRange);
+  const {
+    data: integrationsData,
+    loading: integrationsLoading,
+    error: integrationsError,
+  } = useQuery<{ allIntegrations: Integration[] }>(GET_ALL_INTEGRATIONS);
 
-  const summary = useMemo(() => {
-    const spend = items.reduce((acc, entry) => acc + entry.summary.totals.spend, 0);
-    const revenue = items.reduce((acc, entry) => acc + entry.summary.totals.revenue, 0);
-    return {
-      needsAttention: items.filter((entry) => entry.health.status !== 'stable').length,
-      spend,
-      revenue,
-      mer: spend > 0 ? revenue / spend : 0,
-    };
-  }, [items]);
+  // On a refetch Apollo keeps the previous data; only show placeholders for a first load.
+  const connectionsLoading = integrationsLoading && !integrationsData;
 
-  const statusCounts = useMemo(() => {
-    const counts: Record<HealthStatus, number> = { bad: 0, warn: 0, stable: 0 };
-    for (const entry of items) counts[entry.health.status] += 1;
-    return counts;
-  }, [items]);
+  const integrationsByClient = useMemo(() => {
+    const byClient = new Map<string, Integration[]>();
+    for (const integration of integrationsData?.allIntegrations ?? []) {
+      const list = byClient.get(integration.clientId);
+      if (list) list.push(integration);
+      else byClient.set(integration.clientId, [integration]);
+    }
+    return byClient;
+  }, [integrationsData?.allIntegrations]);
 
-  const handleNewClientDialogClosed = async (message?: string) => {
+  // Chip counts follow the search so they always say what clicking the chip will show.
+  const counts = useMemo(() => countStatusFilters(filterClientRows(items, query, 'all')), [items, query]);
+
+  const visibleItems = useMemo(
+    () => sortClientRows(filterClientRows(items, query, statusFilter), statusOrder),
+    [items, query, statusFilter, statusOrder],
+  );
+
+  const updateParam = (key: 'q' | 'status', value: string | null) => {
+    const params = new URLSearchParams(window.location.search);
+    if (!value) params.delete(key);
+    else params.set(key, value);
+    const qs = params.toString();
+    replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  };
+
+  const selectRange = (range: DateRangePreset) => {
+    const params = new URLSearchParams(window.location.search);
+    if (range === '30d') params.delete('range');
+    else params.set('range', range);
+    const qs = params.toString();
+    replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  };
+
+  const selectStatus = (status: StatusFilter) => {
+    updateParam('status', status === 'all' ? null : status);
+  };
+
+  const clearFilters = () => {
+    const params = new URLSearchParams(window.location.search);
+    params.delete('q');
+    params.delete('status');
+    const qs = params.toString();
+    replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  };
+
+  const hasFilters = query.trim() !== '' || statusFilter !== 'all';
+
+  const toggleStatusSort = () => {
+    setStatusOrder((current) => (current === 'attention-first' ? 'stable-first' : 'attention-first'));
+  };
+
+  const handleClientCreated = async (message?: string) => {
     setShowNewClient(false);
     if (message) {
       setNotice(message);
@@ -207,47 +271,56 @@ export function ClientAccountsView() {
     }
   };
 
-  const toggleStatusSort = () => {
-    setStatusSort((current) => {
-      if (current === 'none') return 'attention-first';
-      if (current === 'attention-first') return 'stable-first';
-      return 'none';
-    });
-  };
+  const clientWord = items.length === 1 ? 'client' : 'clients';
+  const description = hasFilters
+    ? `Showing ${visibleItems.length} of ${items.length} ${clientWord} · last ${rangeDays} days`
+    : `${items.length} ${clientWord} · last ${rangeDays} days`;
 
   return (
     <Page>
       {showNewClient && (
         <NewClientDialog
           onClose={() => setShowNewClient(false)}
-          onSaved={handleNewClientDialogClosed}
+          onSaved={handleClientCreated}
         />
       )}
 
       <PageHeader
         title="Clients"
-        description="Every account, checked against your alert rules."
+        description="Every client, its status and its connections."
         actions={
-          isAdmin ? (
-            <Button size="sm" onClick={() => setShowNewClient(true)}>
-              <Plus className="size-4" />
-              New client
-            </Button>
-          ) : undefined
+          <div className="flex items-center gap-2">
+            <div
+              role="group"
+              aria-label="Date range"
+              className="inline-flex items-center rounded-md border bg-muted/30 p-0.5 text-xs"
+            >
+              {(['7d', '30d', '90d'] as const).map((range) => (
+                <button
+                  key={range}
+                  type="button"
+                  aria-pressed={activeRange === range}
+                  onClick={() => selectRange(range)}
+                  className={cn(
+                    'rounded-sm px-2.5 py-1 font-medium transition-colors',
+                    activeRange === range
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {range.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            {isAdmin && (
+              <Button size="sm" onClick={() => setShowNewClient(true)}>
+                <Plus className="size-4" />
+                New client
+              </Button>
+            )}
+          </div>
         }
       />
-
-      {!loading && items.length > 0 && (
-        <StatStrip
-          items={[
-            { label: 'Clients', value: items.length },
-            { label: 'Needs attention', value: summary.needsAttention },
-            { label: 'Ad spend', value: formatCurrency(summary.spend) },
-            { label: 'Store revenue', value: formatCurrency(summary.revenue) },
-            { label: 'MER (blended ROAS)', value: `${summary.mer.toFixed(2)}x` },
-          ]}
-        />
-      )}
 
       {notice && <Notice text={notice} />}
 
@@ -278,80 +351,78 @@ export function ClientAccountsView() {
           }
         />
       ) : (
-        <PageBody
-          aside={
-            <>
-              <Section title="Status">
-                <BarList
-                  items={[
-                    {
-                      key: 'bad',
-                      label: <StatusLabel status="bad" label="Needs attention" />,
-                      value: statusCounts.bad,
-                    },
-                    {
-                      key: 'warn',
-                      label: <StatusLabel status="warn" label="MER drop" />,
-                      value: statusCounts.warn,
-                    },
-                    {
-                      key: 'stable',
-                      label: <StatusLabel status="stable" label="On track" />,
-                      value: statusCounts.stable,
-                    },
-                  ]}
-                />
-              </Section>
+        <>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative w-full sm:max-w-xs">
+              <Search
+                aria-hidden
+                className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                type="search"
+                aria-label="Search clients"
+                placeholder="Search clients"
+                value={query}
+                onChange={(e) => updateParam('q', e.target.value || null)}
+                className="pl-8"
+              />
+            </div>
+            <div
+              role="group"
+              aria-label="Filter by status"
+              className="flex flex-wrap items-center gap-0.5 self-start rounded-md border bg-muted/30 p-0.5 text-xs sm:self-auto"
+            >
+              {STATUS_FILTERS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={statusFilter === option.value}
+                  onClick={() => selectStatus(option.value)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-sm px-2.5 py-1 font-medium transition-colors',
+                    statusFilter === option.value
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {option.label}{' '}
+                  <span className="tabular-nums opacity-60">{counts[option.value]}</span>
+                </button>
+              ))}
+            </div>
+          </div>
 
-              <div className="hidden fhd:contents">
-                <Section title="Portfolio mix">
-                  <PortfolioMix items={items} />
-                </Section>
-              </div>
-            </>
-          }
-        >
-          <Section fill title="All clients">
-            <ul className="divide-y sm:hidden">
-              {sortedItems.map(({ client, summary: clientSummary, health }) => {
-                const href = `/clients/${client.id}`;
-                const merDisplay = clientSummary.totals.mer != null ? `${clientSummary.totals.mer.toFixed(2)}x` : '—';
-                const cpaDisplay =
-                  clientSummary.totals.blendedCpa != null ? formatCurrency(clientSummary.totals.blendedCpa, 2) : '—';
+          <Section
+            fill
+            title="All clients"
+            description={description}
+            action={
+              hasFilters && visibleItems.length > 0 ? (
+                <Button variant="ghost" size="sm" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              ) : undefined
+            }
+          >
+            {integrationsError && (
+              <p className="mb-2 text-xs text-muted-foreground">Couldn&apos;t load connection status.</p>
+            )}
 
-                return (
-                  <li key={client.id}>
-                    <Link
-                      href={href}
-                      className={cn(
-                        'flex items-center gap-3 py-2 transition-colors hover:bg-muted/50',
-                        health.noData && 'opacity-60',
-                      )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-foreground">{client.name}</div>
-                        <div className="flex items-center gap-1.5 mt-1">
-                          <StatusDot status={health.status} />
-                          {health.noData && (
-                            <span className="text-xs text-muted-foreground">No data</span>
-                          )}
-                        </div>
-                        <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
-                          MER {merDisplay}{' '}
-                          <MerDelta pct={health.merChangePct} /> · CPA {cpaDisplay}
-                        </p>
-                      </div>
-                      <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="hidden sm:block">
+            {visibleItems.length === 0 ? (
+              <EmptyState
+                title="No clients match"
+                description="Try a different search or status filter."
+                action={
+                  <Button variant="outline" size="sm" onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                }
+              />
+            ) : (
               <Table>
-                <TableHeader>
+                <TableHeader className="sticky top-0 z-10 bg-background">
                   <TableRow>
-                    <TableHead>Name</TableHead>
+                    <TableHead className="pl-0">Client</TableHead>
                     <TableHead>
                       <button
                         type="button"
@@ -360,63 +431,107 @@ export function ClientAccountsView() {
                       >
                         Status
                         <ArrowUpDown className="size-3 text-muted-foreground" />
-                        {statusSort === 'attention-first' && (
-                          <span className="text-[10px] text-muted-foreground">(warn/bad)</span>
-                        )}
-                        {statusSort === 'stable-first' && (
-                          <span className="text-[10px] text-muted-foreground">(stable)</span>
-                        )}
+                        <span className="sr-only">
+                          Sort: {statusOrder === 'attention-first' ? 'needs attention first' : 'on track first'}
+                        </span>
                       </button>
                     </TableHead>
-                    <TableHead className="text-right">MER</TableHead>
-                    <TableHead className="hidden text-right sm:table-cell">CPA</TableHead>
+                    <TableHead className="hidden md:table-cell">Shopify</TableHead>
+                    <TableHead className="hidden md:table-cell">Meta</TableHead>
                     <TableHead className="hidden text-right sm:table-cell">Spend</TableHead>
                     <TableHead className="hidden text-right sm:table-cell">Revenue</TableHead>
-                    <TableHead className="w-8">
+                    <TableHead className="text-right">MER</TableHead>
+                    <TableHead className="hidden text-right lg:table-cell">Updated</TableHead>
+                    <TableHead className="hidden w-8 sm:table-cell">
                       <span className="sr-only">Open</span>
                     </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {sortedItems.map(({ client, summary: clientSummary, health }) => {
-                    const href = `/clients/${client.id}`;
-                    const merDisplay = clientSummary.totals.mer != null ? `${clientSummary.totals.mer.toFixed(2)}x` : '—';
-                    const cpaDisplay =
-                      clientSummary.totals.blendedCpa != null ? formatCurrency(clientSummary.totals.blendedCpa, 2) : '—';
+                  {visibleItems.map(({ client, summary: clientSummary, health }) => {
+                    const href = ROUTES.clientDetail(client.id);
+                    const clientIntegrations = integrationsByClient.get(client.id) ?? [];
+                    const shopify = bestConnection(clientIntegrations, 'shopify');
+                    const meta = bestConnection(clientIntegrations, 'meta_ads');
+                    const mer = clientSummary.totals.mer;
+                    const showMer = !health.noData && mer != null;
+                    const ago = formatAgo(clientSummary.lastDataAt);
+                    const note = [
+                      connectionNote(clientIntegrations),
+                      ago ? `Updated ${ago}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
 
                     return (
                       <TableRow
                         key={client.id}
-                        className={cn('cursor-pointer', health.noData && 'opacity-60')}
+                        className="cursor-pointer"
                         onClick={() => navigate(href)}
                       >
-                        <TableCell className="p-2 font-medium text-foreground">
+                        <TableCell className="max-w-[11rem] py-2 pl-0 font-medium text-foreground sm:max-w-[16rem]">
                           <div className="min-w-0">
-                            <div className="truncate">{client.name}</div>
-                            <PlatformNames clientId={client.id} />
-                          </div>
-                        </TableCell>
-                        <TableCell className="p-2">
-                          <div className="flex items-center gap-1.5">
-                            <StatusDot status={health.status} />
-                            {health.noData && (
-                              <span className="text-xs text-muted-foreground">No data</span>
+                            <Link
+                              href={href}
+                              className="block truncate hover:underline"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {client.name}
+                            </Link>
+                            {/* Reasons explain the status; a healthy row only needs its label on mobile, where the status column is a bare dot. */}
+                            <p
+                              className={cn(
+                                'mt-0.5 truncate text-xs font-normal text-muted-foreground',
+                                health.reasons.length === 0 && 'sm:hidden',
+                              )}
+                              title={health.reasons.join(' · ') || undefined}
+                            >
+                              {health.reasons.join(' · ') || healthLabel(health)}
+                            </p>
+                            {note && (
+                              <p className="mt-0.5 text-xs font-normal text-muted-foreground md:hidden">
+                                {note}
+                              </p>
                             )}
                           </div>
                         </TableCell>
-                        <TableCell className="p-2 text-right font-mono tabular-nums">
-                          {merDisplay} <MerDelta pct={health.merChangePct} />
+                        <TableCell className="py-2">
+                          <span className="sm:hidden">
+                            <StatusDot status={health.status} noData={health.noData} dotOnly />
+                          </span>
+                          <span className="hidden sm:inline-flex">
+                            <StatusDot status={health.status} noData={health.noData} />
+                          </span>
                         </TableCell>
-                        <TableCell className="hidden p-2 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
-                          {cpaDisplay}
+                        <TableCell className="hidden py-2 md:table-cell">
+                          <ConnectionCell integration={shopify} loading={connectionsLoading} />
                         </TableCell>
-                        <TableCell className="hidden p-2 text-right font-mono tabular-nums text-muted-foreground sm:table-cell">
-                          {formatCurrency(clientSummary.totals.spend)}
+                        <TableCell className="hidden py-2 md:table-cell">
+                          <ConnectionCell integration={meta} loading={connectionsLoading} />
                         </TableCell>
-                        <TableCell className="hidden p-2 text-right font-mono tabular-nums sm:table-cell">
-                          {formatCurrency(clientSummary.totals.revenue)}
+                        <TableCell className="hidden py-2 text-right tabular-nums text-muted-foreground sm:table-cell">
+                          {health.noData ? '—' : formatCurrency(clientSummary.totals.spend)}
                         </TableCell>
-                        <TableCell className="p-2 text-right">
+                        <TableCell className="hidden py-2 text-right tabular-nums sm:table-cell">
+                          {health.noData ? '—' : formatCurrency(clientSummary.totals.revenue)}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap py-2 text-right tabular-nums">
+                          {showMer ? `${mer.toFixed(2)}x` : '—'}
+                          {!health.noData && health.merChangePct != null && (
+                            <span className="ml-1.5 hidden sm:inline">
+                              <Delta delta={health.merChangePct} />
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell
+                          className={cn(
+                            'hidden py-2 text-right text-xs tabular-nums lg:table-cell',
+                            isStale(clientSummary.lastDataAt) ? 'text-warning' : 'text-muted-foreground',
+                          )}
+                        >
+                          {ago ?? 'No data'}
+                        </TableCell>
+                        <TableCell className="hidden py-2 text-right sm:table-cell">
                           <ChevronRight aria-hidden className="ml-auto size-4 text-muted-foreground" />
                         </TableCell>
                       </TableRow>
@@ -424,9 +539,9 @@ export function ClientAccountsView() {
                   })}
                 </TableBody>
               </Table>
-            </div>
+            )}
           </Section>
-        </PageBody>
+        </>
       )}
     </Page>
   );

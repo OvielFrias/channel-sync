@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { GET_META_INSIGHTS, SYNC_META_INSIGHTS } from '@/lib/graphql';
-import { navigate } from '@/lib/router';
 import { useAuth } from '@/context/AuthContext';
-import { formatCurrency } from '@/lib/utils';
+import { formatConversions, formatCurrency } from '@/lib/utils';
 import type { Integration, MetaAdsInsight } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -13,11 +12,15 @@ import { StatStrip } from '@/components/ui/stat-strip';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TrendOverlayChart, type DailyPoint } from '@/components/TrendOverlayChart';
 import {
-  connectionBadgeVariant,
-  connectionLabel,
   shortAccountLabel,
 } from './channel-utils';
-import { AccountSelector, ChannelStatusCard, EmptyPlatformPrompt, StatusNote } from './shared';
+import {
+  AccountSelector,
+  ChannelStatusCard,
+  EmptyPlatformPrompt,
+  StatusNote,
+  StoredDataNotice,
+} from './shared';
 
 function shortDate(iso: string) {
   return new Date(iso + 'T00:00:00Z').toLocaleDateString('en-US', {
@@ -102,7 +105,7 @@ function AdsDashboard({
           { label: 'CTR', value: `${ctr.toFixed(2)}%` },
           { label: 'CPC', value: formatCurrency(cpc, 2) },
           { label: 'CPM', value: formatCurrency(cpm, 2) },
-          { label: 'Conversions', value: totalConv.toLocaleString() },
+          { label: 'Conversions', value: formatConversions(totalConv) },
           { label: 'CPA', value: formatCurrency(avgCpa, 2) },
           { label: 'Meta ROAS', value: `${blendedRoas.toFixed(2)}x` },
         ]}
@@ -114,7 +117,7 @@ function AdsDashboard({
         title="Spend vs conversion value"
         description="Meta spend (bars) and Meta-reported conversion value (line)."
       >
-        <TrendOverlayChart data={chartPoints} />
+        <TrendOverlayChart data={chartPoints} revenueLabel="Meta-reported revenue" roasLabel="Meta ROAS" />
       </Section>
 
       {/* Daily Table in internal scroll area */}
@@ -161,25 +164,25 @@ function AdsDashboard({
                     <TableCell className="whitespace-nowrap font-medium">
                       {shortDate(row.date)}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
+                    <TableCell className="text-right tabular-nums">
                       {formatCurrency(row.spend, 2)}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
                       {row.impressions.toLocaleString()}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
                       {row.clicks.toLocaleString()}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
-                      {row.conversions.toLocaleString()}
+                    <TableCell className="text-right tabular-nums">
+                      {formatConversions(row.conversions)}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
+                    <TableCell className="text-right tabular-nums">
                       {formatCurrency(row.conversionValue, 2)}
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
+                    <TableCell className="text-right tabular-nums">
                       {row.roas.toFixed(2)}x
                     </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
+                    <TableCell className="text-right tabular-nums">
                       {formatCurrency(row.cpa, 2)}
                     </TableCell>
                   </TableRow>
@@ -235,27 +238,11 @@ function SingleMetaView({
       {toolbar}
 
       {isNotRegistered && (
-        <div className="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={connectionBadgeVariant(integration.connectionStatus)}>
-                {connectionLabel(integration.connectionStatus)}
-              </Badge>
-              <span className="text-sm font-medium">Showing stored data</span>
-            </div>
-            <p className="max-w-prose text-sm text-muted-foreground">
-              Add the agency Meta token in Settings → Connections to sync new data.
-            </p>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            className="shrink-0"
-            onClick={() => navigate('/settings/connections')}
-          >
-            Manage in Settings
-          </Button>
-        </div>
+        <StoredDataNotice
+          integrations={[integration]}
+          title="Showing stored data"
+          message="Add the agency Meta token in Settings → Connections to sync new data."
+        />
       )}
 
       {isDisconnected ? (
@@ -333,8 +320,8 @@ function AllMetaView({
     return true;
   });
 
-  const allNotRegistered =
-    eligible.length > 0 && eligible.every((i) => i.connectionStatus === 'not_registered');
+  const unregistered = eligible.filter((i) => i.connectionStatus === 'not_registered');
+  const unavailable = integrations.filter((i) => !eligible.includes(i));
 
   return (
     <div className="space-y-5">
@@ -344,30 +331,23 @@ function AllMetaView({
 
       {toolbar}
 
-      {allNotRegistered && (
-        <div className="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="destructive">Not registered</Badge>
-              <span className="text-sm font-medium">Showing stored data</span>
-            </div>
-            <p className="max-w-prose text-sm text-muted-foreground">
-              Add the agency Meta token in Settings → Connections to sync new data.
-            </p>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            className="shrink-0"
-            onClick={() => navigate('/settings/connections')}
-          >
-            Manage in Settings
-          </Button>
-        </div>
+      {unavailable.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Not showing {unavailable.map((intg) => shortAccountLabel(intg)).join(', ')} — the
+          connection needs setup.
+        </p>
+      )}
+
+      {unregistered.length > 0 && (
+        <StoredDataNotice
+          integrations={unregistered}
+          title="Showing stored data"
+          message="Add the agency Meta token in Settings → Connections to sync new data."
+        />
       )}
 
       {eligible.length === 0 ? (
-        <ChannelStatusCard integration={integrations[0]} />
+        integrations[0] ? <ChannelStatusCard integration={integrations[0]} /> : null
       ) : (
         <AdsDashboard insights={filtered} loading={loading} error={error} />
       )}
@@ -420,20 +400,11 @@ export function AdsTab({
   const selectedIntegration =
     metaIntegrations.find((i) => i.id === selectedId) || metaIntegrations[0];
 
-  // Determine sync disabled reason
-  let syncDisabledReason: string | undefined = undefined;
-  if (selectedId === 'all') {
-    const hasConnected = metaIntegrations.some((i) => i.connectionStatus === 'connected');
-    if (!hasConnected) {
-      syncDisabledReason =
-        'Add the agency Meta token in Settings → Connections to sync new data.';
-    }
-  } else if (selectedIntegration?.connectionStatus === 'not_registered') {
-    syncDisabledReason =
-      'Add the agency Meta token in Settings → Connections to sync new data.';
-  } else if (selectedIntegration?.connectionStatus !== 'connected') {
-    syncDisabledReason = 'This integration is not connected.';
-  }
+  // Sync only makes sense when the current selection includes a connected account.
+  const hasSyncTarget =
+    selectedId === 'all'
+      ? metaIntegrations.some((i) => i.connectionStatus === 'connected')
+      : selectedIntegration?.connectionStatus === 'connected';
 
   const handleSync = async () => {
     try {
@@ -460,7 +431,9 @@ export function AdsTab({
     }
   };
 
-  const toolbar = (
+  // Keep an empty bordered row out of the tab when there is nothing to sync.
+  const showToolbar = metaIntegrations.length > 1 || (isAdmin && hasSyncTarget);
+  const toolbar = showToolbar ? (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -473,13 +446,12 @@ export function AdsTab({
           )}
         </div>
 
-        {isAdmin && (
+        {isAdmin && hasSyncTarget && (
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               onClick={handleSync}
-              disabled={syncing || Boolean(syncDisabledReason)}
-              title={syncDisabledReason}
+              disabled={syncing}
               className="h-8 text-xs shrink-0"
             >
               {syncing ? 'Syncing…' : 'Sync to metrics'}
@@ -490,7 +462,7 @@ export function AdsTab({
 
       {syncStatus && <StatusNote tone={syncStatus.tone}>{syncStatus.text}</StatusNote>}
     </div>
-  );
+  ) : null;
 
   return selectedId === 'all' ? (
     <AllMetaView
