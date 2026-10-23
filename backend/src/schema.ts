@@ -163,6 +163,8 @@ export const typeDefs = /* GraphQL */ `
     enabled: Boolean!
     connectionStatus: String!
     installUrl: String
+    # Klaviyo or Omnisend account name. The API key is never returned.
+    accountName: String
   }
   type Metric {
     id: ID!
@@ -450,6 +452,8 @@ export const typeDefs = /* GraphQL */ `
     connectMeta(accessToken: String!, organizationId: ID): MetaConnection!
     disconnectMeta(organizationId: ID): Boolean!
     linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
+    # Klaviyo or Omnisend: the private API key is write-only.
+    connectEmailPlatform(clientId: ID!, platform: String!, apiKey: String!): Integration!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
     markNotificationRead(id: ID!, read: Boolean!): Notification!
     markAllNotificationsRead(filter: NotificationFilter): Int!

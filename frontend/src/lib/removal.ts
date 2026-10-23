@@ -18,6 +18,14 @@ const SHOPIFY_UNINSTALL = 'ChannelSync asks Shopify to cancel its access. To tak
 
 /** What the confirmation dialog says before an integration is removed. */
 export function integrationRemovalNotes(platform: string, setupFinished = true): string[] {
+  if (platform === 'klaviyo' || platform === 'omnisend') {
+    const name = platform === 'klaviyo' ? 'Klaviyo' : 'Omnisend';
+    return [
+      'The account link and the API key ChannelSync stored are deleted.',
+      'This cannot be undone.',
+      `ChannelSync cannot revoke the key itself. Delete it in ${name} as well.`,
+    ];
+  }
   const notes = [
     setupFinished
       ? 'All data ChannelSync has stored for this account is deleted: daily totals, orders and refunds.'

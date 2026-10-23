@@ -110,6 +110,7 @@ export const GET_INTEGRATIONS = gql`
       enabled
       connectionStatus
       installUrl
+      accountName
     }
   }
 `;
@@ -125,6 +126,7 @@ export const GET_ALL_INTEGRATIONS = gql`
       enabled
       connectionStatus
       installUrl
+      accountName
     }
   }
 `;
@@ -482,6 +484,22 @@ export const GET_META_AD_ACCOUNTS = gql`
       currency
       timezone
       linkedClientId
+    }
+  }
+`;
+
+export const CONNECT_EMAIL_PLATFORM = gql`
+  mutation ConnectEmailPlatform($clientId: ID!, $platform: String!, $apiKey: String!) {
+    connectEmailPlatform(clientId: $clientId, platform: $platform, apiKey: $apiKey) {
+      id
+      clientId
+      platform
+      sourceAccountId
+      sourceTimezone
+      enabled
+      connectionStatus
+      installUrl
+      accountName
     }
   }
 `;

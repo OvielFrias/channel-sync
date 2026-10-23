@@ -46,7 +46,7 @@ export type IntegrationConnectionStatus =
 export interface Integration {
   id: string;
   clientId: string;
-  platform: 'shopify' | 'meta_ads' | string;
+  platform: 'shopify' | 'meta_ads' | 'klaviyo' | 'omnisend' | string;
   sourceAccountId: string;
   sourceTimezone: string;
   enabled: boolean;
@@ -54,6 +54,8 @@ export interface Integration {
   connectionStatus: IntegrationConnectionStatus;
   /** Shopify install link for admins; null unless the store is registered and the OAuth URL is set. */
   installUrl: string | null;
+  /** Klaviyo or Omnisend account name; the API key is never returned. */
+  accountName?: string | null;
 }
 
 /** Admin-only Shopify app configuration surfaced on Settings → Connections. */

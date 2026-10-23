@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
 import {
+  CONNECT_EMAIL_PLATFORM,
   CONNECT_SHOPIFY_STORE,
   GET_CLIENTS,
   GET_META_AD_ACCOUNTS,
@@ -32,7 +33,20 @@ const TIMEZONES = [
   { value: 'America/Los_Angeles', label: 'America/Los_Angeles (Pacific)' },
 ];
 
-type Platform = 'shopify' | 'meta_ads';
+type Platform = 'shopify' | 'meta_ads' | 'klaviyo' | 'omnisend';
+
+const EMAIL_HELP: Record<'klaviyo' | 'omnisend', { label: string; keyHelp: string; placeholder: string }> = {
+  klaviyo: {
+    label: 'Klaviyo',
+    placeholder: 'pk_…',
+    keyHelp: 'In Klaviyo, open Settings → API keys → Create private API key and choose Read-only access.',
+  },
+  omnisend: {
+    label: 'Omnisend',
+    placeholder: 'API key',
+    keyHelp: 'In Omnisend, open Store settings → API keys → Create API key and give it read access only.',
+  },
+};
 
 interface CreatedConnection {
   clientName: string;
@@ -53,7 +67,7 @@ export interface ConnectPlatformDialogProps {
 }
 
 /**
- * Connects one Shopify store or Meta ad account. Kept compatible with the
+ * Connects one Shopify store, Meta ad account, or Klaviyo/Omnisend account. Kept compatible with the
  * Client detail page (`client` + `onClose` + `onSaved`) while Settings adds a
  * client picker and can prefill a pending Shopify store.
  */
@@ -75,6 +89,7 @@ export function ConnectPlatformDialog({
   const [appClientSecret, setAppClientSecret] = useState('');
   const [showCustomApp, setShowCustomApp] = useState(false);
   const [metaAccountId, setMetaAccountId] = useState('');
+  const [apiKey, setApiKey] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatedConnection | null>(null);
   const [copied, setCopied] = useState(false);
@@ -90,13 +105,14 @@ export function ConnectPlatformDialog({
   const selectedClient = client ?? clientOptions.find((entry) => entry.id === selectedClientId);
 
   const isMeta = platform === 'meta_ads';
+  const emailPlatform = platform === 'klaviyo' || platform === 'omnisend' ? platform : null;
 
   const {
     data: setupData,
     loading: setupLoading,
     error: setupError,
   } = useQuery<{ shopifySetup: ShopifySetup }>(GET_SHOPIFY_SETUP, {
-    skip: isMeta || !isAdmin,
+    skip: platform !== 'shopify' || !isAdmin,
   });
   const setup = setupData?.shopifySetup;
   const platformAppConfigured = setup?.platformAppConfigured ?? false;
@@ -114,7 +130,10 @@ export function ConnectPlatformDialog({
     connectShopifyStore: Integration;
   }>(CONNECT_SHOPIFY_STORE);
   const [linkMetaAdAccount, { loading: linking }] = useMutation(LINK_META_AD_ACCOUNT);
-  const saving = connectingShopify || linking;
+  const [connectEmailPlatform, { loading: connectingEmail }] = useMutation<{
+    connectEmailPlatform: Integration;
+  }>(CONNECT_EMAIL_PLATFORM);
+  const saving = connectingShopify || linking || connectingEmail;
 
   const clearSecret = () => setAppClientSecret('');
 
@@ -125,6 +144,25 @@ export function ConnectPlatformDialog({
     const target = selectedClient;
     if (!target) {
       setError('Choose a client first.');
+      return;
+    }
+
+    if (emailPlatform) {
+      const { label } = EMAIL_HELP[emailPlatform];
+      if (!apiKey.trim()) {
+        setError(`Enter the ${label} API key.`);
+        return;
+      }
+      try {
+        const { data } = await connectEmailPlatform({
+          variables: { clientId: target.id, platform: emailPlatform, apiKey: apiKey.trim() },
+        });
+        setApiKey('');
+        onSaved(`${label} connected: ${data?.connectEmailPlatform.accountName ?? target.name}.`);
+      } catch (err) {
+        setApiKey('');
+        setError(err instanceof Error ? err.message : String(err));
+      }
       return;
     }
 
@@ -258,7 +296,7 @@ export function ConnectPlatformDialog({
           <DialogDescription>
             {selectedClient
               ? `Connect a data source for ${selectedClient.name}.`
-              : 'Choose a client, then connect its Shopify store or Meta ad account.'}
+              : 'Choose a client, then connect its Shopify store, Meta ad account, or email platform.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -307,10 +345,30 @@ export function ConnectPlatformDialog({
             >
               {isAdmin && <option value="shopify">Shopify store</option>}
               <option value="meta_ads">Meta Ads (Facebook / Instagram)</option>
+              <option value="klaviyo">Klaviyo</option>
+              <option value="omnisend">Omnisend</option>
             </Select>
           </div>
 
-          {isMeta ? (
+          {emailPlatform ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="int-api-key">{EMAIL_HELP[emailPlatform].label} API key</Label>
+              <Input
+                id="int-api-key"
+                type="password"
+                autoComplete="off"
+                placeholder={EMAIL_HELP[emailPlatform].placeholder}
+                value={apiKey}
+                onChange={(event) => setApiKey(event.target.value)}
+                required
+              />
+              <p className="text-xs text-muted-foreground">{EMAIL_HELP[emailPlatform].keyHelp}</p>
+              <p className="text-xs text-muted-foreground">
+                ChannelSync checks the key with {EMAIL_HELP[emailPlatform].label}, stores it encrypted, and never
+                shows it again. The account name, timezone and currency come from {EMAIL_HELP[emailPlatform].label}.
+              </p>
+            </div>
+          ) : isMeta ? (
             <div className="space-y-1.5">
               <Label htmlFor="int-meta">Meta ad account</Label>
               {metaError ? (
@@ -457,12 +515,16 @@ export function ConnectPlatformDialog({
               disabled={saving || (platform === 'shopify' && !platformStatusKnown)}
             >
               {saving
-                ? isMeta
-                  ? 'Saving…'
-                  : 'Creating…'
-                : isMeta
-                  ? 'Save integration'
-                  : 'Create install link'}
+                ? emailPlatform
+                  ? 'Checking key…'
+                  : isMeta
+                    ? 'Saving…'
+                    : 'Creating…'
+                : emailPlatform
+                  ? 'Connect'
+                  : isMeta
+                    ? 'Save integration'
+                    : 'Create install link'}
             </Button>
           </DialogFooter>
         </form>

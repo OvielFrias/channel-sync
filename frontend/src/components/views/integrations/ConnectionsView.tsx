@@ -180,8 +180,8 @@ export function ConnectionsView() {
         <div className="space-y-1">
           <h2 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Connections</h2>
           <p className="text-xs text-muted-foreground sm:text-sm">
-            Agency accounts and each client&apos;s Shopify store or Meta ad account. Data appears on
-            the client detail page.
+            Agency accounts and each client&apos;s Shopify store, Meta ad account, and Klaviyo or
+            Omnisend account. Data appears on the client detail page.
           </p>
         </div>
         {(isAdmin || manages) && (
