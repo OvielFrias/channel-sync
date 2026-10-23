@@ -39,12 +39,14 @@ const EMAIL_HELP: Record<'klaviyo' | 'omnisend', { label: string; keyHelp: strin
   klaviyo: {
     label: 'Klaviyo',
     placeholder: 'pk_…',
-    keyHelp: 'In Klaviyo, open Settings → API keys → Create private API key and choose Read-only access.',
+    keyHelp:
+      'In Klaviyo, open Settings → API keys → Create private API key and choose Custom. Give Read access to Accounts, Campaigns, Flows, Lists, Metrics and Segments, and leave Profiles off.',
   },
   omnisend: {
     label: 'Omnisend',
     placeholder: 'API key',
-    keyHelp: 'In Omnisend, open Store settings → API keys → Create API key and give it read access only.',
+    keyHelp:
+      'In Omnisend, open Store settings → API keys → Create API key. Give read access to brand details, campaigns, automations, segments and analytics, and leave contacts off.',
   },
 };
 

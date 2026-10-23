@@ -12,14 +12,22 @@ will be added once we know which questions they need to answer.
 An OWNER or ADMIN of the client's organization opens Settings -> Connections ->
 Connect platform, picks the client and Klaviyo or Omnisend, and pastes the key.
 
-- Klaviyo: Settings -> API keys -> Create private API key, with Read-only
-  access. Private keys start with `pk_`. A six-character public site ID is
-  refused.
-- Omnisend: Store settings -> API keys -> Create API key, with read
-  permissions only.
+- Klaviyo: Settings -> API keys -> Create private API key, with Custom
+  access: Read for Accounts, Campaigns, Flows, Lists, Metrics and Segments.
+  Private keys start with `pk_`. A six-character public site ID is refused.
+- Omnisend: Store settings -> API keys -> Create API key, with read access to
+  brand details, campaigns, automations, segments and analytics.
 
-Neither provider lets us read a key's permissions back, so the dialog asks for
-a read-only key and the server cannot enforce it.
+Leave customer records off (Klaviyo Profiles, Omnisend Contacts). A plain
+read-only key can also read every subscriber's email and phone number, and the
+reports we plan to sync do not need them. Neither provider lets us read a
+key's permissions back, so the dialog asks for these scopes and the server
+cannot enforce them.
+
+These scopes cover what was checked against live accounts on 2026-10-23:
+Klaviyo campaign and flow values reports and the Placed Order metric
+aggregates, and Omnisend `POST /api/analytics/reports` (limited to 55
+requests per brand per day).
 
 ## What happens to the key
 
