@@ -604,3 +604,143 @@ export const GET_CLIENTS_OVERVIEW = gql`
     }
   }
 `;
+
+export const GET_STOCK_RUNWAY = gql`
+  query GetStockRunway($clientId: ID!, $from: String!, $to: String!) {
+    computeStockRunway(clientId: $clientId, from: $from, to: $to) {
+      clientId
+      status
+      detail
+      error
+      daysOfStock
+      dailyVelocity
+      reorderLeadDays
+      reorderDate
+    }
+  }
+`;
+
+export const GET_PROFIT_PER_ORDER = gql`
+  query GetProfitPerOrder($clientId: ID!, $from: String!, $to: String!) {
+    computeProfitPerOrder(clientId: $clientId, from: $from, to: $to) {
+      clientId
+      status
+      detail
+      error
+      grossRevenue
+      refunds
+      netRevenue
+      cogs
+      profit
+      orderCount
+      profitPerOrder
+      contributionMargin
+    }
+  }
+`;
+
+export const GET_FIXED_COSTS = gql`
+  query GetFixedCosts($clientId: ID!, $from: String!, $to: String!) {
+    computeFixedCosts(clientId: $clientId, from: $from, to: $to) {
+      clientId
+      status
+      detail
+      error
+      fixedCosts
+      days
+      monthlyFixedCosts
+      prorated
+    }
+  }
+`;
+
+export const GET_AD_SPEND = gql`
+  query GetAdSpend($clientId: ID!, $from: String!, $to: String!) {
+    computeAdSpend(clientId: $clientId, from: $from, to: $to) {
+      clientId
+      status
+      detail
+      error
+      totalAdSpend
+    }
+  }
+`;
+
+export const GET_BREAK_EVEN_ROAS = gql`
+  query GetBreakEvenRoAS($clientId: ID!, $from: String!, $to: String!) {
+    computeBreakEvenRoAS(clientId: $clientId, from: $from, to: $to) {
+      clientId
+      status
+      detail
+      error
+      grossRevenue
+      cogs
+      adSpend
+      contributionMargin
+      breakEvenRoAS
+      orderCount
+    }
+  }
+`;
+
+export const GET_MAX_AFFORDABLE_CAC = gql`
+  query GetMaxAffordableCAC($clientId: ID!, $from: String!, $to: String!) {
+    computeMaxAffordableCAC(clientId: $clientId, from: $from, to: $to) {
+      clientId
+      status
+      detail
+      error
+      grossProfit
+      contributionMargin
+      orderCount
+      newCustomerCount
+      paybackDays
+      minCohortSize
+      maxAffordableCAC
+    }
+  }
+`;
+
+export const GET_COST_COVERAGE = gql`
+  query GetCostCoverage($clientId: ID!, $from: String!, $to: String!) {
+    computeCostCoverage(clientId: $clientId, from: $from, to: $to) {
+      clientId
+      status
+      detail
+      error
+      netSales
+      cogsWithKnownCost
+      coveragePercentage
+      isEstimate
+      salesDays
+    }
+  }
+`;
+
+export const GET_PAYMENT_FEES = gql`
+  query GetPaymentFees($clientId: ID!, $from: String!, $to: String!) {
+    computePaymentFees(clientId: $clientId, from: $from, to: $to) {
+      clientId
+      status
+      detail
+      error
+      grossRevenue
+      orderCount
+      feeRate
+      perOrderFee
+      totalFees
+    }
+  }
+`;
+
+export const GET_CLIENT_CURRENCY = gql`
+  query GetClientCurrency($clientId: ID!) {
+    getClientCurrency(clientId: $clientId) {
+      clientId
+      status
+      detail
+      error
+      currency
+    }
+  }
+`;

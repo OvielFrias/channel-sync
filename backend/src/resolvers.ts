@@ -13,8 +13,9 @@ import {
 } from './auth.js';
 import type { Context } from './context.js';
 import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
-import { admin } from './access.js';
+import { admin, actor } from './access.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
+import { computeAdSpend, computeBreakEvenRoAS, computeCostCoverage, computeFixedCosts, computeMaxAffordableCAC, computePaymentFees, computeProfitPerOrder, computeStockRunway, getClientCurrency } from './CFO.js';
 
 function needAuth(ctx: Context): string {
   if (!ctx.userId) throw new GraphQLError('Unauthorized', { extensions: { code: 'UNAUTHENTICATED' } });
@@ -67,60 +68,42 @@ export const resolvers = {
       return rows.map((j: { createdAt: Date }) => ({ ...j, createdAt: j.createdAt.toISOString() }));
     },
     /// CFO Computation Queries (Phase 1: placeholders, Phase 2: real computations)
-    computeStockRunway: async (_: unknown, args: { clientId: string }) => ({
-      error: 'Endpoint not implemented yet',
-      detail: 'CFO computation endpoint - placeholder for Phase 1: computeStockRunway',
-      clientId: args.clientId,
-      status: 'not_implemented',
-    }),
-    computeProfitPerOrder: async (_: unknown, args: { clientId: string }) => ({
-      error: 'Endpoint not implemented yet',
-      detail: 'CFO computation endpoint - placeholder for Phase 1: computeProfitPerOrder',
-      clientId: args.clientId,
-      status: 'not_implemented',
-    }),
-    computeFixedCosts: async (_: unknown, args: { clientId: string }) => ({
-      error: 'Endpoint not implemented yet',
-      detail: 'CFO computation endpoint - placeholder for Phase 1: computeFixedCosts',
-      clientId: args.clientId,
-      status: 'not_implemented',
-    }),
-    computeAdSpend: async (_: unknown, args: { clientId: string }) => ({
-      error: 'Endpoint not implemented yet',
-      detail: 'CFO computation endpoint - placeholder for Phase 1: computeAdSpend',
-      clientId: args.clientId,
-      status: 'not_implemented',
-    }),
-    computeBreakEvenRoAS: async (_: unknown, args: { clientId: string }) => ({
-      error: 'Endpoint not implemented yet',
-      detail: 'CFO computation endpoint - placeholder for Phase 1: computeBreakEvenRoAS',
-      clientId: args.clientId,
-      status: 'not_implemented',
-    }),
-    computeMaxAffordableCAC: async (_: unknown, args: { clientId: string }) => ({
-      error: 'Endpoint not implemented yet',
-      detail: 'CFO computation endpoint - placeholder for Phase 1: computeMaxAffordableCAC',
-      clientId: args.clientId,
-      status: 'not_implemented',
-    }),
-    computeCostCoverage: async (_: unknown, args: { clientId: string }) => ({
-      error: 'Endpoint not implemented yet',
-      detail: 'CFO computation endpoint - placeholder for Phase 1: computeCostCoverage',
-      clientId: args.clientId,
-      status: 'not_implemented',
-    }),
-    computePaymentFees: async (_: unknown, args: { clientId: string }) => ({
-      error: 'Endpoint not implemented yet',
-      detail: 'CFO computation endpoint - placeholder for Phase 1: computePaymentFees',
-      clientId: args.clientId,
-      status: 'not_implemented',
-    }),
-    getClientCurrency: async (_: unknown, args: { clientId: string }) => ({
-      error: 'Endpoint not implemented yet',
-      detail: 'CFO computation endpoint - placeholder for Phase 1: getClientCurrency',
-      clientId: args.clientId,
-      status: 'not_implemented',
-    }),
+    computeStockRunway: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+      const user = await actor(ctx);
+      return computeStockRunway(user, args.clientId, args.from, args.to);
+    },
+    computeProfitPerOrder: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+      const user = await actor(ctx);
+      return computeProfitPerOrder(user, args.clientId, args.from, args.to);
+    },
+    computeFixedCosts: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+      const user = await actor(ctx);
+      return computeFixedCosts(user, args.clientId, args.from, args.to);
+    },
+    computeAdSpend: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+      const user = await actor(ctx);
+      return computeAdSpend(user, args.clientId, args.from, args.to);
+    },
+    computeBreakEvenRoAS: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+      const user = await actor(ctx);
+      return computeBreakEvenRoAS(user, args.clientId, args.from, args.to);
+    },
+    computeMaxAffordableCAC: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+      const user = await actor(ctx);
+      return computeMaxAffordableCAC(user, args.clientId, args.from, args.to);
+    },
+    computeCostCoverage: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+      const user = await actor(ctx);
+      return computeCostCoverage(user, args.clientId, args.from, args.to);
+    },
+    computePaymentFees: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+      const user = await actor(ctx);
+      return computePaymentFees(user, args.clientId, args.from, args.to);
+    },
+    getClientCurrency: async (_: unknown, args: { clientId: string }, ctx: Context) => {
+      const user = await actor(ctx);
+      return getClientCurrency(user, args.clientId);
+    },
   },
   Mutation: {
     ...clientMutations,

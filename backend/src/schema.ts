@@ -268,54 +268,95 @@ export const typeDefs = /* GraphQL */ `
     detail: String
     clientId: ID!
     status: String
+    daysOfStock: Float
+    dailyVelocity: Float
+    reorderLeadDays: Int
+    reorderDate: String
   }
   type ComputeProfitPerOrderResult {
     error: String
     detail: String
     clientId: ID!
     status: String
+    grossRevenue: Float
+    refunds: Float
+    netRevenue: Float
+    cogs: Float
+    profit: Float
+    orderCount: Int
+    profitPerOrder: Float
+    contributionMargin: Float
   }
   type ComputeFixedCostsResult {
     error: String
     detail: String
     clientId: ID!
     status: String
+    fixedCosts: Float
+    days: Int
+    monthlyFixedCosts: Float
+    prorated: Float
   }
   type ComputeAdSpendResult {
     error: String
     detail: String
     clientId: ID!
     status: String
+    totalAdSpend: Float
   }
   type ComputeBreakEvenRoASResult {
     error: String
     detail: String
     clientId: ID!
     status: String
+    grossRevenue: Float
+    cogs: Float
+    adSpend: Float
+    contributionMargin: Float
+    breakEvenRoAS: Float
+    orderCount: Int
   }
   type ComputeMaxAffordableCACResult {
     error: String
     detail: String
     clientId: ID!
     status: String
+    grossProfit: Float
+    contributionMargin: Float
+    orderCount: Int
+    newCustomerCount: Float
+    paybackDays: Int
+    minCohortSize: Int
+    maxAffordableCAC: Float
   }
   type ComputeCostCoverageResult {
     error: String
     detail: String
     clientId: ID!
     status: String
+    netSales: Float
+    cogsWithKnownCost: Float
+    coveragePercentage: Float
+    isEstimate: Boolean
+    salesDays: Int
   }
   type ComputePaymentFeesResult {
     error: String
     detail: String
     clientId: ID!
     status: String
+    grossRevenue: Float
+    orderCount: Int
+    feeRate: Float
+    perOrderFee: Float
+    totalFees: Float
   }
   type GetClientCurrencyResult {
     error: String
     detail: String
     clientId: ID!
     status: String
+    currency: String
   }
 
   type Query {
@@ -343,14 +384,14 @@ export const typeDefs = /* GraphQL */ `
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
     # CFO Computation Queries (Phase 1: not implemented yet)
-    computeStockRunway(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
-    computeProfitPerOrder(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
-    computeFixedCosts(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
-    computeAdSpend(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
-    computeBreakEvenRoAS(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
-    computeMaxAffordableCAC(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
-    computeCostCoverage(clientId: ID!, from: String!, to: String!): CFOEndpointResult!
-    computePaymentFees(clientId: ID!): CFOEndpointResult!
+    computeStockRunway(clientId: ID!, from: String!, to: String!): ComputeStockRunwayResult!
+    computeProfitPerOrder(clientId: ID!, from: String!, to: String!): ComputeProfitPerOrderResult!
+    computeFixedCosts(clientId: ID!, from: String!, to: String!): ComputeFixedCostsResult!
+    computeAdSpend(clientId: ID!, from: String!, to: String!): ComputeAdSpendResult!
+    computeBreakEvenRoAS(clientId: ID!, from: String!, to: String!): ComputeBreakEvenRoASResult!
+    computeMaxAffordableCAC(clientId: ID!, from: String!, to: String!): ComputeMaxAffordableCACResult!
+    computeCostCoverage(clientId: ID!, from: String!, to: String!): ComputeCostCoverageResult!
+    computePaymentFees(clientId: ID!, from: String!, to: String!): ComputePaymentFeesResult!
     getClientCurrency(clientId: ID!): GetClientCurrencyResult!
   }
 
