@@ -17,6 +17,8 @@ export interface Client {
   organizationId?: string;
   name: string;
   reportingTimezone: string;
+  /** Alerts currently open for this client, e.g. low stock. Selected by GET_CLIENTS only. */
+  openAlertCount?: number;
 }
 
 export type ClientNoteType = 'PROMO' | 'SITE_TEST' | 'OTHER';
@@ -244,6 +246,52 @@ export interface AnalysisJob {
   inputJson: string;
   outputJson: string;
   createdAt: string;
+}
+
+export interface StockAlertRule {
+  id: string;
+  clientId: string;
+  /** Shopify product or variant id; "" is the client-wide default every variant falls back to. */
+  productKey: string;
+  thresholdUnits: number;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StockAlertCheckResult {
+  clientsChecked: number;
+  opened: number;
+  refreshed: number;
+  resolved: number;
+  failed: number;
+}
+
+export type NotificationSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
+
+/** A persisted threshold event. Stock alerts use metricType "inventory". */
+export interface Notification {
+  id: string;
+  clientId: string;
+  clientName: string;
+  severity: NotificationSeverity;
+  title: string;
+  message: string;
+  metricType: string;
+  metricKey: string;
+  /** The series subject inside metricKey, e.g. the Shopify variant id of a stock alert. */
+  subjectKey: string | null;
+  /** Scaled BigInt values are decimal strings on the wire. */
+  currentValue: string | null;
+  previousValue?: string | null;
+  thresholdValue: string | null;
+  valueScale: number;
+  currency?: string | null;
+  thresholdOperator: string | null;
+  sourceAt: string;
+  createdAt: string;
+  /** Set once the condition no longer holds; null while the alert is open. */
+  resolvedAt: string | null;
 }
 
 export interface ThresholdRules {

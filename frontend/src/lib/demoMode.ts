@@ -8,7 +8,8 @@ import type { DocumentNode, FieldNode, OperationDefinitionNode, ValueNode } from
 import {
   demoAllIntegrations, demoAlertRules, demoAppSettings, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoDatasets,
   demoIntegrations, demoInventory, demoJobs, demoMetaAdAccounts, demoMetaConnection, demoMetaDailyStats, demoMetaInsights,
-  demoMetrics, demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup, demoUsers,
+  demoMetrics, demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup,
+  demoStockAlertRules, demoStockAlerts, demoUsers,
 } from './demoData';
 
 export const DEMO_MODE_KEY = 'channelsync:presentation-mode';
@@ -55,6 +56,8 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   shopifyOrders: ['ShopifyOrder', args => demoShopifyOrders(args.integrationId, args.first ?? 25)],
   shopifyDailyStats: ['ShopifyDayStats', args => demoShopifyDailyStats(args.integrationId, args.from, args.to)],
   shopifyInventory: ['ShopifyInventoryPage', args => demoInventory(args.integrationId)],
+  stockAlerts: ['Notification', args => demoStockAlerts(args.clientId ?? null)],
+  stockAlertRules: ['StockAlertRule', args => demoStockAlertRules(args.clientId)],
 };
 const TOTALS = { totals: 'ClientOverviewTotals', previousTotals: 'ClientOverviewTotals' };
 const NESTED: Record<string, Record<string, string>> = {

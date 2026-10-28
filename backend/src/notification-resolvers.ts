@@ -8,6 +8,7 @@ type NotificationFilterInput = {
   clientId?: string | null;
   read?: boolean | null;
   includeDismissed?: boolean | null;
+  resolved?: boolean | null;
 };
 
 type NotificationRow = {
@@ -18,6 +19,7 @@ type NotificationRow = {
   message: string;
   metricType: string;
   metricKey: string;
+  subjectKey: string | null;
   currentValue: bigint | null;
   previousValue: bigint | null;
   thresholdValue: bigint | null;
@@ -26,6 +28,7 @@ type NotificationRow = {
   thresholdOperator: string | null;
   sourceAt: Date;
   createdAt: Date;
+  resolvedAt: Date | null;
   client: { name: string };
   receipts: { readAt: Date | null; dismissedAt: Date | null }[];
 };
@@ -38,7 +41,7 @@ function notificationInclude(userId: string) {
   } satisfies Prisma.NotificationInclude;
 }
 
-function serializeNotification(row: NotificationRow) {
+export function serializeNotification(row: NotificationRow) {
   const receipt = row.receipts[0];
   return {
     id: row.id,
@@ -49,6 +52,7 @@ function serializeNotification(row: NotificationRow) {
     message: row.message,
     metricType: row.metricType,
     metricKey: row.metricKey,
+    subjectKey: row.subjectKey,
     // Scaled BigInt values are decimal strings on the wire.
     currentValue: row.currentValue?.toString() ?? null,
     previousValue: row.previousValue?.toString() ?? null,
@@ -58,6 +62,7 @@ function serializeNotification(row: NotificationRow) {
     thresholdOperator: row.thresholdOperator,
     sourceAt: row.sourceAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
+    resolvedAt: row.resolvedAt?.toISOString() ?? null,
     read: receipt?.readAt != null,
     readAt: receipt?.readAt?.toISOString() ?? null,
     dismissed: receipt?.dismissedAt != null,
@@ -107,6 +112,8 @@ function notificationWhere(
   }
   if (filter?.clientId != null) conditions.push({ clientId: filter.clientId });
   if (filter?.severity?.length) conditions.push({ severity: { in: filter.severity } });
+  if (filter?.resolved === true) conditions.push({ resolvedAt: { not: null } });
+  else if (filter?.resolved === false) conditions.push({ resolvedAt: null });
   if (filter?.read === true) {
     conditions.push({ receipts: { some: { userId: user.id, readAt: { not: null } } } });
   } else if (filter?.read === false) {

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AlertsView } from './AlertsView';
 import { evaluateHealth, type ClientHealthItem } from '@/lib/client-health';
-import type { ClientOverviewTotals } from '@/types';
+import type { ClientOverviewTotals, Notification } from '@/types';
 
 const rulesState = vi.hoisted(() => ({
   rules: { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 },
@@ -17,10 +17,12 @@ vi.mock('@/context/RulesContext', () => ({
 }));
 
 let mockItems: ClientHealthItem[] = [];
+let mockStockAlerts: Notification[] = [];
 
 vi.mock('@/lib/use-clients-health', () => ({
   useClientsHealth: () => ({
     items: mockItems,
+    stockAlerts: mockStockAlerts,
     loading: false,
     error: undefined,
     refetch: vi.fn(),
@@ -96,6 +98,7 @@ function defaultItems(): ClientHealthItem[] {
 describe('AlertsView', () => {
   beforeEach(() => {
     mockItems = defaultItems();
+    mockStockAlerts = [];
     rulesState.rules = { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 };
     rulesState.saveState = undefined;
     rulesState.canEdit = true;
@@ -141,8 +144,11 @@ describe('AlertsView', () => {
 
     expect(screen.queryByRole('slider', { name: /stock/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/coming soon/i)).not.toBeInTheDocument();
+    // Low-stock thresholds are per client now, so the page points at the check instead of a slider.
     expect(
-      screen.getByText('Stock runway alerts will arrive with inventory sync.'),
+      screen.getByText(
+        'Low-stock alerts are opened by the scheduled check from your Shopify stock, not from these thresholds.',
+      ),
     ).toBeInTheDocument();
   });
 
@@ -210,6 +216,50 @@ describe('AlertsView', () => {
     render(<AlertsView />);
 
     expect(screen.getByText('No client is breaking a rule.')).toBeInTheDocument();
+  });
+
+  it('shows open low-stock alerts next to the rule breaches, counted separately', () => {
+    mockStockAlerts = [
+      {
+        id: 'stock-1',
+        clientId: 'c1',
+        clientName: 'Alpha Brand',
+        severity: 'WARNING',
+        title: 'Low stock: Field Jacket — Size 101',
+        message: '2 left, below the 5-unit threshold',
+        metricType: 'inventory',
+        metricKey: 'stock_units',
+        subjectKey: 'variant-101',
+        currentValue: '2',
+        thresholdValue: '5',
+        valueScale: 0,
+        thresholdOperator: 'lt',
+        sourceAt: '2026-10-28T02:00:00.000Z',
+        createdAt: '2026-10-28T02:00:00.000Z',
+        resolvedAt: null,
+      },
+    ];
+    render(<AlertsView />);
+
+    // The alert is a first-class entry in the active alerts list, under the client that owns it.
+    expect(screen.getByText('Low stock: Field Jacket — Size 101')).toBeInTheDocument();
+    expect(screen.getByText('2 left, below the 5-unit threshold')).toBeInTheDocument();
+
+    // The strip counts it as its own figure instead of folding it into the warning count.
+    const strip = screen.getByText('Low stock alerts').closest('div')!;
+    expect(within(strip).getByText('1')).toBeInTheDocument();
+    // The default fixtures have one warning (Gamma Goods' MER drop), which stays at one.
+    const warningLabel = screen.getByText('Warning', { selector: 'span.block' });
+    expect(within(warningLabel.closest('div')!).getByText('1')).toBeInTheDocument();
+  });
+
+  it('leaves the page unchanged when a client has no stock alerts', () => {
+    render(<AlertsView />);
+
+    expect(screen.queryByText(/^Low stock: /)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\d+ low stock/)).not.toBeInTheDocument();
+    const strip = screen.getByText('Low stock alerts').closest('div')!;
+    expect(within(strip).getByText('0')).toBeInTheDocument();
   });
 
   it('keeps the selected range in the URL', async () => {

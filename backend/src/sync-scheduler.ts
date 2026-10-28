@@ -3,6 +3,7 @@ import { prisma } from './prisma.js';
 import { syncShopifyDailyMetricsFor, syncShopifyOrdersFor } from './shopify-resolvers.js';
 import { syncMetaInsightsFor } from './meta-resolvers.js';
 import { syncEmailReportsFor } from './services/email-reports.js';
+import { checkStockAlerts } from './services/stock-alerts.js';
 
 // Daily at 02:00 UTC unless SYNC_SCHEDULE overrides it; "off" disables scheduled syncing.
 const DEFAULT_SCHEDULE = '0 2 * * *';
@@ -56,6 +57,8 @@ async function runSync() {
   for (const integration of email) {
     await attempt(`${integration.platform} ${integration.sourceAccountId}`, () => syncEmailReportsFor(integration, SYNC_DAYS));
   }
+  // Live inventory is read after the metric syncs, so the alerts use the same run's boundaries.
+  await attempt('stock alerts', () => checkStockAlerts());
   console.log(`Sync finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
 }
 

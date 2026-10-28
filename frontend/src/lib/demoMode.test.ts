@@ -11,7 +11,7 @@ import {
   isDemoMode,
   storeDemoMode,
 } from './demoMode';
-import { demoClientOverview, demoClients, demoClientsOverview, demoMetaInsights, demoShopifyOrders, seededRandom } from './demoData';
+import { demoClientOverview, demoClients, demoClientsOverview, demoInventory, demoMetaInsights, demoShopifyOrders, demoStockAlertRules, demoStockAlerts, seededRandom } from './demoData';
 import { evaluateHealth } from './client-health';
 
 const REAL = { data: { clients: [{ id: 'real-1', name: 'Real Client Inc' }] } };
@@ -177,5 +177,37 @@ describe('sample data', () => {
     const rules = { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 };
     const statuses = demoClientsOverview('2026-09-17', '2026-10-16', now).map((s) => evaluateHealth(s, rules).status);
     expect(statuses).toEqual(['stable', 'warn', 'bad']);
+  });
+
+  it('has one open low-stock alert, on a brand whose sample inventory really is low', () => {
+    const alerts = demoStockAlerts(undefined, now);
+    expect(alerts).toHaveLength(1);
+    const [alert] = alerts;
+
+    // The alert's client is the only demo client with an open alert count.
+    expect(demoClients.filter((client) => (client.openAlertCount ?? 0) > 0)).toEqual([
+      expect.objectContaining({ id: alert!.clientId }),
+    ]);
+
+    // Its variant is genuinely below the override, so the presentation is internally consistent.
+    const inventory = demoInventory(`demo-shopify-${alert!.clientId.replace('demo-client-', '')}`);
+    const low = inventory.items.find((item) => item.variantId === alert!.subjectKey);
+    expect(low?.quantity).toBe(Number(alert!.currentValue));
+    expect(Number(alert!.currentValue)).toBeLessThan(Number(alert!.thresholdValue));
+    expect(alert!.resolvedAt).toBeNull();
+    expect(alert!.metricType).toBe('inventory');
+  });
+
+  it('scopes sample stock alerts and rules to the client asked for', () => {
+    const alert = demoStockAlerts(undefined, now)[0]!;
+    expect(demoStockAlerts(alert.clientId, now)).toHaveLength(1);
+    expect(demoStockAlerts('demo-client-northwind-botanicals', now)).toEqual([]);
+
+    const rules = demoStockAlertRules(alert.clientId);
+    expect(rules.map((rule) => [rule.productKey === '', rule.thresholdUnits])).toEqual([
+      [true, 12],
+      [false, 20],
+    ]);
+    expect(rules.every((rule) => rule.clientId === alert.clientId)).toBe(true);
   });
 });

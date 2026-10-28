@@ -5,7 +5,7 @@ import { useRules } from '@/context/RulesContext';
 import { useClientsHealth } from '@/lib/use-clients-health';
 import { ROUTES } from '@/lib/routes';
 import { cn } from '@/lib/utils';
-import { buildAlerts } from '@/components/AlertsFeed';
+import { buildAlertFeed } from '@/components/AlertsFeed';
 import { Link } from '@/components/ui/link';
 import { StatusDot } from '@/components/ui/status-dot';
 
@@ -15,9 +15,12 @@ export function NotificationCenter() {
   const [readIds, setReadIds] = useState<string[]>([]);
   const { isLoggedIn } = useAuth();
   const { rules } = useRules();
-  const { items } = useClientsHealth('30d', { skip: !isLoggedIn });
+  const { items, stockAlerts } = useClientsHealth('30d', { skip: !isLoggedIn });
 
-  const notifications = useMemo(() => buildAlerts(items, rules), [items, rules]);
+  const notifications = useMemo(
+    () => buildAlertFeed(items, rules, stockAlerts),
+    [items, rules, stockAlerts],
+  );
   const unreadCount = notifications.filter((n) => !readIds.includes(n.id)).length;
 
   const markRead = (id: string) =>

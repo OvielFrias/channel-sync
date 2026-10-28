@@ -8,6 +8,7 @@ import { formatAgo } from '@/lib/relative-time';
 import { ROUTES } from '@/lib/routes';
 import { replaceNavigate } from '@/lib/router';
 import { useRules, type RulesSaveState } from '@/context/RulesContext';
+import { useOrganization } from '@/context/OrganizationContext';
 import { PageHeader } from '@/components/ui/page-header';
 import { Page, PageBody } from '@/components/ui/page-layout';
 import { Section } from '@/components/ui/section';
@@ -24,7 +25,10 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { buildAlerts } from '@/components/AlertsFeed';
+import { buildAlertFeed } from '@/components/AlertsFeed';
+import { StockAlertBadge } from '@/components/StockAlertBadge';
+import { StockRulesCard } from '@/components/views/StockRulesCard';
+import { stockAlertsByClient } from '@/lib/stock-alerts';
 
 type RuleKey = 'merFloor' | 'roasDrop' | 'cpaCeiling';
 
@@ -184,6 +188,7 @@ function groupAlerts(alerts: AlertItem[]): AlertGroup[] {
 
 export function AlertsView() {
   const { rules, setRules, saveState, canEdit } = useRules();
+  const { manages } = useOrganization();
 
   // Date range lives in the URL so it survives reloads and back/forward.
   const search = useSyncExternalStore(subscribeToUrl, getSearchSnapshot, () => '');
@@ -191,9 +196,13 @@ export function AlertsView() {
   const activeRange: DateRangePreset = parseRangePreset(searchParams.get('range'));
   const rangeDays = RANGE_DAYS[activeRange];
 
-  const { items, loading, error } = useClientsHealth(activeRange);
-  const alerts = useMemo(() => buildAlerts(items, rules), [items, rules]);
+  const { items, stockAlerts, loading, error } = useClientsHealth(activeRange);
+  const alerts = useMemo(
+    () => buildAlertFeed(items, rules, stockAlerts),
+    [items, rules, stockAlerts],
+  );
   const alertGroups = useMemo(() => groupAlerts(alerts), [alerts]);
+  const stockByClient = useMemo(() => stockAlertsByClient(stockAlerts), [stockAlerts]);
 
   const selectRange = (range: DateRangePreset) => {
     const params = new URLSearchParams(window.location.search);
@@ -210,6 +219,8 @@ export function AlertsView() {
   const warnCount = items.filter((c) => !c.health.noData && c.health.status === 'warn').length;
   const onTrackCount = items.filter((c) => !c.health.noData && c.health.status === 'stable').length;
   const noDataCount = items.filter((c) => c.health.noData).length;
+  // Open stock alerts are their own count: they come from the backend check, not from a rule.
+  const openStockCount = alerts.filter((alert) => alert.id.startsWith('stock:')).length;
 
   const sortedItems = useMemo(
     () =>
@@ -261,6 +272,7 @@ export function AlertsView() {
         items={[
           { label: 'Needs attention', value: String(badCount) },
           { label: 'Warning', value: String(warnCount) },
+          { label: 'Low stock alerts', value: String(openStockCount) },
           { label: 'On track', value: String(onTrackCount) },
           { label: 'No data', value: String(noDataCount) },
         ]}
@@ -268,65 +280,75 @@ export function AlertsView() {
 
       <PageBody
         aside={
-          <Section
-            title="Rules"
-            description={
-              canEdit
-                ? 'Changes re-evaluate every client immediately.'
-                : 'Only admins can change rules.'
-            }
-            action={
-              saveText ? (
-                <span
-                  role="status"
-                  className={cn(
-                    'text-xs',
-                    saveState === 'error' ? 'text-destructive' : 'text-muted-foreground',
-                  )}
-                >
-                  {saveText}
-                </span>
-              ) : undefined
-            }
-          >
-            <div className="divide-y">
-              {RULES.map((rule) => {
-                const value = rules[rule.key];
-                const breaching = items
-                  .filter((item) => item.health.breaches[rule.breachKey])
-                  .map((item) => item.client.name);
-                return (
-                  <div key={rule.key} className="py-3 first:pt-0 last:pb-0">
-                    <div className="flex items-center justify-between gap-3">
-                      <Label htmlFor={`rule-${rule.key}`}>{rule.label}</Label>
-                      <span className="shrink-0 text-sm tabular-nums">{rule.format(value)}</span>
+          <>
+            <Section
+              title="Rules"
+              description={
+                canEdit
+                  ? 'Changes re-evaluate every client immediately.'
+                  : 'Only admins can change rules.'
+              }
+              action={
+                saveText ? (
+                  <span
+                    role="status"
+                    className={cn(
+                      'text-xs',
+                      saveState === 'error' ? 'text-destructive' : 'text-muted-foreground',
+                    )}
+                  >
+                    {saveText}
+                  </span>
+                ) : undefined
+              }
+            >
+              <div className="divide-y">
+                {RULES.map((rule) => {
+                  const value = rules[rule.key];
+                  const breaching = items
+                    .filter((item) => item.health.breaches[rule.breachKey])
+                    .map((item) => item.client.name);
+                  return (
+                    <div key={rule.key} className="py-3 first:pt-0 last:pb-0">
+                      <div className="flex items-center justify-between gap-3">
+                        <Label htmlFor={`rule-${rule.key}`}>{rule.label}</Label>
+                        <span className="shrink-0 text-sm tabular-nums">{rule.format(value)}</span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-muted-foreground">{rule.help}</p>
+                      <input
+                        id={`rule-${rule.key}`}
+                        type="range"
+                        min={rule.min}
+                        max={rule.max}
+                        step={rule.step}
+                        value={value}
+                        disabled={!canEdit}
+                        onChange={(event) =>
+                          canEdit && setRules({ ...rules, [rule.key]: Number(event.target.value) })
+                        }
+                        style={rangeStyle(value, rule.min, rule.max)}
+                        className="threshold-range mt-2 w-full disabled:cursor-not-allowed disabled:opacity-60"
+                      />
+                      <p className="mt-1.5 text-xs text-muted-foreground">
+                        {breaching.length > 0 ? `Breaching now: ${breaching.join(', ')}` : 'No clients'}
+                      </p>
                     </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">{rule.help}</p>
-                    <input
-                      id={`rule-${rule.key}`}
-                      type="range"
-                      min={rule.min}
-                      max={rule.max}
-                      step={rule.step}
-                      value={value}
-                      disabled={!canEdit}
-                      onChange={(event) =>
-                        canEdit && setRules({ ...rules, [rule.key]: Number(event.target.value) })
-                      }
-                      style={rangeStyle(value, rule.min, rule.max)}
-                      className="threshold-range mt-2 w-full disabled:cursor-not-allowed disabled:opacity-60"
-                    />
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      {breaching.length > 0 ? `Breaching now: ${breaching.join(', ')}` : 'No clients'}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-            <p className="mt-3 text-xs text-muted-foreground">
-              Stock runway alerts will arrive with inventory sync.
-            </p>
-          </Section>
+                  );
+                })}
+              </div>
+              <p className="mt-3 text-xs text-muted-foreground">
+                Low-stock alerts are opened by the scheduled check from your Shopify stock, not from these thresholds.
+              </p>
+            </Section>
+            {manages && (
+              <Section
+                title="Low-stock thresholds"
+                description="Per client, with optional per-product overrides for the daily stock check."
+              >
+                <StockRulesCard clients={items.map((item) => item.client)} canEdit={manages} />
+              </Section>
+            )}
+          </>
         }
       >
         <Section
@@ -348,6 +370,7 @@ export function AlertsView() {
             <ul className="divide-y">
               {alertGroups.map((group) => {
                 const ago = formatAgo(group.lastDataAt);
+                const groupStock = stockByClient.get(group.clientId) ?? [];
                 return (
                   <li key={group.clientId} className="py-2.5 first:pt-0 last:pb-0">
                     <div className="flex items-start justify-between gap-3">
@@ -359,6 +382,9 @@ export function AlertsView() {
                         >
                           {group.clientName}
                         </Link>
+                        {groupStock.length > 0 && (
+                          <StockAlertBadge count={groupStock.length} className="shrink-0" />
+                        )}
                       </div>
                       {ago && (
                         <span className="shrink-0 text-xs text-muted-foreground">Data as of {ago}</span>
@@ -436,6 +462,9 @@ export function AlertsView() {
                           breached={!health.noData && health.breaches.cpa}
                         />
                       </p>
+                      {(stockByClient.get(client.id)?.length ?? 0) > 0 && (
+                        <StockAlertBadge count={stockByClient.get(client.id)?.length} className="mt-1" />
+                      )}
                     </li>
                   );
                 })}
@@ -458,6 +487,7 @@ export function AlertsView() {
                       const cpa = health.noData ? null : summary.totals.blendedCpa;
                       const spend = summary.totals.spend;
                       const revenue = summary.totals.revenue;
+                      const clientStock = stockByClient.get(client.id) ?? [];
 
                       return (
                         <TableRow
@@ -466,6 +496,9 @@ export function AlertsView() {
                         >
                           <TableCell className="max-w-36 truncate pl-0 font-medium">
                             <Link href={ROUTES.clientDetail(client.id)}>{client.name}</Link>
+                            {clientStock.length > 0 && (
+                              <StockAlertBadge count={clientStock.length} className="mt-1 font-normal" />
+                            )}
                           </TableCell>
                           <TableCell>
                             <StatusDot status={health.status} noData={health.noData} />
