@@ -15,6 +15,8 @@ export function formatMoney(amount: string, currency: string) {
 export function platformLabel(platform: string) {
   if (platform === 'shopify') return 'Shopify';
   if (platform === 'meta_ads') return 'Meta';
+  if (platform === 'klaviyo') return 'Klaviyo';
+  if (platform === 'omnisend') return 'Omnisend';
   return platform.replace('_', ' ');
 }
 

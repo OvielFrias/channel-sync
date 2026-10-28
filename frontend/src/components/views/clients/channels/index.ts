@@ -1,6 +1,7 @@
 export { OrdersTab } from './OrdersTab';
 export { InventoryTab } from './InventoryTab';
 export { AdsTab } from './AdsTab';
+export { EmailTab } from './EmailTab';
 export {
   shortAccountLabel,
   channelLabel,

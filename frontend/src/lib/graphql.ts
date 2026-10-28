@@ -399,6 +399,24 @@ export const GET_METRICS = gql`
   }
 `;
 
+export const GET_CLIENT_EMAIL_PERFORMANCE = gql`
+  query GetClientEmailPerformance($clientId: ID!) {
+    clientEmailPerformance(clientId: $clientId) {
+      integrationId
+      platform
+      accountName
+      currency
+      from
+      to
+      revenue
+      orders
+      lastSyncedAt
+      campaigns { id name revenue orders }
+      automations { id name revenue orders }
+    }
+  }
+`;
+
 export const GET_META_INSIGHTS = gql`
   query GetMetaAdsInsights($integrationId: ID) {
     metaAdsInsights(integrationId: $integrationId) {

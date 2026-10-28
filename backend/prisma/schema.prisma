@@ -158,6 +158,7 @@ model Integration {
   metrics           Metric[]
   shopifyCredential ShopifyCredential?
   emailCredential   EmailCredential?
+  emailActivities   EmailActivity[]
 
   // A provider account has one client owner across all organizations.
   @@unique([platform, sourceAccountId])
@@ -172,7 +173,8 @@ model Metric {
   granularity    String
   periodStart    DateTime
   periodEnd      DateTime?
-  // order:<id>, refund:<id>, or day:YYYY-MM-DD in the source timezone.
+  // order:<id>, refund:<id>, day:YYYY-MM-DD in the source timezone, or window:<n>d
+  // for a total over the n closed source days from periodStart to periodEnd.
   sourceKey      String
   attributionKey String
   valueScaled    BigInt
@@ -215,6 +217,23 @@ model EmailCredential {
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   integration     Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+}
+
+// Names of the Klaviyo or Omnisend campaigns and automations (Klaviyo flows) whose
+// email revenue is stored in Metric under attributionKey "<kind>:<sourceId>".
+model EmailActivity {
+  id            String      @id @default(cuid())
+  integrationId String
+  // campaign or automation
+  kind          String
+  sourceId      String
+  // Null until the provider has returned a name for it.
+  name          String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@unique([integrationId, kind, sourceId])
 }
 
 // One row per "Connect with Facebook" click, bound to the organization being connected.

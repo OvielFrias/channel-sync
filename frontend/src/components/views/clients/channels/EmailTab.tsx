@@ -1,0 +1,120 @@
+import { useQuery } from '@apollo/client/react';
+import { GET_CLIENT_EMAIL_PERFORMANCE } from '@/lib/graphql';
+import { formatConversions } from '@/lib/utils';
+import type { EmailActivityStats, EmailPerformance } from '@/types';
+import { Section } from '@/components/ui/section';
+import { Skeleton } from '@/components/ui/skeleton';
+import { StatStrip } from '@/components/ui/stat-strip';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { formatMoney, platformLabel } from './channel-utils';
+import { StatusNote } from './shared';
+
+function shortDate(day: string) {
+  return new Date(day + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+function ActivityTable({ title, rows, currency, empty }: {
+  title: string; rows: EmailActivityStats[]; currency: string; empty: string;
+}) {
+  return (
+    <Section title={title} description="Window totals, sorted by revenue.">
+      {rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{empty}</p>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead className="text-right">Revenue</TableHead>
+              <TableHead className="text-right">Orders</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.id}>
+                <TableCell className="max-w-[28rem] truncate" title={row.name ?? row.id}>
+                  {row.name ?? <span className="font-mono text-xs text-muted-foreground">{row.id}</span>}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{formatMoney(row.revenue, currency)}</TableCell>
+                <TableCell className="text-right tabular-nums">{formatConversions(Number(row.orders))}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </Section>
+  );
+}
+
+function EmailAccount({ performance }: { performance: EmailPerformance }) {
+  const currency = performance.currency ?? 'USD';
+  const label = platformLabel(performance.platform);
+  const automationsLabel = performance.platform === 'klaviyo' ? 'Automations (flows)' : 'Automations';
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className="text-base font-semibold">
+          {label}
+          {performance.accountName ? ` · ${performance.accountName}` : ''}
+        </h2>
+        <span className="text-xs text-muted-foreground">
+          {shortDate(performance.from)} – {shortDate(performance.to)}, account timezone
+        </span>
+      </div>
+      {performance.lastSyncedAt == null ? (
+        <p className="text-sm text-muted-foreground">
+          Not synced yet. Email numbers load with the nightly sync.
+        </p>
+      ) : (
+        <>
+          <StatStrip
+            items={[
+              {
+                label: 'Email revenue (30 days)',
+                value: performance.revenue == null ? '—' : formatMoney(performance.revenue, currency),
+              },
+              {
+                label: 'Email orders (30 days)',
+                value: performance.orders == null ? '—' : formatConversions(Number(performance.orders)),
+              },
+            ]}
+          />
+          <ActivityTable title="Campaigns" rows={performance.campaigns} currency={currency}
+            empty="No email campaigns in this window." />
+          <ActivityTable title={automationsLabel} rows={performance.automations} currency={currency}
+            empty="No automation emails in this window." />
+          <p className="text-xs text-muted-foreground">
+            Revenue and orders {label} attributes to its emails. Last synced{' '}
+            {new Date(performance.lastSyncedAt).toLocaleString('en-US')}.
+            {performance.platform === 'omnisend' && ' Omnisend counts each order on the day its email was sent.'}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Stored Klaviyo and Omnisend email revenue for one client, one block per connected account. */
+export function EmailTab({ clientId }: { clientId: string }) {
+  const { data, loading, error } = useQuery<{ clientEmailPerformance: EmailPerformance[] }>(
+    GET_CLIENT_EMAIL_PERFORMANCE,
+    { variables: { clientId } },
+  );
+  if (loading && !data) {
+    return (
+      <div className="space-y-2">
+        <Skeleton className="h-20 w-full" />
+        <Skeleton className="h-40 w-full" />
+      </div>
+    );
+  }
+  if (error) return <StatusNote tone="error">Could not load email performance: {error.message}</StatusNote>;
+  const accounts = data?.clientEmailPerformance ?? [];
+  return (
+    <div className="flex flex-col gap-8">
+      {accounts.map((performance) => (
+        <EmailAccount key={performance.integrationId} performance={performance} />
+      ))}
+    </div>
+  );
+}

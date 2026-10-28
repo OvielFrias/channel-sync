@@ -231,6 +231,24 @@ export const typeDefs = /* GraphQL */ `
     costPerAddToCart: Float
     costPerCheckout: Float
   }
+  # Email-attributed revenue and orders, as decimal text in the account currency.
+  type EmailActivityStats { id: String! name: String revenue: String! orders: String! }
+  type EmailPerformance {
+    integrationId: ID!
+    platform: String!
+    accountName: String
+    currency: String
+    # Closed source days, inclusive, that the totals and the campaign and automation rows cover.
+    from: String!
+    to: String!
+    # Null before the first sync.
+    revenue: String
+    orders: String
+    campaigns: [EmailActivityStats!]!
+    # Klaviyo flows and Omnisend automations.
+    automations: [EmailActivityStats!]!
+    lastSyncedAt: String
+  }
   type ShopifyOrder {
     id: ID!
     name: String!
@@ -404,6 +422,7 @@ export const typeDefs = /* GraphQL */ `
     metaAdAccounts(organizationId: ID): [MetaAdAccount!]!
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
     metaTodayInsights(integrationId: ID!): MetaDayStats!
+    clientEmailPerformance(clientId: ID!): [EmailPerformance!]!
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!

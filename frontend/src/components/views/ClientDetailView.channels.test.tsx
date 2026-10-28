@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GET_CLIENTS,
+  GET_CLIENT_EMAIL_PERFORMANCE,
   GET_CLIENT_NOTES,
   GET_CLIENT_OVERVIEW,
   GET_INTEGRATIONS,
@@ -225,6 +226,19 @@ beforeEach(() => {
         refetch: mockRefetch,
       };
     }
+    if (query === GET_CLIENT_EMAIL_PERFORMANCE) {
+      return {
+        data: { clientEmailPerformance: [{
+          integrationId: 'int-klaviyo', platform: 'klaviyo', accountName: 'Brand A Email', currency: 'USD',
+          from: '2026-09-27', to: '2026-10-26', revenue: '1520.5', orders: '31', lastSyncedAt: '2026-10-27T02:01:00Z',
+          campaigns: [{ id: 'C1', name: 'October Sale', revenue: '900', orders: '18' }],
+          automations: [{ id: 'F1', name: 'Welcome', revenue: '620.5', orders: '13' }],
+        }] },
+        loading: false,
+        error: undefined,
+        refetch: mockRefetch,
+      };
+    }
     if (query === GET_META_INSIGHTS) {
       insightsCalls.push(options ?? {});
       return {
@@ -426,6 +440,30 @@ describe('ClientDetailView', () => {
     ).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Overview' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Notes' })).toBeInTheDocument();
+  });
+
+  it('shows the Email tab only for clients with a Klaviyo or Omnisend account', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<ClientDetailView clientId="client-1" />);
+    expect(screen.queryByRole('tab', { name: 'Email' })).not.toBeInTheDocument();
+    unmount();
+
+    mockIntegrations = [
+      ...mockIntegrations,
+      integration({ id: 'int-klaviyo', platform: 'klaviyo', sourceAccountId: 'KLV_1', accountName: 'Brand A Email' }),
+    ];
+    render(<ClientDetailView clientId="client-1" />);
+    await user.click(screen.getByRole('tab', { name: 'Email' }));
+    expect(window.location.search).toBe('?tab=email');
+    expect(screen.getByText('$1,520.50')).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'October Sale' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Welcome' })).toBeInTheDocument();
+  });
+
+  it('falls back to Overview when ?tab=email is opened for a client without email', () => {
+    window.history.replaceState({}, '', '/clients/client-1?tab=email');
+    render(<ClientDetailView clientId="client-1" />);
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('does not mark tabs when the channels are connected', () => {

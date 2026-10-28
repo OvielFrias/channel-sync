@@ -1,7 +1,7 @@
 import { clientQueries, clientMutations, integrationResolvers } from './client-resolvers.js';
 import { shopifyQueries, shopifyMutations } from './shopify-resolvers.js';
 import { metaQueries, metaMutations } from './meta-resolvers.js';
-import { emailMutations } from './email-resolvers.js';
+import { emailMutations, emailQueries } from './email-resolvers.js';
 import { acceptInvite, accountByEmail, organizationQueries, organizationMutations, pendingInvite } from './organization-resolvers.js';
 import { notificationQueries, notificationMutations } from './notification-resolvers.js';
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
@@ -53,6 +53,7 @@ export const resolvers = {
     ...clientQueries,
     ...shopifyQueries,
     ...metaQueries,
+    ...emailQueries,
     ...organizationQueries,
     ...settingsQueries,
     ...businessHealthQueries,

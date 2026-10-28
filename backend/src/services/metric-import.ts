@@ -27,6 +27,10 @@ const definitions = {
   checkouts_initiated: { platform: 'meta_ads', unit: 'count', scale: 6, attributed: true },
   conversions: { platform: 'meta_ads', unit: 'count', scale: 6, attributed: true },
   conversion_value: { platform: 'meta_ads', unit: 'money', scale: 6, attributed: true },
+  // Email-attributed orders and their revenue. attributionKey is `total` (daily, all email),
+  // or `campaign:<id>` / `automation:<id>` (window totals, see docs/email-connector.md).
+  email_revenue: { platform: ['klaviyo', 'omnisend'], unit: 'money', scale: 6, attributed: true },
+  email_orders: { platform: ['klaviyo', 'omnisend'], unit: 'count', scale: 6, attributed: true },
 } as const;
 
 export type MetricKey = keyof typeof definitions;
@@ -38,7 +42,7 @@ export function isAttributed(metricKey: MetricKey): boolean {
 // This is an internal connector contract, not a public GraphQL input.
 export interface MetricObservation {
   metricKey: MetricKey;
-  granularity: 'event' | 'day';
+  granularity: 'event' | 'day' | 'window';
   sourceKey: string;
   periodStart: string;
   periodEnd?: string;
@@ -48,7 +52,7 @@ export interface MetricObservation {
 }
 export interface MetricBatch {
   integrationId: string;
-  platform: 'shopify' | 'meta_ads';
+  platform: 'shopify' | 'meta_ads' | 'klaviyo' | 'omnisend';
   sourceAccountId: string;
   isMock: boolean;
   observations: MetricObservation[];
@@ -91,7 +95,7 @@ function localMidnight(date: Date, timeZone: string): string {
 function normalize(row: MetricObservation, sourceTimezone: string, platform: string) {
   if (!Object.hasOwn(definitions, row.metricKey)) throw new Error('Unsupported metric key');
   const definition = definitions[row.metricKey];
-  if (definition.platform !== platform) throw new Error('Metric does not belong to this platform');
+  if (!([] as string[]).concat(definition.platform).includes(platform)) throw new Error('Metric does not belong to this platform');
   const sourceKey = boundedText(row.sourceKey, 'sourceKey');
   const attributionKey = boundedText(row.attributionKey, 'attributionKey');
   const currency = row.currency ?? '';
@@ -116,6 +120,14 @@ function normalize(row: MetricObservation, sourceTimezone: string, platform: str
     const prefix = row.metricKey === 'refund_amount' ? 'refund:' : 'order:';
     if (!sourceKey.startsWith(prefix) || sourceKey.length <= prefix.length || row.periodEnd != null) {
       throw new Error('Event identity requires a stable order/refund ID and no periodEnd');
+    }
+  } else if (row.granularity === 'window' && (platform === 'klaviyo' || platform === 'omnisend')) {
+    // A total over whole source days, named by its length: window:<n>d.
+    periodEnd = instant(row.periodEnd!);
+    const first = localMidnight(periodStart, sourceTimezone);
+    const days = Math.round((Date.parse(localMidnight(periodEnd, sourceTimezone)) - Date.parse(first)) / 86400000);
+    if (days < 1 || sourceKey !== `window:${days}d`) {
+      throw new Error('Window identity must name its length in source days');
     }
   } else {
     throw new Error('Unsupported granularity for platform');
