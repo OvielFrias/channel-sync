@@ -1,0 +1,377 @@
+import assert from 'node:assert/strict';
+import { after, beforeEach, test } from 'node:test';
+import { randomBytes } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { createClient } from '@libsql/client';
+import { ApolloServer } from '@apollo/server';
+
+// Klaviyo and Omnisend email revenue sync: parsing, storage, rate limits, failures and the GraphQL read.
+const folder = process.env.CHANNELSYNC_TEST_DIR; if (!folder) throw new Error('Use npm test for an isolated database');
+process.env.DATABASE_URL = 'file:' + path.join(folder, 'email-reports.db').replaceAll('\\', '/');
+process.env.CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+const setup = createClient({ url: process.env.DATABASE_URL });
+for (const name of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort()) {
+  await setup.executeMultiple(await readFile(`prisma/migrations/${name}/migration.sql`, 'utf8'));
+}
+setup.close();
+
+const { prisma } = await import('../src/prisma.js');
+const { typeDefs } = await import('../src/schema.js');
+const { resolvers } = await import('../src/resolvers.js');
+const { signAccessToken } = await import('../src/auth.js');
+const { userIdFromAuthHeader } = await import('../src/context.js');
+const { encryptSecret } = await import('../src/services/secret-box.js');
+const { KLAVIYO_REVISION } = await import('../src/services/email-platforms.js');
+const { OMNISEND_VERSION, syncEmailReportsFor } = await import('../src/services/email-reports.js');
+const { importMetrics } = await import('../src/services/metric-import.js');
+const { addDays, closedDayRange, localMidnightInstant } = await import('../src/services/shopify-daily.js');
+const { syncAllIntegrations } = await import('../src/sync-scheduler.js');
+
+const server = new ApolloServer({ typeDefs, resolvers });
+await server.start();
+const realFetch = globalThis.fetch;
+after(async () => { globalThis.fetch = realFetch; await server.stop(); await prisma.$disconnect(); });
+
+const KLAVIYO_KEY = 'pk_test_reports_secret';
+const OMNISEND_KEY = 'omni-reports-secret';
+const BROKEN_KEY = 'pk_test_broken_secret';
+const KEYS = [KLAVIYO_KEY, OMNISEND_KEY, BROKEN_KEY];
+
+await prisma.organization.createMany({ data: [{ id: 'org-a', name: 'A' }, { id: 'org-b', name: 'B' }] });
+await prisma.user.createMany({ data: [
+  { id: 'owner-a', email: 'owner-a@example.test', passwordHash: 'x' },
+  { id: 'analyst-a', email: 'analyst-a@example.test', passwordHash: 'x' },
+  { id: 'owner-b', email: 'owner-b@example.test', passwordHash: 'x' },
+] });
+await prisma.organizationMembership.createMany({ data: [
+  { userId: 'owner-a', organizationId: 'org-a', role: 'OWNER' },
+  { userId: 'analyst-a', organizationId: 'org-a', role: 'ANALYST' },
+  { userId: 'owner-b', organizationId: 'org-b', role: 'OWNER' },
+] });
+await prisma.client.createMany({ data: [
+  { id: 'client-a', organizationId: 'org-a', name: 'A', reportingTimezone: 'UTC' },
+  { id: 'client-plain', organizationId: 'org-a', name: 'No email', reportingTimezone: 'UTC' },
+  { id: 'client-broken', organizationId: 'org-a', name: 'Broken', reportingTimezone: 'UTC' },
+] });
+await prisma.clientMembership.create({ data: { userId: 'analyst-a', clientId: 'client-a' } });
+
+async function emailIntegration(id: string, clientId: string, platform: string, sourceAccountId: string, sourceTimezone: string, apiKey: string) {
+  await prisma.integration.create({ data: { id, clientId, platform, sourceAccountId, sourceTimezone, currency: 'USD' } });
+  await prisma.emailCredential.create({ data: { integrationId: id, encryptedApiKey: encryptSecret(apiKey), accountName: 'Account ' + sourceAccountId } });
+  return { id, platform, sourceAccountId, sourceTimezone, currency: 'USD' };
+}
+const klaviyo = await emailIntegration('int-klaviyo', 'client-a', 'klaviyo', 'KLV_1', 'America/Denver', KLAVIYO_KEY);
+const omnisend = await emailIntegration('int-omnisend', 'client-a', 'omnisend', 'brand-1', 'Europe/Vilnius', OMNISEND_KEY);
+await emailIntegration('int-broken', 'client-broken', 'klaviyo', 'KLV_BROKEN', 'UTC', BROKEN_KEY);
+
+const klvRange = closedDayRange(Date.now(), 'America/Denver', 30);
+const omniRange = closedDayRange(Date.now(), 'Europe/Vilnius', 30);
+const klvDates = Array.from({ length: 30 }, (_, i) => addDays(klvRange.since, i));
+
+interface Seen { method: string; url: URL; headers: Headers; body: any }
+let requests: Seen[] = [];
+// Per-test switches for the fake providers.
+let campaignResults: { groupings: Record<string, string>; statistics: Record<string, number | null> }[];
+let throttleCampaignReportOnce: boolean;
+let omnisendAlwaysThrottled: boolean;
+let omnisendEchoesKey: boolean;
+
+beforeEach(() => {
+  requests = [];
+  throttleCampaignReportOnce = false;
+  omnisendAlwaysThrottled = false;
+  omnisendEchoesKey = false;
+  campaignResults = [
+    { groupings: { campaign_id: 'C1', campaign_message_id: 'M1' }, statistics: { conversion_value: 100.25, conversions: 2 } },
+    { groupings: { campaign_id: 'C1', campaign_message_id: 'M2' }, statistics: { conversion_value: 50, conversions: 1 } },
+    { groupings: { campaign_id: 'C2', campaign_message_id: 'M3' }, statistics: { conversion_value: 0, conversions: 0 } },
+  ];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    requests.push({ method, url, headers, body });
+    if (url.host === 'a.klaviyo.com') {
+      const key = headers.get('Authorization')?.replace('Klaviyo-API-Key ', '');
+      if (key === BROKEN_KEY) return Response.json({ errors: [{ detail: 'Server error' }] }, { status: 500 });
+      if (key !== KLAVIYO_KEY) return Response.json({ errors: [{ detail: 'bad key' }] }, { status: 401 });
+      if (url.pathname === '/api/metrics' && method === 'GET') {
+        return Response.json({ data: [
+          { type: 'metric', id: 'API_PO', attributes: { name: 'Placed Order', integration: { name: 'API' } } },
+          { type: 'metric', id: 'OPEN', attributes: { name: 'Opened Email', integration: { name: 'Klaviyo' } } },
+          { type: 'metric', id: 'SHOP_PO', attributes: { name: 'Placed Order', integration: { name: 'Shopify' } } },
+        ], links: { next: null } });
+      }
+      if (url.pathname === '/api/metric-aggregates' && method === 'POST') {
+        const dates = klvDates.map(day => localMidnightInstant(day, 'America/Denver').replace('.000Z', '+00:00'));
+        const series = (first: number) => klvDates.map((_, i) => (i === 0 ? first : i === 29 ? 1 : 0));
+        return Response.json({ data: { type: 'metric-aggregate', attributes: { dates, data: [
+          { dimensions: ['email'], measurements: { sum_value: series(10.5).map(v => (v === 1 ? 4.25 : v)), count: series(1) } },
+          { dimensions: ['sms'], measurements: { sum_value: series(999), count: series(9) } },
+          { dimensions: [''], measurements: { sum_value: series(5000), count: series(50) } },
+        ] } } });
+      }
+      if (url.pathname === '/api/campaign-values-reports' && method === 'POST') {
+        if (throttleCampaignReportOnce) {
+          throttleCampaignReportOnce = false;
+          return new Response('{"errors":[{"detail":"Throttled"}]}', { status: 429, headers: { 'Retry-After': '0' } });
+        }
+        return Response.json({ data: { type: 'campaign-values-report', attributes: { results: campaignResults } }, links: { self: url.href } });
+      }
+      if (url.pathname === '/api/flow-values-reports' && method === 'POST') {
+        return Response.json({ data: { type: 'flow-values-report', attributes: { results: [
+          { groupings: { flow_id: 'F1', flow_message_id: 'FM1', flow_name: 'Welcome' }, statistics: { conversion_value: 200.1, conversions: 2 } },
+          { groupings: { flow_id: 'F1', flow_message_id: 'FM2', flow_name: 'Welcome' }, statistics: { conversion_value: 100, conversions: 1 } },
+          { groupings: { flow_id: 'F2', flow_message_id: 'FM3', flow_name: 'Abandoned Cart' }, statistics: { conversion_value: 20, conversions: null } },
+        ] } } });
+      }
+      if (url.pathname === '/api/campaigns' && method === 'GET') {
+        const ids = JSON.parse(url.searchParams.get('filter')!.replace(/^any\(id,/, '').replace(/\)$/, '')) as string[];
+        const names: Record<string, string> = { C1: 'October Sale', C2: 'Newsletter' };
+        return Response.json({ data: ids.map(id => ({ type: 'campaign', id, attributes: { definition: { name: names[id] } } })) });
+      }
+    }
+    if (url.host === 'api.omnisend.com') {
+      if (headers.get('Authorization') !== 'Omnisend-API-Key ' + OMNISEND_KEY) return Response.json({ error: 'Forbidden' }, { status: 403 });
+      if (url.pathname === '/api/analytics/reports' && method === 'POST') {
+        if (omnisendAlwaysThrottled) return Response.json({ error: 'Too Many Requests' }, { status: 429, headers: { 'Retry-After': '0' } });
+        if (omnisendEchoesKey) return Response.json({ error: 'invalid request for key ' + OMNISEND_KEY }, { status: 400 });
+        return Response.json({ reports: [
+          { alias: 'daily', rows: [
+            { timestamp: omniRange.since, attributedRevenue: 12.34, attributedOrders: 1 },
+            { timestamp: omniRange.until, attributedRevenue: 5, attributedOrders: 1 },
+            // The still-open day is never stored, even if the provider returns it.
+            { timestamp: addDays(omniRange.until, 1), attributedRevenue: 77, attributedOrders: 7 },
+          ] },
+          { alias: 'activities', rows: [
+            { marketingActivityType: 'Campaign', marketingActivityID: 'oc1', attributedRevenue: 12.34, attributedOrders: 1 },
+            { marketingActivityType: 'Automation', marketingActivityID: 'oa1', attributedRevenue: 5, attributedOrders: 1 },
+          ] },
+        ] });
+      }
+      if (url.pathname === '/api/campaigns/oc1') return Response.json({ id: 'oc1', name: 'Black Friday' });
+      if (url.pathname === '/api/automations/oa1') return Response.json({ id: 'oa1', name: 'Welcome series' });
+    }
+    throw new Error('Unexpected fetch ' + method + ' ' + url);
+  }) as typeof fetch;
+});
+
+async function request(query: string, userId: string, variables: Record<string, unknown> = {}) {
+  const response = await server.executeOperation({ query, variables }, {
+    contextValue: { userId: userIdFromAuthHeader('Bearer ' + signAccessToken(userId)) },
+  });
+  if (response.body.kind !== 'single') throw new Error('Expected single response');
+  return JSON.parse(JSON.stringify(response.body.singleResult));
+}
+const PERFORMANCE = `query($c: ID!) { clientEmailPerformance(clientId: $c) {
+  integrationId platform accountName currency from to revenue orders lastSyncedAt
+  campaigns { id name revenue orders } automations { id name revenue orders } } }`;
+const rows = (integrationId: string) => prisma.metric.findMany({ where: { integrationId },
+  orderBy: [{ attributionKey: 'asc' }, { sourceKey: 'asc' }, { metricKey: 'asc' }] });
+const value = async (integrationId: string, metricKey: string, attributionKey: string, granularity = 'window') =>
+  (await prisma.metric.findMany({ where: { integrationId, metricKey, attributionKey, granularity } }))
+    .reduce((sum, row) => sum + row.valueScaled, 0n);
+const noKeys = (text: string) => KEYS.every(key => !text.includes(key));
+
+test('Klaviyo: daily email totals, campaigns and flows are parsed and stored; the key stays in the header', async () => {
+  const result = await syncEmailReportsFor(klaviyo, 30);
+  assert.deepEqual(result, { days: 30, campaigns: 2, automations: 2, metricsImported: 68, namesFetched: 2 });
+
+  // Only the email-attributed row counts toward the daily totals; SMS and unattributed orders do not.
+  const stored = await rows(klaviyo.id);
+  const daily = stored.filter(row => row.granularity === 'day');
+  assert.equal(daily.length, 60);
+  assert.ok(daily.every(row => row.attributionKey === 'total'));
+  assert.equal(await value(klaviyo.id, 'email_revenue', 'total', 'day'), 14_750_000n);
+  assert.equal(await value(klaviyo.id, 'email_orders', 'total', 'day'), 2_000_000n);
+  const first = daily.find(row => row.sourceKey === 'day:' + klvRange.since && row.metricKey === 'email_revenue')!;
+  assert.equal(first.valueScaled, 10_500_000n);
+  assert.equal(first.currency, 'USD');
+  assert.equal(first.periodStart.toISOString(), localMidnightInstant(klvRange.since, 'America/Denver'));
+
+  // Campaign messages are summed per campaign, flow messages per flow; a missing count is zero.
+  assert.equal(await value(klaviyo.id, 'email_revenue', 'campaign:C1'), 150_250_000n);
+  assert.equal(await value(klaviyo.id, 'email_orders', 'campaign:C1'), 3_000_000n);
+  assert.equal(await value(klaviyo.id, 'email_revenue', 'campaign:C2'), 0n);
+  assert.equal(await value(klaviyo.id, 'email_revenue', 'automation:F1'), 300_100_000n);
+  assert.equal(await value(klaviyo.id, 'email_orders', 'automation:F2'), 0n);
+  const windowRow = stored.find(row => row.attributionKey === 'campaign:C1')!;
+  assert.equal(windowRow.sourceKey, 'window:30d');
+  assert.equal(windowRow.periodEnd!.toISOString(), localMidnightInstant(addDays(klvRange.until, 1), 'America/Denver'));
+  const names = await prisma.emailActivity.findMany({ where: { integrationId: klaviyo.id }, orderBy: { sourceId: 'asc' } });
+  assert.deepEqual(names.map(n => [n.kind, n.sourceId, n.name]), [
+    ['campaign', 'C1', 'October Sale'], ['campaign', 'C2', 'Newsletter'],
+    ['automation', 'F1', 'Welcome'], ['automation', 'F2', 'Abandoned Cart'],
+  ]);
+
+  // Placed Order from Shopify is preferred, reports read the email channel only.
+  const report = requests.find(r => r.url.pathname === '/api/campaign-values-reports')!;
+  assert.equal(report.body.data.attributes.conversion_metric_id, 'SHOP_PO');
+  assert.equal(report.body.data.attributes.filter, 'equals(send_channel,"email")');
+  assert.deepEqual(report.body.data.attributes.statistics, ['conversions', 'conversion_value']);
+  const aggregate = requests.find(r => r.url.pathname === '/api/metric-aggregates')!;
+  assert.equal(aggregate.body.data.attributes.metric_id, 'SHOP_PO');
+  assert.equal(aggregate.body.data.attributes.timezone, 'America/Denver');
+  assert.deepEqual(aggregate.body.data.attributes.by, ['$attributed_channel']);
+  // metrics, aggregates, 2 reports, 1 campaign-name lookup.
+  assert.equal(requests.length, 5);
+  for (const seen of requests) {
+    assert.equal(seen.headers.get('Authorization'), 'Klaviyo-API-Key ' + KLAVIYO_KEY);
+    assert.equal(seen.headers.get('revision'), KLAVIYO_REVISION);
+    assert.ok(noKeys(seen.url.href));
+    assert.ok(noKeys(JSON.stringify(seen.body ?? '')));
+  }
+});
+
+test('re-syncing upserts in place, skips known names, and drops campaigns that left the window', async () => {
+  const before = await prisma.metric.count({ where: { integrationId: klaviyo.id } });
+  await syncEmailReportsFor(klaviyo, 30);
+  assert.equal(await prisma.metric.count({ where: { integrationId: klaviyo.id } }), before);
+  assert.equal(await prisma.emailActivity.count({ where: { integrationId: klaviyo.id } }), 4);
+  assert.equal(await value(klaviyo.id, 'email_revenue', 'campaign:C1'), 150_250_000n);
+  assert.equal(await value(klaviyo.id, 'email_revenue', 'total', 'day'), 14_750_000n);
+  // Names are known now, so no campaign lookup.
+  assert.equal(requests.some(r => r.url.pathname === '/api/campaigns'), false);
+
+  campaignResults = campaignResults.filter(row => row.groupings.campaign_id !== 'C2');
+  await syncEmailReportsFor(klaviyo, 30);
+  assert.equal(await prisma.metric.count({ where: { integrationId: klaviyo.id, attributionKey: 'campaign:C2' } }), 0);
+  assert.equal(await prisma.metric.count({ where: { integrationId: klaviyo.id } }), before - 2);
+});
+
+test('a Klaviyo 429 waits for Retry-After and retries', async () => {
+  throttleCampaignReportOnce = true;
+  await syncEmailReportsFor(klaviyo, 30);
+  assert.equal(requests.filter(r => r.url.pathname === '/api/campaign-values-reports').length, 2);
+  assert.equal(await value(klaviyo.id, 'email_revenue', 'campaign:C1'), 150_250_000n);
+});
+
+test('Omnisend: one analytics request covers daily totals, campaigns and automations', async () => {
+  const result = await syncEmailReportsFor(omnisend, 30);
+  assert.deepEqual(result, { days: 30, campaigns: 1, automations: 1, metricsImported: 64, namesFetched: 2 });
+  const analytics = requests.filter(r => r.url.pathname === '/api/analytics/reports');
+  assert.equal(analytics.length, 1);
+  const { queries } = analytics[0].body;
+  assert.equal(queries.length, 2);
+  for (const query of queries) {
+    assert.deepEqual(query.metrics, [{ name: 'attributedRevenue' }, { name: 'attributedOrders' }]);
+    assert.deepEqual(query.filters, [{ name: 'messageChannel', operator: 'in', values: ['Email'] }]);
+    assert.equal(query.dateRange.interval, 'custom');
+    assert.ok(query.dateRange.from.startsWith(omniRange.since + 'T00:00:00+0'));
+    assert.ok(query.dateRange.to.startsWith(addDays(omniRange.until, 1) + 'T00:00:00+0'));
+    assert.equal(query.dateRange.from.slice(-6), query.dateRange.to.slice(-6));
+  }
+  assert.deepEqual(queries[0].dimensions, [{ name: 'timestamp', granularity: 'day' }]);
+  assert.deepEqual(queries[1].dimensions, [{ name: 'marketingActivityType' }, { name: 'marketingActivityID' }]);
+  for (const seen of requests) {
+    assert.equal(seen.headers.get('Authorization'), 'Omnisend-API-Key ' + OMNISEND_KEY);
+    assert.equal(seen.headers.get('Omnisend-Version'), OMNISEND_VERSION);
+    assert.ok(noKeys(seen.url.href));
+  }
+
+  assert.equal(await value(omnisend.id, 'email_revenue', 'total', 'day'), 17_340_000n);
+  assert.equal(await value(omnisend.id, 'email_orders', 'total', 'day'), 2_000_000n);
+  assert.equal(await prisma.metric.count({ where: { integrationId: omnisend.id, sourceKey: 'day:' + addDays(omniRange.until, 1) } }), 0);
+  assert.equal(await value(omnisend.id, 'email_revenue', 'campaign:oc1'), 12_340_000n);
+  assert.equal(await value(omnisend.id, 'email_orders', 'automation:oa1'), 1_000_000n);
+  const names = await prisma.emailActivity.findMany({ where: { integrationId: omnisend.id }, orderBy: { kind: 'asc' } });
+  assert.deepEqual(names.map(n => [n.kind, n.sourceId, n.name]), [['automation', 'oa1', 'Welcome series'], ['campaign', 'oc1', 'Black Friday']]);
+
+  // The next day's run costs one analytics request and nothing else.
+  requests = [];
+  const before = await prisma.metric.count({ where: { integrationId: omnisend.id } });
+  await syncEmailReportsFor(omnisend, 30);
+  assert.deepEqual(requests.map(r => r.url.pathname), ['/api/analytics/reports']);
+  assert.equal(await prisma.metric.count({ where: { integrationId: omnisend.id } }), before);
+});
+
+test('an Omnisend 429 is retried once, then fails without the key or a third request', async () => {
+  omnisendAlwaysThrottled = true;
+  await assert.rejects(syncEmailReportsFor(omnisend, 30), (error: Error) => {
+    assert.match(error.message, /Omnisend POST \/api\/analytics\/reports returned HTTP 429 \(rate limited\)/);
+    assert.ok(noKeys(error.message));
+    return true;
+  });
+  assert.equal(requests.length, 2);
+});
+
+test('a provider error that repeats the key is redacted', async () => {
+  omnisendEchoesKey = true;
+  await assert.rejects(syncEmailReportsFor(omnisend, 30), (error: Error) => {
+    assert.match(error.message, /HTTP 400: invalid request for key \[redacted\]/);
+    assert.ok(noKeys(error.message));
+    return true;
+  });
+});
+
+test('window totals must name their length in source days', async () => {
+  const start = localMidnightInstant(klvRange.since, 'America/Denver');
+  const end = localMidnightInstant(addDays(klvRange.until, 1), 'America/Denver');
+  await assert.rejects(importMetrics({ integrationId: klaviyo.id, sourceAccountId: 'KLV_1', platform: 'klaviyo', isMock: false,
+    observations: [{ metricKey: 'email_orders', granularity: 'window', sourceKey: 'window:7d', attributionKey: 'campaign:X',
+      periodStart: start, periodEnd: end, value: '1' }] }), /Window identity/);
+  // Email metrics belong to email platforms only.
+  await assert.rejects(importMetrics({ integrationId: klaviyo.id, sourceAccountId: 'KLV_1', platform: 'klaviyo', isMock: false,
+    observations: [{ metricKey: 'ad_spend', granularity: 'day', sourceKey: 'day:' + klvRange.since, attributionKey: 'none',
+      periodStart: start, periodEnd: localMidnightInstant(addDays(klvRange.since, 1), 'America/Denver'), value: '1', currency: 'USD' }] }),
+  /does not belong/);
+});
+
+test('the nightly run syncs every email account even when one fails, and logs no key', async () => {
+  await prisma.metric.deleteMany({ where: { integrationId: { in: [klaviyo.id, omnisend.id] } } });
+  const lines: string[] = [];
+  const log = console.log, error = console.error;
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
+  console.error = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
+  try {
+    await syncAllIntegrations();
+  } finally {
+    console.log = log;
+    console.error = error;
+  }
+  assert.ok(lines.some(line => /Sync klaviyo KLV_BROKEN failed: Klaviyo GET \/api\/metrics returned HTTP 500/.test(line)), lines.join('\n'));
+  assert.ok(lines.some(line => /Sync finished: 0 Shopify, 0 Meta, 3 email integrations, 1 failed/.test(line)), lines.join('\n'));
+  assert.ok(noKeys(lines.join('\n')));
+  assert.equal(await value(klaviyo.id, 'email_revenue', 'campaign:C1'), 150_250_000n);
+  assert.equal(await value(omnisend.id, 'email_revenue', 'campaign:oc1'), 12_340_000n);
+  assert.equal(await prisma.metric.count({ where: { integrationId: 'int-broken' } }), 0);
+});
+
+test('readers of the client see 30-day totals and campaigns and automations sorted by revenue', async () => {
+  const result = await request(PERFORMANCE, 'analyst-a', { c: 'client-a' });
+  assert.equal(result.errors, undefined);
+  const [klv, omni] = result.data.clientEmailPerformance;
+  assert.equal(klv.platform, 'klaviyo');
+  assert.equal(klv.accountName, 'Account KLV_1');
+  assert.deepEqual([klv.from, klv.to, klv.currency, klv.revenue, klv.orders], [klvRange.since, klvRange.until, 'USD', '14.75', '2']);
+  assert.deepEqual(klv.campaigns, [
+    { id: 'C1', name: 'October Sale', revenue: '150.25', orders: '3' },
+    { id: 'C2', name: 'Newsletter', revenue: '0', orders: '0' },
+  ]);
+  assert.deepEqual(klv.automations, [
+    { id: 'F1', name: 'Welcome', revenue: '300.1', orders: '3' },
+    { id: 'F2', name: 'Abandoned Cart', revenue: '20', orders: '0' },
+  ]);
+  assert.ok(klv.lastSyncedAt);
+  assert.equal(omni.platform, 'omnisend');
+  assert.deepEqual([omni.revenue, omni.orders], ['17.34', '2']);
+  assert.deepEqual(omni.campaigns, [{ id: 'oc1', name: 'Black Friday', revenue: '12.34', orders: '1' }]);
+  assert.deepEqual(omni.automations, [{ id: 'oa1', name: 'Welcome series', revenue: '5', orders: '1' }]);
+  assert.ok(noKeys(JSON.stringify(result)));
+
+  // A client without an email account has nothing to show; other organizations cannot read it.
+  assert.deepEqual((await request(PERFORMANCE, 'owner-a', { c: 'client-plain' })).data.clientEmailPerformance, []);
+  assert.equal((await request(PERFORMANCE, 'owner-b', { c: 'client-a' })).errors[0].extensions.code, 'FORBIDDEN');
+  // A synced-before-nothing integration shows its window with null totals.
+  const broken = (await request(PERFORMANCE, 'owner-a', { c: 'client-broken' })).data.clientEmailPerformance[0];
+  assert.deepEqual([broken.revenue, broken.orders, broken.campaigns, broken.lastSyncedAt], [null, null, [], null]);
+});
+
+test('deleting an email integration removes its metrics and campaign names', async () => {
+  const removed = await request('mutation($id: ID!) { deleteIntegration(id: $id) }', 'owner-a', { id: omnisend.id });
+  assert.equal(removed.errors, undefined);
+  assert.equal(await prisma.metric.count({ where: { integrationId: omnisend.id } }), 0);
+  assert.equal(await prisma.emailActivity.count({ where: { integrationId: omnisend.id } }), 0);
+});

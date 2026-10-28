@@ -141,6 +141,31 @@ export interface Metric {
   importedAt: string;
 }
 
+/** Email-attributed revenue and orders; amounts are decimal text in the account currency. */
+export interface EmailActivityStats {
+  id: string;
+  name: string | null;
+  revenue: string;
+  orders: string;
+}
+
+export interface EmailPerformance {
+  integrationId: string;
+  platform: 'klaviyo' | 'omnisend' | string;
+  accountName: string | null;
+  currency: string | null;
+  /** Closed days in the account timezone, inclusive. */
+  from: string;
+  to: string;
+  /** Null until the first sync. */
+  revenue: string | null;
+  orders: string | null;
+  lastSyncedAt: string | null;
+  campaigns: EmailActivityStats[];
+  /** Klaviyo flows and Omnisend automations. */
+  automations: EmailActivityStats[];
+}
+
 export interface MetaAdsInsight {
   date: string;
   spend: number;

@@ -1,8 +1,85 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { badInput, boundedText, managedClient } from './access.js';
+import { actor, badInput, boundedText, clientScope, forbidden, managedClient } from './access.js';
 import { safeIntegration } from './client-resolvers.js';
-import { emailPlatform, fetchEmailAccount, saveEmailAccount } from './services/email-platforms.js';
+import { decimalText } from './shopify-resolvers.js';
+import { emailPlatform, emailPlatforms, fetchEmailAccount, saveEmailAccount } from './services/email-platforms.js';
+import { addDays, closedDayRange, storeDate } from './services/shopify-daily.js';
+
+const EMAIL_METRICS = ['email_revenue', 'email_orders'];
+// Matches the nightly sync window when nothing has been stored yet.
+const DEFAULT_WINDOW_DAYS = 30;
+
+interface ActivityStats { id: string; name: string | null; revenue: bigint; orders: bigint }
+
+/**
+ * Stored email numbers for one integration: totals over the stored campaign/automation window
+ * (or the last 30 closed days before the first sync) and one row per campaign and automation.
+ */
+async function storedEmailPerformance(integration: {
+  id: string; platform: string; sourceTimezone: string; currency: string | null;
+  emailCredential: { accountName: string } | null;
+  emailActivities: { kind: string; sourceId: string; name: string | null }[];
+}) {
+  const timeZone = integration.sourceTimezone;
+  const currencies = ['', integration.currency ?? ''];
+  const windowRows = await prisma.metric.findMany({ where: { integrationId: integration.id, granularity: 'window',
+    isMock: false, metricKey: { in: EMAIL_METRICS }, currency: { in: currencies } } });
+  let from: string, to: string;
+  if (windowRows.length) {
+    from = storeDate(windowRows[0].periodStart.getTime(), timeZone);
+    to = addDays(storeDate(windowRows[0].periodEnd!.getTime(), timeZone), -1);
+  } else {
+    ({ since: from, until: to } = closedDayRange(Date.now(), timeZone, DEFAULT_WINDOW_DAYS));
+  }
+  const dayRows = await prisma.metric.findMany({ where: { integrationId: integration.id, granularity: 'day',
+    attributionKey: 'total', isMock: false, metricKey: { in: EMAIL_METRICS }, currency: { in: currencies },
+    sourceKey: { gte: 'day:' + from, lte: 'day:' + to } } });
+
+  const sum = (metricKey: string) => {
+    const rows = dayRows.filter(row => row.metricKey === metricKey);
+    return rows.length ? decimalText(rows.reduce((total, row) => total + row.valueScaled, 0n), rows[0].scale) : null;
+  };
+  const names = new Map(integration.emailActivities.map(a => [a.kind + ':' + a.sourceId, a.name]));
+  const activities = new Map<string, ActivityStats & { kind: string }>();
+  for (const row of windowRows) {
+    const [kind, ...rest] = row.attributionKey.split(':');
+    const id = rest.join(':');
+    const stats = activities.get(row.attributionKey) ?? { kind, id, name: names.get(row.attributionKey) ?? null, revenue: 0n, orders: 0n };
+    // Both email metrics are stored at the same scale.
+    if (row.metricKey === 'email_revenue') stats.revenue = row.valueScaled; else stats.orders = row.valueScaled;
+    activities.set(row.attributionKey, stats);
+  }
+  const scale = windowRows[0]?.scale ?? 0;
+  const list = (kind: string) => [...activities.values()].filter(a => a.kind === kind)
+    .sort((a, b) => (b.revenue > a.revenue ? 1 : b.revenue < a.revenue ? -1 : b.orders > a.orders ? 1 : b.orders < a.orders ? -1 : 0))
+    .map(a => ({ id: a.id, name: a.name, revenue: decimalText(a.revenue, scale), orders: decimalText(a.orders, scale) }));
+  const imported = [...windowRows, ...dayRows].map(row => row.importedAt.getTime());
+  return {
+    integrationId: integration.id, platform: integration.platform,
+    accountName: integration.emailCredential?.accountName ?? null, currency: integration.currency,
+    from, to, revenue: sum('email_revenue'), orders: sum('email_orders'),
+    campaigns: list('campaign'), automations: list('automation'),
+    lastSyncedAt: imported.length ? new Date(Math.max(...imported)).toISOString() : null,
+  };
+}
+
+export const emailQueries = {
+  // Readable by anyone who can read the client, like its other stored metrics.
+  clientEmailPerformance: async (_: unknown, args: { clientId: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const client = await prisma.client.findFirst({ where: { id: args.clientId, ...clientScope(user) }, select: { id: true } });
+    if (!client) return forbidden();
+    const integrations = await prisma.integration.findMany({
+      where: { clientId: client.id, enabled: true, platform: { in: [...emailPlatforms] } },
+      select: { id: true, platform: true, sourceTimezone: true, currency: true,
+        emailCredential: { select: { accountName: true } },
+        emailActivities: { select: { kind: true, sourceId: true, name: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    return Promise.all(integrations.map(storedEmailPerformance));
+  },
+};
 
 export const emailMutations = {
   // Write-only: the key is checked with the provider, stored encrypted, and never read back.

@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import { prisma } from './prisma.js';
 import { syncShopifyDailyMetricsFor, syncShopifyOrdersFor } from './shopify-resolvers.js';
 import { syncMetaInsightsFor } from './meta-resolvers.js';
+import { syncEmailReportsFor } from './services/email-reports.js';
 
 // Daily at 02:00 UTC unless SYNC_SCHEDULE overrides it; "off" disables scheduled syncing.
 const DEFAULT_SCHEDULE = '0 2 * * *';
@@ -30,6 +31,12 @@ async function runSync() {
     select: { id: true, sourceAccountId: true, sourceTimezone: true, currency: true },
   });
 
+  // Klaviyo and Omnisend accounts each read with their own stored key.
+  const email = await prisma.integration.findMany({
+    where: { platform: { in: ['klaviyo', 'omnisend'] }, enabled: true, emailCredential: { isNot: null } },
+    select: { id: true, platform: true, sourceAccountId: true, sourceTimezone: true, currency: true },
+  });
+
   let failed = 0;
   const attempt = async (label: string, sync: () => Promise<unknown>) => {
     try {
@@ -46,7 +53,10 @@ async function runSync() {
   for (const integration of meta) {
     await attempt(`meta ${integration.sourceAccountId}`, () => syncMetaInsightsFor(integration, SYNC_DAYS, false));
   }
-  console.log(`Sync finished: ${shopify.length} Shopify, ${meta.length} Meta integrations, ${failed} failed, ${Date.now() - started}ms`);
+  for (const integration of email) {
+    await attempt(`${integration.platform} ${integration.sourceAccountId}`, () => syncEmailReportsFor(integration, SYNC_DAYS));
+  }
+  console.log(`Sync finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
 }
 
 /** Runs one sync now, then on the schedule. */

@@ -30,8 +30,8 @@ export async function revokeShopifyTokens(where: Prisma.IntegrationWhereInput) {
 }
 
 /**
- * Deletes integrations with their stored metrics, Shopify credentials (encrypted secret and token)
- * and email API keys. Klaviyo and Omnisend offer no API to revoke a private key, so the
+ * Deletes integrations with their stored metrics, Shopify credentials (encrypted secret and token),
+ * email API keys and email campaign/automation names. Klaviyo and Omnisend offer no API to revoke a private key, so the
  * user deletes it in the provider. Meta integrations only unlink: the organization's
  * MetaConnection is never touched.
  */
@@ -39,5 +39,6 @@ export async function deleteIntegrations(db: Prisma.TransactionClient, where: Pr
   await db.metric.deleteMany({ where: { integration: where } });
   await db.shopifyCredential.deleteMany({ where: { integration: where } });
   await db.emailCredential.deleteMany({ where: { integration: where } });
+  await db.emailActivity.deleteMany({ where: { integration: where } });
   return (await db.integration.deleteMany({ where })).count;
 }

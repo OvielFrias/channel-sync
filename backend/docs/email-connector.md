@@ -4,8 +4,10 @@ Each client's Klaviyo or Omnisend account is connected with that account's own
 private API key. There is no agency-wide email connection, so one client's key
 can only ever read that client's account.
 
-This first step only connects accounts. Nothing is synced yet; email metrics
-will be added once we know which questions they need to answer.
+The nightly sync reads each connected account's email-attributed revenue and
+orders: daily totals, and totals per campaign and per automation (Klaviyo calls
+these flows). The client page shows them on its Email tab, which only appears for
+clients with a Klaviyo or Omnisend account.
 
 ## Connecting an account
 
@@ -50,10 +52,97 @@ requests per brand per day).
   to revoke a private key, so the removal dialog asks the user to delete it in
   Klaviyo or Omnisend as well.
 
+## What is synced
+
+src/sync-scheduler.ts runs at 02:00 UTC and once at startup. For every enabled
+Klaviyo or Omnisend integration with a stored key it calls
+`syncEmailReportsFor(integration, 30)` (src/services/email-reports.ts). Each
+integration is tried on its own, so one failing account never stops the others.
+The window is the last 30 closed days in the account timezone; today is never
+included. Only the email channel is counted; SMS and push are left out.
+
+Stored in `Metric` (metric keys `email_revenue`, money in the account currency,
+and `email_orders`, a count; both scale 6):
+
+| What | granularity | sourceKey | attributionKey |
+|------|-------------|-----------|----------------|
+| Daily total, all email | `day` | `day:YYYY-MM-DD` | `total` |
+| One campaign, window total | `window` | `window:30d` | `campaign:<provider id>` |
+| One automation or flow, window total | `window` | `window:30d` | `automation:<provider id>` |
+
+Every day in the window gets a daily row; a day with no attributed orders is
+stored as 0, because the report covered that day. Campaign and automation rows
+are totals for the whole window (`periodStart` to `periodEnd`), not split by day.
+Each run replaces them, and deletes the rows of campaigns or automations that
+are no longer in the window. Re-running the same day changes nothing.
+
+`EmailActivity` holds the name of each campaign and automation, keyed by
+integration, kind (`campaign` or `automation`) and provider ID. Names are only
+looked up for IDs that do not have one yet. Deleting the integration deletes its
+metrics and names.
+
+### Klaviyo
+
+| Call | Purpose | Limit (per account) |
+|------|---------|---------------------|
+| `GET /api/metrics` (1 page, 200 per page) | Find the Placed Order metric ID; Shopify's if there are several | 10/s, 150/min |
+| `POST /api/metric-aggregates` | Placed Order count and value per day, by `$attributed_channel`; the `email` row is the daily total | 3/s, 60/min |
+| `POST /api/campaign-values-reports` | `conversions` and `conversion_value` per campaign message, email only, summed per campaign | 1/s, 2/min, 225/day |
+| `POST /api/flow-values-reports` | The same per flow message with `flow_name`, summed per flow | 1/s, 2/min, 225/day |
+| `GET /api/campaigns?filter=any(id,[...])` | Names of campaigns not seen before, 50 IDs per call | 10/s, 150/min |
+
+About 4 to 5 calls per account per night, 2 of them against the 225/day report
+limit. A 429 waits for `Retry-After` (up to 60 seconds) and retries, at most
+twice per call. Revision header: `KLAVIYO_REVISION` in email-platforms.ts.
+
+The daily totals count orders by the day they were placed. Campaign and flow
+numbers come from Klaviyo's reports for the same window, so their sum can differ
+slightly from the daily total (for example, orders attributed to a message sent
+before the window).
+
+### Omnisend
+
+One `POST /api/analytics/reports` request per brand per night, with two queries:
+`attributedRevenue` and `attributedOrders` by `timestamp` (day), and the same by
+`marketingActivityType` and `marketingActivityID`, both filtered to
+`messageChannel` Email over a custom range in the brand's UTC offset. The brand
+limit is 10 per minute and 55 per day, so this uses 1 of 55 (2 if a 429 is
+retried once). Startup runs also count, so each deploy uses one more.
+
+Names come from `GET /api/campaigns/{id}` and `GET /api/automations/{id}` for
+IDs not seen before. These use the general API limit, not the analytics one.
+All Omnisend calls send `Authorization: Omnisend-API-Key <key>` and
+`Omnisend-Version: 2026-03-15`.
+
+Omnisend groups revenue by the day the message was sent, not the day the order
+was placed, so the daily totals mean "revenue from emails sent that day".
+
+### Verified against documentation, and what was not
+
+Checked against the official docs on 2026-10-28 (Klaviyo developer reference,
+revision 2026-10-15; Omnisend API reference 2026-03-15):
+- Endpoints, request bodies, statistics and metric names, `group_by` and filter
+  syntax, timeframe and date range rules, rate limits, and the response shapes
+  of the values reports, metric aggregates, and Omnisend analytics reports.
+- Omnisend's `Authorization: Omnisend-API-Key` header and `Omnisend-Version`.
+
+Inferred, not shown in the docs, and not yet run against a live account:
+- The values of Klaviyo's `$attributed_channel` grouping (assumed `email`,
+  `sms`, ...). The sync fails rather than storing zeros if it sees a value it
+  does not know and no `email` row.
+- Pagination of Klaviyo values reports (`links.next` is followed if present).
+- Klaviyo campaign names at `attributes.definition.name` for this revision.
+- The shape of Omnisend's single campaign and automation responses (`name` at
+  the top level).
+- Revenue amounts are in the account currency stored on the integration.
+
 Files:
 - src/services/email-platforms.ts: provider checks and storage.
-- src/email-resolvers.ts: the `connectEmailPlatform` mutation.
+- src/email-resolvers.ts: the `connectEmailPlatform` mutation and the
+  `clientEmailPerformance` query.
+- src/services/email-reports.ts: the nightly reads and storage.
 - tests/email-connections.test.ts: access, storage, rejection, takeover and removal.
+- tests/email-reports.test.ts: parsing, 429s, failures, re-sync and the read query.
 
 Use a Klaviyo test account or an Omnisend trial while developing. Do not use a
 live client's key.

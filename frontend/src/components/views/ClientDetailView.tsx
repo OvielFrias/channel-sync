@@ -29,6 +29,7 @@ import { NoteDialog, NOTES_FROM, NOTES_TO } from '@/components/views/clients/not
 import { ConnectPlatformDialog } from '@/components/views/clients/connect-platform-dialog';
 import {
   AdsTab,
+  EmailTab,
   InventoryTab,
   OrdersTab,
   needsConnectionSetup,
@@ -45,7 +46,7 @@ import {
 } from '@/components/views/clients/detail';
 
 const NO_CLIENTS: Client[] = [];
-const VALID_TABS = ['overview', 'orders', 'inventory', 'ads', 'notes'] as const;
+const VALID_TABS = ['overview', 'orders', 'inventory', 'ads', 'email', 'notes'] as const;
 type TabKey = (typeof VALID_TABS)[number];
 
 const RANGE_DAYS: Record<DateRangePreset, number> = { '7d': 7, '30d': 30, '90d': 90 };
@@ -137,6 +138,9 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const integrations = integrationsQuery.data?.integrations ?? [];
   const shopifyIntegrations = integrations.filter((i) => i.platform === 'shopify');
   const metaIntegrations = integrations.filter((i) => i.platform === 'meta_ads');
+  // The Email tab exists only for clients with a Klaviyo or Omnisend account.
+  const hasEmail = integrations.some((i) => i.platform === 'klaviyo' || i.platform === 'omnisend');
+  const shownTab: TabKey = activeTab === 'email' && !integrationsQuery.loading && !hasEmail ? 'overview' : activeTab;
 
   const overviewQuery = useQuery<{ clientOverview: ClientOverview }>(GET_CLIENT_OVERVIEW, {
     variables: { clientId, from, to },
@@ -270,7 +274,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
 
       {/* Tabs */}
       <Tabs
-        value={activeTab}
+        value={shownTab}
         onValueChange={(tab) => updateSearch({ tab })}
         className="flex min-h-0 flex-1 flex-col gap-4"
       >
@@ -288,6 +292,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
             Ads
             {metaNeedsSetup && <SetupMarker label="Needs Meta connection" />}
           </TabsTrigger>
+          {hasEmail && <TabsTrigger value="email">Email</TabsTrigger>}
           <TabsTrigger value="notes">Notes</TabsTrigger>
         </TabsList>
 
@@ -324,6 +329,12 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         <TabsContent value="ads" className="mt-0 flex min-h-0 flex-1 flex-col">
           <AdsTab integrations={metaIntegrations} from={from} to={to} />
         </TabsContent>
+
+        {hasEmail && (
+          <TabsContent value="email" className="mt-0 flex min-h-0 flex-1 flex-col">
+            <EmailTab clientId={client.id} />
+          </TabsContent>
+        )}
 
         <TabsContent value="notes" className="mt-0 flex min-h-0 flex-1 flex-col">
           <NotesTab
