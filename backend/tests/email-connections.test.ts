@@ -197,3 +197,77 @@ test('readers see the connection status and account name; deleting removes the s
   assert.equal(await prisma.emailCredential.count({ where: { integrationId: klaviyo.id } }), 0);
   assert.equal(await prisma.integration.count({ where: { id: klaviyo.id } }), 0);
 });
+
+test('email connection rechecks authority after provider validation when membership changes', async (t) => {
+  for (const scenario of [
+    { change: 'removed', operation: 'create' },
+    { change: 'demoted', operation: 'create' },
+    { change: 'removed', operation: 'rotate' },
+    { change: 'demoted', operation: 'rotate' },
+  ] as const) {
+    const { change, operation } = scenario;
+    await t.test(change + ' before ' + operation, async () => {
+      const identity = change + '-' + operation;
+      const userId = 'revoked-email-owner-' + identity;
+      await prisma.user.create({ data: {
+        id: userId, email: userId + '@example.test', passwordHash: 'x',
+      } });
+      const membership = { userId, organizationId: 'org-a' };
+      await prisma.organizationMembership.create({ data: { ...membership, role: 'OWNER' } });
+      const accountId = 'KLV_REVOCATION_' + identity;
+      const oldKey = 'pk_test_original_' + identity;
+      const attemptedKey = 'pk_test_attempted_' + identity;
+      KLAVIYO_KEYS[oldKey] = accountId;
+      KLAVIYO_KEYS[attemptedKey] = accountId;
+      // A foreign-account rejection must not mask a missing permission recheck.
+      assert.equal(await storedKey('klaviyo', accountId), undefined);
+      assert.equal(await prisma.integration.findUnique({
+        where: { platform_sourceAccountId: { platform: 'klaviyo', sourceAccountId: accountId } },
+      }), null);
+      if (operation === 'rotate') {
+        const setup = await connect('client-a', 'klaviyo', oldKey, userId);
+        assert.equal(setup.errors, undefined);
+        assert.equal(setup.data.connectEmailPlatform.sourceAccountId, accountId);
+        assert.equal(decryptSecret((await storedKey('klaviyo', accountId))!.encryptedApiKey), oldKey);
+      }
+      requests = [];
+      const snapshot = async () => ({
+        integrations: await prisma.integration.findMany({ orderBy: { id: 'asc' } }),
+        credentials: await prisma.emailCredential.findMany({ orderBy: { id: 'asc' } }),
+      });
+      const before = await snapshot();
+      const providerFetch = globalThis.fetch;
+      let authorityChanged = false;
+      // The first check has already passed when the resolver reaches fetch.
+      // Commit the membership change before allowing the provider response back.
+      globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+        if (!authorityChanged) {
+          if (change === 'removed') {
+            await prisma.organizationMembership.delete({ where: { userId_organizationId: membership } });
+          } else {
+            await prisma.organizationMembership.update({
+              where: { userId_organizationId: membership }, data: { role: 'ANALYST' },
+            });
+          }
+          authorityChanged = true;
+        }
+        return providerFetch(...args);
+      }) as typeof fetch;
+      try {
+        const result = await connect('client-a', 'klaviyo', attemptedKey, userId);
+        assert.equal(authorityChanged, true);
+        assert.equal(requests.length, 1);
+        assert.equal(code(result), 'FORBIDDEN');
+        assert.equal(result.data?.connectEmailPlatform ?? null, null);
+        assert.deepEqual(await snapshot(), before);
+        if (operation === 'rotate') {
+          assert.equal(decryptSecret((await storedKey('klaviyo', accountId))!.encryptedApiKey), oldKey);
+        }
+      } finally {
+        globalThis.fetch = providerFetch;
+        delete KLAVIYO_KEYS[oldKey];
+        delete KLAVIYO_KEYS[attemptedKey];
+      }
+    });
+  }
+});
