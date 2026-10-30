@@ -5,6 +5,7 @@ import { safeIntegration } from './client-resolvers.js';
 import { decimalText } from './shopify-resolvers.js';
 import { emailPlatform, emailPlatforms, fetchEmailAccount, saveEmailAccount } from './services/email-platforms.js';
 import { addDays, closedDayRange, storeDate } from './services/shopify-daily.js';
+import { startFirstSync } from './sync-scheduler.js';
 
 const EMAIL_METRICS = ['email_revenue', 'email_orders'];
 // Matches the nightly sync window when nothing has been stored yet.
@@ -92,10 +93,12 @@ export const emailMutations = {
     // Check access before calling the provider, so a caller without it triggers no outbound request.
     await managedClient(ctx, args.clientId);
     const account = await fetchEmailAccount(platform, apiKey);
-    return prisma.$transaction(async db => {
+    const integration = await prisma.$transaction(async db => {
       await managedClient(ctx, args.clientId, db);
       const integrationId = await saveEmailAccount(db, { clientId: args.clientId, platform, apiKey, account });
       return db.integration.findUniqueOrThrow({ where: { id: integrationId }, select: safeIntegration });
     });
+    void startFirstSync([integration.id]);
+    return integration;
   },
 };

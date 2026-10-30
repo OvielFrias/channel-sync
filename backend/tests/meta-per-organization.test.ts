@@ -28,7 +28,7 @@ const { signAccessToken, hashToken } = await import('../src/auth.js');
 const { userIdFromAuthHeader } = await import('../src/context.js');
 const { decryptSecret, encryptSecret } = await import('../src/services/secret-box.js');
 const { completeMetaOAuth } = await import('../src/services/meta-oauth.js');
-const { syncAllIntegrations } = await import('../src/sync-scheduler.js');
+const { syncAllIntegrations, syncQueueIdle } = await import('../src/sync-scheduler.js');
 
 const server = new ApolloServer({ typeDefs, resolvers });
 await server.start();
@@ -134,6 +134,25 @@ test('the sync uses each client\'s own organization connection and skips organiz
     assert.ok(await prisma.metric.count({ where: { integration: { sourceAccountId }, isMock: false } }) > 0, sourceAccountId);
   }
   assert.equal(await prisma.metric.count({ where: { integrationId: 'meta-c' } }), 0);
+});
+
+test('linking an ad account or saving a token starts the first sync of that organization\'s accounts', async () => {
+  const insights = () => requests.filter(call => call.path.endsWith('/insights'));
+  const previous = process.env.SYNC_SCHEDULE;
+  process.env.SYNC_SCHEDULE = '';
+  try {
+    assert.equal(code(await link('client-a', 'act_4', 'admin-a')), undefined);
+    await syncQueueIdle();
+    assert.deepEqual(insights(), [{ path: '/v26.0/act_4/insights', auth: 'Bearer ' + TOKEN_A }]);
+
+    requests = [];
+    const saved = await request('mutation($t: String!) { connectMeta(accessToken: $t) { connected } }', 'owner-b', { t: TOKEN_B });
+    assert.equal(code(saved), undefined);
+    await syncQueueIdle();
+    assert.deepEqual(insights(), [{ path: '/v26.0/act_2/insights', auth: 'Bearer ' + TOKEN_B }]);
+  } finally {
+    process.env.SYNC_SCHEDULE = previous;
+  }
 });
 
 test('an ANALYST cannot connect, reconnect, disconnect or read the connection', async () => {

@@ -9,31 +9,60 @@ const DEFAULT_SCHEDULE = '0 2 * * *';
 const SYNC_DAYS = 30;
 
 let running: Promise<void> | null = null;
+let tail: Promise<void> = Promise.resolve();
+const firstSyncs = new Set<string>();
+
+// Runs one sync at a time, so first syncs, the startup run and the daily run never overlap.
+function queued(job: () => Promise<void>): Promise<void> {
+  const result = tail.then(job);
+  tail = result.catch(() => {});
+  return result;
+}
 
 /** Syncs every enabled, connected integration. One failing integration never stops the others. */
 export function syncAllIntegrations(): Promise<void> {
-  // The startup run and the daily run must not overlap.
-  running ??= runSync().finally(() => { running = null; });
+  running ??= queued(() => runSync()).finally(() => { running = null; });
   return running;
 }
 
-async function runSync() {
+/**
+ * Starts the first sync for newly connected integrations without making the caller wait.
+ * Integrations that are disabled or not fully connected are skipped, as in the daily run.
+ * SYNC_SCHEDULE=off turns this off too.
+ */
+export function startFirstSync(integrationIds: string[]): Promise<void> {
+  if (process.env.SYNC_SCHEDULE?.trim() === 'off') return Promise.resolve();
+  const ids = integrationIds.filter(id => !firstSyncs.has(id));
+  if (!ids.length) return Promise.resolve();
+  ids.forEach(id => firstSyncs.add(id));
+  return queued(() => runSync(ids))
+    .catch(error => console.error('First sync failed:', error))
+    .finally(() => ids.forEach(id => firstSyncs.delete(id)));
+}
+
+/** Resolves once every sync queued so far has finished. */
+export function syncQueueIdle(): Promise<void> {
+  return tail;
+}
+
+async function runSync(only?: string[]) {
   const started = Date.now();
+  const scope = only ? { id: { in: only } } : {};
   const shopify = await prisma.integration.findMany({
-    where: { platform: 'shopify', enabled: true,
+    where: { ...scope, platform: 'shopify', enabled: true,
       shopifyCredential: { is: { encryptedAccessToken: { not: null } } } },
     select: { id: true, sourceAccountId: true, sourceTimezone: true },
   });
   // Live Meta reads need a connection in the client's organization and a registered account currency.
   const meta = await prisma.integration.findMany({
-    where: { platform: 'meta_ads', enabled: true, currency: { not: null },
+    where: { ...scope, platform: 'meta_ads', enabled: true, currency: { not: null },
       client: { organization: { metaConnection: { isNot: null } } } },
     select: { id: true, sourceAccountId: true, sourceTimezone: true, currency: true },
   });
 
   // Klaviyo and Omnisend accounts each read with their own stored key.
   const email = await prisma.integration.findMany({
-    where: { platform: { in: ['klaviyo', 'omnisend'] }, enabled: true, emailCredential: { isNot: null } },
+    where: { ...scope, platform: { in: ['klaviyo', 'omnisend'] }, enabled: true, emailCredential: { isNot: null } },
     select: { id: true, platform: true, sourceAccountId: true, sourceTimezone: true, currency: true },
   });
 
@@ -56,7 +85,7 @@ async function runSync() {
   for (const integration of email) {
     await attempt(`${integration.platform} ${integration.sourceAccountId}`, () => syncEmailReportsFor(integration, SYNC_DAYS));
   }
-  console.log(`Sync finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
+  console.log(`${only ? 'First sync' : 'Sync'} finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
 }
 
 /** Runs one sync now, then on the schedule. */

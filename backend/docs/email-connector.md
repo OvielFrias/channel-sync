@@ -54,7 +54,10 @@ requests per brand per day).
 
 ## What is synced
 
-src/sync-scheduler.ts runs at 02:00 UTC and once at startup. For every enabled
+src/sync-scheduler.ts runs at 02:00 UTC and once at startup. Connecting or
+reconnecting an account also starts a first sync for just that account, in the
+background, so the connect form does not wait for it. Syncs run one at a time,
+and `SYNC_SCHEDULE=off` turns off both kinds. For every enabled
 Klaviyo or Omnisend integration with a stored key it calls
 `syncEmailReportsFor(integration, 30)` (src/services/email-reports.ts). Each
 integration is tried on its own, so one failing account never stops the others.

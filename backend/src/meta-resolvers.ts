@@ -9,6 +9,7 @@ import { safeIntegration } from './client-resolvers.js';
 import { META_METRICS, metaDailyBatch, type MetaDailyInput, type MetaDayValues } from './services/meta-metric-mapping.js';
 import { addDays, closedDayRange, localMidnightInstant, storeDate } from './services/shopify-daily.js';
 import { decimalText } from './shopify-resolvers.js';
+import { startFirstSync } from './sync-scheduler.js';
 
 // Purchases credited up to 7 days after a click or 1 day after a view (Sept 28 decision).
 const ATTRIBUTION_KEY = 'purchase:7d-click:1d-view:impression-time';
@@ -203,6 +204,7 @@ export const metaMutations = {
   linkMetaAdAccount: async (_: unknown, args: { clientId: string; adAccountId: string }, ctx: Context) => {
     const client = await managedClient(ctx, args.clientId);
     const integration = await linkMetaAdAccount(client, args.adAccountId);
+    void startFirstSync([integration.id]);
     return prisma.integration.findUniqueOrThrow({ where: { id: integration.id }, select: safeIntegration });
   },
 
