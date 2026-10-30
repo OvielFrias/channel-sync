@@ -82,4 +82,11 @@ describe('EmailTab', () => {
     render(<EmailTab clientId="client-1" />);
     expect(screen.getByText(/Could not load email performance: Network down/)).toBeInTheDocument();
   });
+
+  it('says no account is connected when the server returns none', () => {
+    accounts = [];
+    render(<EmailTab clientId="client-1" />);
+    expect(screen.getByText(/No Klaviyo or Omnisend account is connected to this client/)).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
 });

@@ -110,6 +110,14 @@ export function EmailTab({ clientId }: { clientId: string }) {
   }
   if (error) return <StatusNote tone="error">Could not load email performance: {error.message}</StatusNote>;
   const accounts = data?.clientEmailPerformance ?? [];
+  if (accounts.length === 0) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        No Klaviyo or Omnisend account is connected to this client. Connect one in Settings → Connections →
+        Connect platform. Email numbers load with the nightly sync after that.
+      </p>
+    );
+  }
   return (
     <div className="flex flex-col gap-8">
       {accounts.map((performance) => (
