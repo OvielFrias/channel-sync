@@ -90,7 +90,9 @@ export const resolvers = {
       // In production, signup only creates the first account (the operator then promotes it to admin)
       // unless ALLOW_PUBLIC_SIGNUP=true. Everyone after that is added by an admin.
       if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PUBLIC_SIGNUP !== 'true' && await prisma.user.count() > 0) {
-        throw new GraphQLError('Sign-up is closed. Ask an admin for an account.', { extensions: { code: 'FORBIDDEN' } });
+        throw new GraphQLError('Account creation is invitation-only. Ask an organization admin for an invite.', {
+          extensions: { code: 'FORBIDDEN' },
+        });
       }
       const user = await prisma.user.create({
         data: { role: 'USER', email: args.email, passwordHash: await hashPassword(args.password) },

@@ -65,6 +65,20 @@ former session. Inactive expired sessions are not globally swept by this change.
 This targets the current single-process backend; multi-process SQLite contention
 can still return a transient database error.
 
+### Account access policy
+
+Production account creation is invitation-only after the initial operator account
+has been created. Organization owners and admins create single-use invitations;
+invitees use `/invite` to create an account or join an existing one. A deployment
+may explicitly opt into public signup with `ALLOW_PUBLIC_SIGNUP=true`, but this is
+not the default and should only be used when the operator accepts the additional
+account-provisioning risk.
+
+Password recovery is not part of the current MVP. Users who cannot sign in must
+contact their organization administrator. Demo accounts and demo credentials are
+development-only: production startup and demo seeding do not create or enable
+them.
+
 Migration `20261015000000_refresh_sessions` gives each existing token its own
 session ID and preserves existing logins. Apply migrations before running this
 backend version. Downgrading requires restoring the pre-upgrade database backup.
