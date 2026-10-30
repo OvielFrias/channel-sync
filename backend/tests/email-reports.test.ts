@@ -26,7 +26,7 @@ const { KLAVIYO_REVISION } = await import('../src/services/email-platforms.js');
 const { OMNISEND_VERSION, syncEmailReportsFor } = await import('../src/services/email-reports.js');
 const { importMetrics } = await import('../src/services/metric-import.js');
 const { addDays, closedDayRange, localMidnightInstant } = await import('../src/services/shopify-daily.js');
-const { syncAllIntegrations } = await import('../src/sync-scheduler.js');
+const { syncAllIntegrations, syncQueueIdle } = await import('../src/sync-scheduler.js');
 
 const server = new ApolloServer({ typeDefs, resolvers });
 await server.start();
@@ -76,12 +76,14 @@ let campaignResults: { groupings: Record<string, string>; statistics: Record<str
 let throttleCampaignReportOnce: boolean;
 let omnisendAlwaysThrottled: boolean;
 let omnisendEchoesKey: boolean;
+let omnisendReportGate: Promise<void> | null;
 
 beforeEach(() => {
   requests = [];
   throttleCampaignReportOnce = false;
   omnisendAlwaysThrottled = false;
   omnisendEchoesKey = false;
+  omnisendReportGate = null;
   campaignResults = [
     { groupings: { campaign_id: 'C1', campaign_message_id: 'M1' }, statistics: { conversion_value: 100.25, conversions: 2 } },
     { groupings: { campaign_id: 'C1', campaign_message_id: 'M2' }, statistics: { conversion_value: 50, conversions: 1 } },
@@ -133,10 +135,14 @@ beforeEach(() => {
         return Response.json({ data: ids.map(id => ({ type: 'campaign', id, attributes: { definition: { name: names[id] } } })) });
       }
     }
+    if (url.href === 'https://api.omnisend.com/v5/brands/current' && headers.get('X-API-KEY') === OMNISEND_KEY) {
+      return Response.json({ brandID: 'brand-2', name: 'New Brand', timezone: 'UTC', currency: 'USD' });
+    }
     if (url.host === 'api.omnisend.com') {
       if (headers.get('Authorization') !== 'Omnisend-API-Key ' + OMNISEND_KEY) return Response.json({ error: 'Forbidden' }, { status: 403 });
       if (url.pathname === '/api/analytics/reports' && method === 'POST') {
         if (omnisendAlwaysThrottled) return Response.json({ error: 'Too Many Requests' }, { status: 429, headers: { 'Retry-After': '0' } });
+        if (omnisendReportGate) await omnisendReportGate;
         if (omnisendEchoesKey) return Response.json({ error: 'invalid request for key ' + OMNISEND_KEY }, { status: 400 });
         return Response.json({ reports: [
           { alias: 'daily', rows: [
@@ -374,4 +380,41 @@ test('deleting an email integration removes its metrics and campaign names', asy
   assert.equal(removed.errors, undefined);
   assert.equal(await prisma.metric.count({ where: { integrationId: omnisend.id } }), 0);
   assert.equal(await prisma.emailActivity.count({ where: { integrationId: omnisend.id } }), 0);
+});
+
+test('connecting an account starts its first sync without making the caller wait', async () => {
+  const connect = () => request(`mutation($c: ID!, $p: String!, $k: String!) {
+    connectEmailPlatform(clientId: $c, platform: $p, apiKey: $k) { id } }`, 'owner-a', { c: 'client-plain', p: 'omnisend', k: OMNISEND_KEY });
+  const reportRequests = () => requests.filter(call => call.url.pathname === '/api/analytics/reports').length;
+  const previous = process.env.SYNC_SCHEDULE;
+  let release = () => {};
+  try {
+    // SYNC_SCHEDULE=off turns first syncs off along with the daily run.
+    process.env.SYNC_SCHEDULE = 'off';
+    const id = (await connect()).data.connectEmailPlatform.id;
+    await syncQueueIdle();
+    assert.equal(reportRequests(), 0);
+
+    // With syncing on, the connection comes back while the provider is still building the report.
+    process.env.SYNC_SCHEDULE = '';
+    omnisendReportGate = new Promise(resolve => { release = resolve; });
+    assert.equal((await connect()).data.connectEmailPlatform.id, id);
+    assert.equal(await prisma.metric.count({ where: { integrationId: id } }), 0);
+    release();
+    await syncQueueIdle();
+    assert.equal(reportRequests(), 1);
+    const [performance] = (await request(PERFORMANCE, 'owner-a', { c: 'client-plain' })).data.clientEmailPerformance;
+    assert.notEqual(performance.lastSyncedAt, null);
+    assert.deepEqual(performance.campaigns.map((row: { name: string }) => row.name), ['Black Friday']);
+
+    // A failing first sync is logged and leaves the saved connection alone.
+    omnisendAlwaysThrottled = true;
+    const again = await connect();
+    await syncQueueIdle();
+    assert.equal(again.errors, undefined);
+    assert.equal(again.data.connectEmailPlatform.id, id);
+  } finally {
+    release();
+    process.env.SYNC_SCHEDULE = previous;
+  }
 });

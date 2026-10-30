@@ -4,6 +4,7 @@ import type { Prisma } from '../../generated/client.js';
 import { timezone } from '../access.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 import { apiPublicUrl } from './public-url.js';
+import { startFirstSync } from '../sync-scheduler.js';
 
 // Read-only access: orders, products and inventory, and ShopifyQL reports (daily totals and sessions).
 export const SHOPIFY_SCOPES = 'read_orders,read_products,read_inventory,read_reports';
@@ -259,10 +260,12 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
   const granted = new Set(scope.split(','));
   const missing = SHOPIFY_SCOPES.split(',').filter(read => !granted.has(read) && !granted.has(read.replace('read_', 'write_')));
   if (missing.length) throw new ShopifyInstallError('missing_scopes', 'Store did not grant ' + missing.join(', '));
-  await prisma.shopifyCredential.update({
+  const { integrationId } = await prisma.shopifyCredential.update({
     where: { id: app.credentialId },
     data: { encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope },
+    select: { integrationId: true },
   });
+  void startFirstSync([integrationId]);
   return shop;
 }
 

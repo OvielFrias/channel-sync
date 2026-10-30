@@ -15,6 +15,7 @@ cover client stores.
 
     install link -> /shopify/install -> Shopify permission screen
       -> /shopify/callback -> token saved (encrypted) on ShopifyCredential
+      -> first sync of the last 30 days starts in the background
 
     shopifyOrders query      -> live read from Shopify
     syncShopifyOrders (admin) -> fetch orders -> shopifyOrderBatch -> importMetrics -> metrics query

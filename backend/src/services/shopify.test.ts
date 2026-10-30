@@ -360,3 +360,18 @@ test('scheduled sync imports every connected store without a signed-in user', as
   assert.equal(await prisma.metric.count({ where: { integrationId, metricKey: 'refund_amount' } }), 1);
   await prisma.integration.delete({ where: { id: 'shop-pending' } });
 });
+
+test('a completed install starts the store\'s first sync', async () => {
+  const { syncQueueIdle } = await import('../sync-scheduler.js');
+  await prisma.metric.deleteMany({ where: { integrationId } });
+  const previous = process.env.SYNC_SCHEDULE;
+  process.env.SYNC_SCHEDULE = '';
+  try {
+    assert.equal(await completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' })), SHOP);
+    await syncQueueIdle();
+  } finally {
+    process.env.SYNC_SCHEDULE = previous;
+  }
+  assert.equal(await prisma.metric.count({ where: { integrationId, metricKey: 'order_revenue' } }), 2);
+  assert.deepEqual((await dailyRows('net_sales')).map(row => row.sourceKey), ['day:' + dayOffset(-2), 'day:' + dayOffset(-1)]);
+});

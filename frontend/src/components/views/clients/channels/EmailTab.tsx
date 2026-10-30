@@ -63,7 +63,8 @@ function EmailAccount({ performance }: { performance: EmailPerformance }) {
       </div>
       {performance.lastSyncedAt == null ? (
         <p className="text-sm text-muted-foreground">
-          Not synced yet. Email numbers load with the nightly sync.
+          Not synced yet. The first sync starts when the account is connected and takes a minute or two, so
+          refresh to check. If it fails, the nightly sync tries again.
         </p>
       ) : (
         <>
@@ -114,7 +115,7 @@ export function EmailTab({ clientId }: { clientId: string }) {
     return (
       <p className="text-sm text-muted-foreground">
         No Klaviyo or Omnisend account is connected to this client. Connect one in Settings → Connections →
-        Connect platform. Email numbers load with the nightly sync after that.
+        Connect platform. Email numbers load a minute or two after that.
       </p>
     );
   }

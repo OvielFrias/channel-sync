@@ -53,9 +53,10 @@ Alternative for an agency that already has a Business system user (no expiry):
 1. Open Client Accounts, pick the client, click "+ Add Integration" and choose Meta Ads.
 2. Choose the ad account from the dropdown. Accounts linked to another client are disabled. If an
    account is missing, the system user has not been assigned it (step 4 above).
-3. Click Save, then "Sync last 30 days" on the new card. The sync stores the last 30 closed days.
+3. Click Save. Linking the account starts its first sync of the last 30 closed days in the
+   background. Saving a new organization token does the same for every account it links.
 
-The mutation behind the button is `syncMetaInsights(integrationId, isMock: false)`. `isMock`
+The "Sync last 30 days" button on the card runs a sync by hand through `syncMetaInsights(integrationId, isMock: false)`. `isMock`
 defaults to `true` so the prototype screens keep working on stub data.
 
 ## What is stored
