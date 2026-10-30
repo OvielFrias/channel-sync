@@ -23,7 +23,7 @@ export function LoginPage() {
         ? await login(email, password)
         : await signup(email, password);
       if (!success) {
-        setLocalError(mode === 'login' ? 'Unable to sign in with those credentials.' : 'Unable to create your account.');
+        setLocalError(null);
       }
     } catch (submitError) {
       setLocalError(submitError instanceof Error ? submitError.message : 'Authentication failed.');
@@ -66,6 +66,10 @@ export function LoginPage() {
             <TabsTrigger value="signup">Create account</TabsTrigger>
           </TabsList>
         </Tabs>
+        <p className="mb-4 text-xs text-muted-foreground">
+          Production accounts are created by invitation. Password recovery is not available yet;
+          contact your organization administrator for access or help signing in.
+        </p>
 
         {(localError || error) && (
           <p className="mb-4 rounded-md border border-destructive/30 px-3 py-2 text-xs text-destructive">
