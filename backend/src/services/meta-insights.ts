@@ -1,5 +1,6 @@
 import { prisma } from '../prisma.js';
 import { badInput, timezone } from '../access.js';
+import { startFirstSync } from '../sync-scheduler.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 import type { MetaDayValues } from './meta-metric-mapping.js';
 
@@ -81,10 +82,16 @@ export async function fetchDailyInsights(integrationId: string, since: string, u
 export async function saveMetaToken(organizationId: string, accessToken: string, expiresAt: Date | null = null) {
   const { name } = await graphGet<{ name: string }>(graphUrl('me', { fields: 'name' }), accessToken);
   const data = { encryptedAccessToken: encryptSecret(accessToken), name, expiresAt };
-  return prisma.metaConnection.upsert({
+  const connection = await prisma.metaConnection.upsert({
     where: { organizationId }, create: { organizationId, ...data }, update: data,
     select: { name: true, updatedAt: true, expiresAt: true },
   });
+  // Ad accounts linked before this token was saved sync now, not at the next daily run.
+  const linked = await prisma.integration.findMany({
+    where: { platform: 'meta_ads', client: { organizationId } }, select: { id: true },
+  });
+  void startFirstSync(linked.map(row => row.id));
+  return connection;
 }
 
 /** Every ad account the organization's token can read, marked with the organization's client it is linked to. */
