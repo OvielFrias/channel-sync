@@ -442,16 +442,8 @@ describe('ClientDetailView', () => {
     expect(screen.getByRole('tab', { name: 'Notes' })).toBeInTheDocument();
   });
 
-  it('shows the Email tab only for clients with a Klaviyo or Omnisend account', async () => {
+  it('shows the Email tab for every client and opens it from the tab bar', async () => {
     const user = userEvent.setup();
-    const { unmount } = render(<ClientDetailView clientId="client-1" />);
-    expect(screen.queryByRole('tab', { name: 'Email' })).not.toBeInTheDocument();
-    unmount();
-
-    mockIntegrations = [
-      ...mockIntegrations,
-      integration({ id: 'int-klaviyo', platform: 'klaviyo', sourceAccountId: 'KLV_1', accountName: 'Brand A Email' }),
-    ];
     render(<ClientDetailView clientId="client-1" />);
     await user.click(screen.getByRole('tab', { name: 'Email' }));
     expect(window.location.search).toBe('?tab=email');
@@ -460,10 +452,10 @@ describe('ClientDetailView', () => {
     expect(screen.getByRole('cell', { name: 'Welcome' })).toBeInTheDocument();
   });
 
-  it('falls back to Overview when ?tab=email is opened for a client without email', () => {
+  it('keeps ?tab=email selected for a client whose integrations list no email account', () => {
     window.history.replaceState({}, '', '/clients/client-1?tab=email');
     render(<ClientDetailView clientId="client-1" />);
-    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Email' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('does not mark tabs when the channels are connected', () => {
