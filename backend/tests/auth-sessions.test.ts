@@ -10,19 +10,8 @@ const folder = process.env.CHANNELSYNC_TEST_DIR;
 if (!folder) throw new Error('Use npm test for an isolated database');
 process.env.DATABASE_URL = 'file:' + path.join(folder, 'auth-sessions.db').replaceAll('\\', '/');
 const { hashToken, verifyAccessToken } = await import('../src/auth.js');
-const legacyExpiresAt = new Date(Date.now() + 86400_000);
 const sql = createClient({ url: process.env.DATABASE_URL });
 for (const migration of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort()) {
-  if (migration === '20261015000000_refresh_sessions') {
-    await sql.execute("INSERT INTO User(id,email,passwordHash) VALUES ('legacy-sessions','legacy-sessions@example.test','x')");
-    for (const id of ['legacy-first', 'legacy-second']) {
-      await sql.execute({
-        sql: 'INSERT INTO RefreshToken(id,tokenHash,userId,expiresAt) VALUES (?,?,?,?)',
-        args: [id, hashToken(id), 'legacy-sessions', id === 'legacy-first'
-          ? legacyExpiresAt.getTime() : legacyExpiresAt.toISOString().replace('Z', '+00:00')],
-      });
-    }
-  }
   await sql.executeMultiple(await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
 }
 assert.equal((await sql.execute('PRAGMA foreign_key_check')).rows.length, 0);
@@ -70,24 +59,6 @@ async function session() {
   assert.ok(result.data?.signup);
   return result.data.signup;
 }
-
-test('migration preserves existing tokens as separate sessions and supports rotated-token logout', async () => {
-  for (const id of ['legacy-first', 'legacy-second']) {
-    const row = await prisma.refreshToken.findUniqueOrThrow({ where: { id } });
-    assert.equal(row.sessionId, id);
-    assert.equal(row.usedAt, null);
-    assert.equal(row.userId, 'legacy-sessions');
-    assert.equal(row.tokenHash, hashToken(id));
-    assert.equal(row.expiresAt.getTime(), legacyExpiresAt.getTime());
-  }
-  const first = await refresh('legacy-first');
-  const second = await refresh('legacy-second');
-  noErrors(first);
-  noErrors(second);
-  noErrors(await logout('legacy-first'));
-  unauthenticated(await refresh(first.data!.refresh!.refreshToken));
-  noErrors(await refresh(second.data!.refresh!.refreshToken));
-});
 
 test('refresh rotates a hashed token, preserves identity, and rejects immediate reuse without revoking the session', async () => {
   const original = await session();

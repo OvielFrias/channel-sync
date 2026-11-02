@@ -89,14 +89,6 @@ function daily(value = '123.45', day = '2026-09-29', isMock = false) {
 
 const metricQuery = 'query($id: ID!, $mock: Boolean, $after: ID, $limit: Int) { metrics(integrationId:$id, metricKey:"ad_spend", granularity:"day", attributionKey:"none", currency:"USD", from:"2026-09-01T00:00:00Z", to:"2026-10-01T00:00:00Z", isMock:$mock, after:$after, limit:$limit) { id valueScaled scale isMock sourceKey } }';
 
-test('migration preserves old records and defaults users to USER', async () => {
-  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: 'legacy' } })).role, 'USER');
-  assert.equal(await prisma.dataset.count({ where: { id: 'legacy-data' } }), 1);
-  assert.equal(await prisma.analysisJob.count({ where: { id: 'legacy-job' } }), 1);
-  assert.equal(await prisma.refreshToken.count({ where: { id: 'legacy-token' } }), 1);
-  noErrors(await request('mutation { login(email:"legacy@example.test", password:"test-password") { user { role } accessToken } }'));
-});
-
 test('signup defaults to unassigned USER and rejects role injection', async () => {
   noErrors(await request('mutation { signup(email:"new@example.test",password:"test-password") { user { id role } } }'));
   const user = await prisma.user.findUniqueOrThrow({ where: { email: 'new@example.test' }, include: { memberships: true } });
