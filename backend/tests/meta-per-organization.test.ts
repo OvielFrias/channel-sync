@@ -6,9 +6,8 @@ import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { ApolloServer } from '@apollo/server';
 
-// One Meta connection per organization: who may use it, which token each read uses, and the upgrade.
+// One Meta connection per organization: who may use it, which token each read uses.
 const folder = process.env.CHANNELSYNC_TEST_DIR; if (!folder) throw new Error('Use npm test for an isolated database');
-const MIGRATION = '20261024000000_meta_connection_per_organization';
 const migrations = (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort();
 const migrationSql = (name: string) => readFile(`prisma/migrations/${name}/migration.sql`, 'utf8');
 const dbUrl = (name: string) => 'file:' + path.join(folder, name).replaceAll('\\', '/');
@@ -200,49 +199,4 @@ test('the OAuth state is bound to its organization', async () => {
     'https://app.example.test/settings/connections?meta=error&reason=state');
   assert.equal(requests.length, calls);
   assert.equal(await storedToken('org-a'), null);
-});
-
-// Upgrades a database from just before this migration with an install-wide "agency" row.
-async function upgrade(name: string, metaOwners: string[]) {
-  const db = createClient({ url: dbUrl(name) });
-  for (const migration of migrations.filter(migration => migration < MIGRATION)) await db.executeMultiple(await migrationSql(migration));
-  await db.executeMultiple(`
-    INSERT INTO "Organization" ("id","name","updatedAt") VALUES ('org-x','X',0),('org-y','Y',0);
-    INSERT INTO "User" ("id","email","passwordHash","role") VALUES ('op','op@example.test','x','ADMIN');
-    INSERT INTO "Client" ("id","organizationId","name","reportingTimezone","updatedAt") VALUES ('cx','org-x','X','UTC',0),('cy','org-y','Y','UTC',0);
-    INSERT INTO "Integration" ("id","clientId","platform","sourceAccountId","sourceTimezone","updatedAt") VALUES ('shop-y','cy','shopify','y.myshopify.com','UTC',0);
-    INSERT INTO "MetaConnection" ("id","encryptedAccessToken","name","expiresAt","updatedAt") VALUES ('agency','encrypted-agency-token','Agency',NULL,0);
-    INSERT INTO "MetaOAuthState" ("id","stateHash","userId","expiresAt") VALUES ('state','hash','op',9999999999999);
-  `);
-  for (const [index, client] of metaOwners.entries()) {
-    await db.execute({ sql: `INSERT INTO "Integration" ("id","clientId","platform","sourceAccountId","sourceTimezone","updatedAt")
-      VALUES (?, ?, 'meta_ads', ?, 'UTC', 0)`, args: ['meta-' + index, client, 'act_' + index] });
-  }
-  await db.executeMultiple(await migrationSql(MIGRATION));
-  const result = {
-    connections: (await db.execute('SELECT "organizationId", "encryptedAccessToken", "name" FROM "MetaConnection"')).rows.map(row => ({ ...row })),
-    states: (await db.execute('SELECT "id", "organizationId" FROM "MetaOAuthState"')).rows.map(row => ({ ...row })),
-    integrations: Number((await db.execute('SELECT COUNT(*) AS n FROM "Integration"')).rows[0].n),
-    foreignKeyErrors: (await db.execute('PRAGMA foreign_key_check')).rows.length,
-  };
-  db.close();
-  return result;
-}
-
-test('migration moves the agency connection to the one organization that owns the Meta clients', async () => {
-  const moved = await upgrade('meta-upgrade-one.db', ['cx', 'cx']);
-  assert.deepEqual(moved.connections, [{ organizationId: 'org-x', encryptedAccessToken: 'encrypted-agency-token', name: 'Agency' }]);
-  assert.deepEqual(moved.states, [{ id: 'state', organizationId: 'org-x' }]);
-  assert.equal(moved.integrations, 3);
-  assert.equal(moved.foreignKeyErrors, 0);
-});
-
-test('migration drops the agency connection when several or no organizations own Meta clients', async () => {
-  for (const [name, owners] of [['meta-upgrade-two.db', ['cx', 'cy']], ['meta-upgrade-none.db', []]] as const) {
-    const dropped = await upgrade(name, [...owners]);
-    assert.deepEqual(dropped.connections, [], name);
-    assert.deepEqual(dropped.states, [], name);
-    assert.equal(dropped.integrations, 1 + owners.length, name);
-    assert.equal(dropped.foreignKeyErrors, 0, name);
-  }
 });

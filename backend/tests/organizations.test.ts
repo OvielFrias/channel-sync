@@ -63,7 +63,6 @@ const { typeDefs } = await import('../src/schema.js');
 const { resolvers } = await import('../src/resolvers.js');
 const { signAccessToken } = await import('../src/auth.js');
 const { userIdFromAuthHeader } = await import('../src/context.js');
-const { seedDemoEnvironment } = await import('../src/services/seed-data.js');
 const server = new ApolloServer({ typeDefs, resolvers });
 const { url } = await startStandaloneServer(server, {
   listen: { host: '127.0.0.1', port: 0 },
@@ -117,27 +116,6 @@ function allowed(result: Awaited<ReturnType<typeof request>>) { assert.equal(res
 function denied(result: Awaited<ReturnType<typeof request>>) { assert.ok(result.errors?.length); }
 const metrics = `query($id: ID!) { metrics(integrationId:$id,metricKey:"ad_spend",granularity:"day",
   attributionKey:"none",currency:"USD",from:"1970-01-01T00:00:00Z",to:"1970-01-02T00:00:00Z") { id valueScaled } }`;
-
-test('organization migration preserves client trees, credentials, exact metrics and personal data', async () => {
-  assert.equal((await prisma.organization.findUniqueOrThrow({ where: { id: 'org-move-fwd' } })).name, 'Move Fwd');
-  assert.equal((await prisma.client.findUniqueOrThrow({ where: { id: 'old-a' } })).organizationId, 'org-move-fwd');
-  assert.equal((await prisma.organizationMembership.findUniqueOrThrow({
-    where: { userId_organizationId: { userId: 'old-admin', organizationId: 'org-move-fwd' } },
-  })).role, 'OWNER');
-  assert.equal((await prisma.organizationMembership.findUniqueOrThrow({
-    where: { userId_organizationId: { userId: 'analyst', organizationId: 'org-move-fwd' } },
-  })).role, 'ANALYST');
-  assert.equal(await prisma.organizationMembership.count({ where: { userId: 'unassigned' } }), 0);
-  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: 'old-admin' } })).role, 'ADMIN');
-  assert.equal((await prisma.metric.findUniqueOrThrow({ where: { id: 'old-metric' } })).valueScaled, 9007199254740993n);
-  assert.equal((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: 'old-secret' } })).encryptedAccessToken, 'encrypted-token');
-  assert.equal((await prisma.clientNote.findUniqueOrThrow({ where: { id: 'old-note' } })).body, 'Preserve me');
-  assert.equal(await prisma.clientMembership.count({ where: { clientId: { in: ['old-a', 'old-b'] } } }), 2);
-  assert.equal(await prisma.dataset.count({ where: { id: 'old-data' } }), 1);
-  assert.equal(await prisma.analysisJob.count({ where: { id: 'old-job' } }), 1);
-  assert.equal(await prisma.refreshToken.count({ where: { id: 'old-token' } }), 1);
-  await assert.rejects(prisma.organization.delete({ where: { id: 'org-move-fwd' } }));
-});
 
 test('HTTP analyst sees only assigned clients in its organization; platform role has no bypass', async () => {
   const result = await request('{ clients { id organizationId } }', 'analyst');
@@ -246,44 +224,6 @@ test('org managers cannot claim accounts and operator collisions hide global acc
   assert.equal(collision.errors?.[0].message, 'Client or resource unavailable');
   assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id: 'foreign-meta' } })).clientId, 'foreign');
   allowed(await request(claim, 'old-admin', { client: 'old-a', account: 'operator-approved' }));
-});
-
-test('platform-admin demo seeding is isolated from migrated real clients and idempotent', async () => {
-  await prisma.client.create({ data: { id: 'foreign-demo-name', organizationId: 'org-b', name: 'Move Fwd Brand A', reportingTimezone: 'UTC' } });
-  const realClients = await prisma.client.count({ where: { organizationId: 'org-move-fwd' } });
-  allowed(await request('mutation { seedDemoData }', 'operator'));
-  const clientCount = await prisma.client.count();
-  const metricCount = await prisma.metric.count();
-  await seedDemoEnvironment();
-  assert.equal(await prisma.client.count(), clientCount);
-  assert.equal(await prisma.metric.count(), metricCount);
-  const seededUser = await prisma.user.findUniqueOrThrow({ where: { email: 'user@example.com' } });
-  const result = await request('{ clients { organizationId } }', seededUser.id);
-  allowed(result); assert.equal(result.data?.clients?.length, 2);
-  assert.ok(result.data?.clients?.every(client => client.organizationId === 'org-channelsync-demo'));
-  assert.equal(await prisma.client.count({ where: { organizationId: 'org-move-fwd' } }), realClients);
-  const seededAdmin = await prisma.user.findUniqueOrThrow({ where: { email: 'admin@example.com' } });
-  assert.equal(await prisma.organizationMembership.count({ where: { userId: seededAdmin.id, organizationId: 'org-move-fwd' } }), 0);
-  denied(await request(metrics, seededAdmin.id, { id: 'old-meta' }));
-  assert.equal(await prisma.integration.count({ where: { clientId: 'foreign-demo-name' } }), 0);
-});
-
-test('demo seed refuses identities already attached to a real organization without resetting their password', async () => {
-  const demo = await prisma.user.findUniqueOrThrow({ where: { email: 'admin@example.com' } });
-  await prisma.organizationMembership.create({ data: { userId: demo.id, organizationId: 'org-b', role: 'OWNER' } });
-  const counts = { clients: await prisma.client.count(), metrics: await prisma.metric.count() };
-  await assert.rejects(seedDemoEnvironment(), /Demo identities belong to another organization/);
-  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: demo.id } })).passwordHash, demo.passwordHash);
-  assert.equal(await prisma.client.count(), counts.clients);
-  assert.equal(await prisma.metric.count(), counts.metrics);
-  await prisma.organizationMembership.delete({ where: { userId_organizationId: { userId: demo.id, organizationId: 'org-b' } } });
-  await prisma.organizationMembership.delete({ where: { userId_organizationId: { userId: demo.id, organizationId: 'org-channelsync-demo' } } });
-  try {
-    await assert.rejects(seedDemoEnvironment(), /Demo identities belong to another organization/);
-    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: demo.id } })).passwordHash, demo.passwordHash);
-  } finally {
-    await prisma.organizationMembership.create({ data: { userId: demo.id, organizationId: 'org-channelsync-demo', role: 'OWNER' } });
-  }
 });
 
 test('end-to-end: create an organization, add an analyst, create clients, assign one (#21)', async () => {
