@@ -1,6 +1,7 @@
-import type { AlertItem, ThresholdRules } from '@/types';
+import type { AlertItem, Notification, ThresholdRules } from '@/types';
 import type { ClientHealthItem } from '@/lib/client-health';
 import { formatCurrency } from '@/lib/utils';
+import { mergeAlerts } from '@/lib/stock-alerts';
 
 const SEVERITY_ORDER: Record<AlertItem['severity'], number> = { bad: 0, warn: 1 };
 
@@ -58,4 +59,17 @@ export function buildAlerts(items: ClientHealthItem[], rules: ThresholdRules): A
       SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
       a.clientName.localeCompare(b.clientName),
   );
+}
+
+/**
+ * The feed everywhere it is shown: rule breaches evaluated in the browser plus the low-stock
+ * alerts the backend persisted. Persisted alerts are not re-evaluated here, so one crossing can
+ * never become two items, and a card, the bell and the Alerts page always agree.
+ */
+export function buildAlertFeed(
+  items: ClientHealthItem[],
+  rules: ThresholdRules,
+  stockAlerts: Notification[] | undefined,
+): AlertItem[] {
+  return mergeAlerts(buildAlerts(items, rules), stockAlerts);
 }

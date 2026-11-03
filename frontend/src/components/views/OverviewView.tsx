@@ -28,6 +28,8 @@ import {
 } from '@/components/ui/table';
 import { PortfolioMix } from '@/components/PortfolioMix';
 import { DataHealth } from '@/components/DataHealth';
+import { StockWarningLine } from '@/components/StockAlertBadge';
+import { stockAlertsByClient } from '@/lib/stock-alerts';
 
 const STATUS_ORDER = { bad: 0, warn: 1, stable: 2 } as const;
 
@@ -111,7 +113,8 @@ export function OverviewView() {
   const activeRange: DateRangePreset = parseRangePreset(searchParams.get('range'));
   const rangeDays = RANGE_DAYS[activeRange];
 
-  const { items, loading, error } = useClientsHealth(activeRange);
+  const { items, stockAlerts, loading, error } = useClientsHealth(activeRange);
+  const stockByClient = useMemo(() => stockAlertsByClient(stockAlerts), [stockAlerts]);
 
   const selectRange = (range: DateRangePreset) => {
     const params = new URLSearchParams(window.location.search);
@@ -158,9 +161,10 @@ export function OverviewView() {
   const attention = useMemo(
     () =>
       items
-        .filter((c) => c.health.status !== 'stable')
+        // A client with an open stock alert needs attention even when its MER and CPA are fine.
+        .filter((c) => c.health.status !== 'stable' || (stockByClient.get(c.client.id)?.length ?? 0) > 0)
         .sort((a, b) => STATUS_ORDER[a.health.status] - STATUS_ORDER[b.health.status]),
-    [items],
+    [items, stockByClient],
   );
 
   const attentionCount = attention.length;
@@ -326,24 +330,30 @@ export function OverviewView() {
             </p>
           ) : (
             <ul className="divide-y">
-              {attention.map((c) => (
-                <li key={c.client.id}>
-                  <RowLink href={ROUTES.clientDetail(c.client.id)} className="gap-3 py-2">
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-2.5">
-                        <StatusDot status={c.health.status} dotOnly />
-                        <span className="truncate text-sm font-medium">{c.client.name}</span>
+              {attention.map((c) => {
+                const clientStock = stockByClient.get(c.client.id) ?? [];
+                return (
+                  <li key={c.client.id}>
+                    <RowLink href={ROUTES.clientDetail(c.client.id)} className="gap-3 py-2">
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-2.5">
+                          <StatusDot status={c.health.status} dotOnly />
+                          <span className="truncate text-sm font-medium">{c.client.name}</span>
+                        </span>
+                        <span className="mt-0.5 line-clamp-2 block pl-4 text-xs text-muted-foreground">
+                          {c.health.reasons.join(' · ')}
+                        </span>
+                        {clientStock.length > 0 && (
+                          <StockWarningLine alerts={clientStock} className="pl-4" />
+                        )}
                       </span>
-                      <span className="mt-0.5 line-clamp-2 block pl-4 text-xs text-muted-foreground">
-                        {c.health.reasons.join(' · ')}
+                      <span className="hidden w-16 shrink-0 text-right text-sm tabular-nums sm:block">
+                        {primaryMetric(c)}
                       </span>
-                    </span>
-                    <span className="hidden w-16 shrink-0 text-right text-sm tabular-nums sm:block">
-                      {primaryMetric(c)}
-                    </span>
-                  </RowLink>
-                </li>
-              ))}
+                    </RowLink>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Section>

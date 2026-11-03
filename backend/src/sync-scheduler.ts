@@ -3,6 +3,7 @@ import { prisma } from './prisma.js';
 import { syncShopifyDailyMetricsFor, syncShopifyOrdersFor } from './shopify-resolvers.js';
 import { syncMetaInsightsFor } from './meta-resolvers.js';
 import { syncEmailReportsFor } from './services/email-reports.js';
+import { checkStockAlerts } from './services/stock-alerts.js';
 
 // Daily at 02:00 UTC unless SYNC_SCHEDULE overrides it; "off" disables scheduled syncing.
 const DEFAULT_SCHEDULE = '0 2 * * *';
@@ -51,7 +52,7 @@ async function runSync(only?: string[]) {
   const shopify = await prisma.integration.findMany({
     where: { ...scope, platform: 'shopify', enabled: true,
       shopifyCredential: { is: { encryptedAccessToken: { not: null } } } },
-    select: { id: true, sourceAccountId: true, sourceTimezone: true },
+    select: { id: true, clientId: true, sourceAccountId: true, sourceTimezone: true },
   });
   // Live Meta reads need a connection in the client's organization and a registered account currency.
   const meta = await prisma.integration.findMany({
@@ -84,6 +85,12 @@ async function runSync(only?: string[]) {
   }
   for (const integration of email) {
     await attempt(`${integration.platform} ${integration.sourceAccountId}`, () => syncEmailReportsFor(integration, SYNC_DAYS));
+  }
+  // Live inventory is read after the metric syncs, so the alerts use the same run's boundaries.
+  // A first sync checks only the clients of the stores it just connected.
+  if (!only || shopify.length) {
+    const clientIds = only ? [...new Set(shopify.map(integration => integration.clientId))] : undefined;
+    await attempt('stock alerts', () => checkStockAlerts(new Date(), { clientIds }));
   }
   console.log(`${only ? 'First sync' : 'Sync'} finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
 }

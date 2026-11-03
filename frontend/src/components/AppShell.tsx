@@ -102,17 +102,22 @@ function SettingsLink() {
   );
 }
 
-/** Clients that need attention or a warning in the same 30-day range the bell uses; only evaluated when signed in. */
+/** Clients that need attention, a warning, or have an open stock alert in the same 30-day range the bell uses. */
 function useAlertCount() {
   const { isLoggedIn } = useAuth();
-  const { items } = useClientsHealth('30d', { skip: !isLoggedIn });
+  const { items, stockAlerts } = useClientsHealth('30d', { skip: !isLoggedIn });
+  const stockClients = useMemo(
+    () => new Set(stockAlerts.filter((alert) => alert.resolvedAt == null).map((alert) => alert.clientId)),
+    [stockAlerts],
+  );
   return useMemo(
     () =>
       items.filter(
         (c) =>
-          !c.health.noData && (c.health.status === 'bad' || c.health.status === 'warn'),
+          stockClients.has(c.client.id) ||
+          (!c.health.noData && (c.health.status === 'bad' || c.health.status === 'warn')),
       ).length,
-    [items],
+    [items, stockClients],
   );
 }
 

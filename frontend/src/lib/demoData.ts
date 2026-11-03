@@ -4,8 +4,8 @@
 
 import type {
   AnalysisJob, AppSettings, Client, ClientNote, ClientOverview, ClientOverviewDay, ClientOverviewSummary,
-  ClientOverviewTotals, Dataset, Integration, MetaAdAccount, MetaAdsInsight, MetaConnection, Metric, Organization,
-  ShopifyInventoryPage, ShopifyOrder, ShopifySetup, ThresholdRules,
+  ClientOverviewTotals, Dataset, Integration, MetaAdAccount, MetaAdsInsight, MetaConnection, Metric, Notification, Organization,
+  ShopifyInventoryPage, ShopifyOrder, ShopifySetup, StockAlertRule, ThresholdRules,
 } from '@/types';
 
 const ORG_ID = 'demo-org';
@@ -80,9 +80,67 @@ function daysBetween(from: string, to: string): string[] {
 const rangeDays = (from: string, to: string, now: number) =>
   daysBetween(from, isoDay(Math.min(dayMs(to), dayMs(isoDay(now)))));
 
+/** The demo brand with a product below its stock threshold, and the sample default threshold. */
+const LOW_STOCK_BRAND = 'copperleaf-coffee';
+const DEMO_STOCK_THRESHOLD = 12;
+const DEMO_PRODUCT_THRESHOLD = 20;
+const DEMO_LOW_QUANTITY = 4;
+
 export const demoClients: Client[] = BRANDS.map(brand => ({
   id: brandId(brand), organizationId: ORG_ID, name: brand.name, reportingTimezone: brand.timezone,
+  // Only the brand whose inventory sits below the sample threshold carries an open alert.
+  openAlertCount: brand.slug === LOW_STOCK_BRAND ? 1 : 0,
 }));
+
+/** Low-stock rules for presentation mode: a client default and one product override. */
+export function demoStockAlertRules(clientId?: unknown): StockAlertRule[] {
+  const brand = brandFor(clientId) ?? BRANDS[0]!;
+  const day = (offset: number) => new Date(Date.now() - offset * DAY_MS).toISOString();
+  const rule = (name: string, productKey: string, thresholdUnits: number): StockAlertRule => ({
+    id: `demo-stock-rule-${brand.slug}-${name}`,
+    clientId: brandId(brand),
+    productKey,
+    thresholdUnits,
+    enabled: true,
+    createdAt: day(30),
+    updatedAt: day(4),
+  });
+  return [
+    rule('default', '', DEMO_STOCK_THRESHOLD),
+    rule('product', `demo-product-${brand.slug}-0`, DEMO_PRODUCT_THRESHOLD),
+  ];
+}
+
+/** Open low-stock alerts for presentation mode, matching the sample inventory exactly. */
+export function demoStockAlerts(clientId?: unknown, now = Date.now()): Notification[] {
+  const brands = clientId == null ? BRANDS : BRANDS.filter(brand => brandId(brand) === clientId);
+  return brands.filter(brand => brand.slug === LOW_STOCK_BRAND).map(brand => {
+    const low = demoInventory(shopifyId(brand)).items[0]!;
+    // The product override is the most specific rule that governs this variant.
+    const threshold = DEMO_PRODUCT_THRESHOLD;
+    const openedAt = new Date(now - 6 * 3_600_000).toISOString();
+    return {
+      id: `demo-stock-alert-${brand.slug}-0`,
+      clientId: brandId(brand),
+      clientName: brand.name,
+      severity: 'WARNING',
+      title: `Low stock: ${low.productTitle} — ${low.variantTitle}`,
+      message: `${DEMO_LOW_QUANTITY} left, below the ${threshold}-unit threshold`,
+      metricType: 'inventory',
+      metricKey: 'stock_units',
+      subjectKey: low.variantId,
+      currentValue: String(DEMO_LOW_QUANTITY),
+      previousValue: null,
+      thresholdValue: String(threshold),
+      valueScale: 0,
+      currency: null,
+      thresholdOperator: 'lt',
+      sourceAt: openedAt,
+      createdAt: openedAt,
+      resolvedAt: null,
+    } satisfies Notification;
+  });
+}
 
 function brandIntegrations(brand: Brand, index: number): Integration[] {
   const shared = { clientId: brandId(brand), sourceTimezone: brand.timezone, enabled: true, connectionStatus: 'connected' as const, installUrl: null };
@@ -300,7 +358,10 @@ export function demoInventory(integrationId: unknown): ShopifyInventoryPage {
   const items = brand.products.flatMap(([title], p) => ['Standard', 'Large'].map((variant, v) => ({
     productId: `demo-product-${brand.slug}-${p}`, productTitle: title, variantId: `demo-variant-${brand.slug}-${p}-${v}`,
     variantTitle: variant, sku: `${brand.slug.slice(0, 3).toUpperCase()}-${100 + p * 10 + v}`, tracked: true,
-    quantity: Math.floor(random() * (p === 1 ? 40 : 600)),
+    // The brand with a low-stock alert really is low in the sample inventory view.
+    quantity: p === 0 && v === 0 && brand.slug === LOW_STOCK_BRAND
+      ? DEMO_LOW_QUANTITY
+      : Math.floor(random() * (p === 1 ? 40 : 600)),
   })));
   return { items, nextCursor: null };
 }

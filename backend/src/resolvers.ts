@@ -4,6 +4,7 @@ import { metaQueries, metaMutations } from './meta-resolvers.js';
 import { emailMutations, emailQueries } from './email-resolvers.js';
 import { acceptInvite, accountByEmail, organizationQueries, organizationMutations, pendingInvite } from './organization-resolvers.js';
 import { notificationQueries, notificationMutations } from './notification-resolvers.js';
+import { stockAlertQueries, stockAlertMutations } from './stock-alert-resolvers.js';
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
 import { businessHealthQueries, businessHealthMutations } from './business-health-resolvers.js';
 import { GraphQLError } from 'graphql';
@@ -17,7 +18,7 @@ import {
 } from './auth.js';
 import type { Context } from './context.js';
 import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
-import { admin, badInput, emailRe } from './access.js';
+import { actor, admin, badInput, clientScope, emailRe } from './access.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
 
 function needAuth(ctx: Context): string {
@@ -47,8 +48,31 @@ async function issueAuth(userId: string, db: Pick<typeof prisma, 'refreshToken' 
 
 const REPLAY_GRACE_MS = 60_000;
 
+// Open-alert counts for the Client type. One grouped query per request answers every client row,
+// and the caller's client scope bounds it, so a row outside their authority counts as zero.
+const openAlertCounts = new WeakMap<Context, Promise<Map<string, number>>>();
+function openAlertCountFor(ctx: Context, clientId: string) {
+  let pending = openAlertCounts.get(ctx);
+  if (!pending) {
+    pending = (async () => {
+      const user = await actor(ctx);
+      const groups = await prisma.notification.groupBy({
+        by: ['clientId'],
+        where: { resolvedAt: null, client: clientScope(user) },
+        _count: { _all: true },
+      });
+      return new Map(groups.map(group => [group.clientId, group._count._all]));
+    })();
+    openAlertCounts.set(ctx, pending);
+  }
+  return pending.then(counts => counts.get(clientId) ?? 0);
+}
+
 export const resolvers = {
   Integration: integrationResolvers,
+  Client: {
+    openAlertCount: (parent: { id: string }, _: unknown, ctx: Context) => openAlertCountFor(ctx, parent.id),
+  },
   Query: {
     ...clientQueries,
     ...shopifyQueries,
@@ -58,6 +82,7 @@ export const resolvers = {
     ...settingsQueries,
     ...businessHealthQueries,
     ...notificationQueries,
+    ...stockAlertQueries,
     me: async (_: unknown, __: unknown, ctx: Context) => {
       if (!ctx.userId) return null;
       const u = await prisma.user.findUnique({ where: { id: ctx.userId } });
@@ -83,6 +108,7 @@ export const resolvers = {
     ...settingsMutations,
     ...businessHealthMutations,
     ...notificationMutations,
+    ...stockAlertMutations,
     signup: async (_: unknown, args: { email: string; password: string }) => {
       if (!emailRe.test(args.email)) throw new GraphQLError('Invalid email');
       if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
