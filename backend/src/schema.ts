@@ -249,7 +249,31 @@ export const typeDefs = /* GraphQL */ `
     costPerCheckout: Float
   }
   # Email-attributed revenue and orders, as decimal text in the account currency.
-  type EmailActivityStats { id: String! name: String revenue: String! orders: String! }
+  # recipients and clicks are null when the provider did not report them.
+  type EmailActivityStats {
+    id: String!
+    name: String
+    revenue: String!
+    orders: String!
+    recipients: String
+    clicks: String
+    # The stored row tagEmailActivity takes. Null until the sync has stored it.
+    activityId: ID
+    sentAt: String
+    # List and segment names (campaigns only), and /products/<handle> handles linked from the email.
+    audiences: [String!]!
+    linkHandles: [String!]!
+    # Guessed from the content; shown as suggestions until reviewed.
+    suggestedFormat: String
+    suggestedIntent: String
+    # Approved by a user. productIds are Shopify product GIDs.
+    format: String
+    intent: String
+    productIds: [String!]!
+    reviewed: Boolean!
+  }
+  input EmailTagInput { format: String intent: String productIds: [String!]! }
+  type ShopifyProduct { id: ID! title: String! handle: String! }
   type EmailPerformance {
     integrationId: ID!
     platform: String!
@@ -454,6 +478,8 @@ export const typeDefs = /* GraphQL */ `
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
     metaTodayInsights(integrationId: ID!): MetaDayStats!
     clientEmailPerformance(clientId: ID!): [EmailPerformance!]!
+    # Live from every Shopify store the client has connected, never stored.
+    clientShopifyProducts(clientId: ID!): [ShopifyProduct!]!
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
@@ -513,6 +539,8 @@ export const typeDefs = /* GraphQL */ `
     linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
     # Klaviyo or Omnisend: the private API key is write-only.
     connectEmailPlatform(clientId: ID!, platform: String!, apiKey: String!): Integration!
+    # Approves or changes the products and style of one email. Owners and admins only.
+    tagEmailActivity(activityId: ID!, input: EmailTagInput!): Boolean!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
     markNotificationRead(id: ID!, read: Boolean!): Notification!
     markAllNotificationsRead(filter: NotificationFilter): Int!

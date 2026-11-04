@@ -4,6 +4,7 @@ import { decryptSecret } from './secret-box.js';
 import { KLAVIYO_REVISION, type EmailPlatform } from './email-platforms.js';
 import { importMetrics, scaledDecimal, type MetricObservation } from './metric-import.js';
 import { addDays, closedDayRange, localMidnightInstant, storeDate } from './shopify-daily.js';
+import { guessStyle, productHandles } from './email-style.js';
 
 // Email-attributed revenue and orders from Klaviyo and Omnisend: daily totals for every
 // closed day in the window, plus one window total per campaign and per automation.
@@ -16,7 +17,12 @@ const MAX_RETRY_WAIT_S = 60;
 const labels: Record<EmailPlatform, string> = { klaviyo: 'Klaviyo', omnisend: 'Omnisend' };
 
 export type ActivityKind = 'campaign' | 'automation';
-export interface ActivityTotal { kind: ActivityKind; id: string; name?: string; revenue: bigint; orders: bigint }
+// recipients and clicks stay null when the provider does not report them.
+interface ActivityStats { revenue: bigint; orders: bigint; recipients?: bigint; clicks?: bigint }
+export interface ActivityTotal {
+  kind: ActivityKind; id: string; name?: string; revenue: bigint; orders: bigint;
+  recipients: bigint | null; clicks: bigint | null; messageIds: string[];
+}
 export interface EmailReport {
   // Every closed day in the window, scaled by 10^6.
   days: Map<string, { revenue: bigint; orders: bigint }>;
@@ -89,15 +95,21 @@ function emptyDays(since: string, until: string) {
   return days;
 }
 
-function addActivity(totals: Map<string, ActivityTotal>, kind: ActivityKind, id: unknown, revenue: bigint, orders: bigint, name?: unknown) {
+function addActivity(totals: Map<string, ActivityTotal>, kind: ActivityKind, id: unknown, stats: ActivityStats, name?: unknown, messageId?: unknown) {
   if (typeof id !== 'string' || !id) throw new Error(`Provider returned a ${kind} without an ID`);
   const key = kind + ':' + id;
-  const total = totals.get(key) ?? { kind, id, revenue: 0n, orders: 0n };
-  total.revenue += revenue;
-  total.orders += orders;
+  const total = totals.get(key) ?? { kind, id, revenue: 0n, orders: 0n, recipients: null, clicks: null, messageIds: [] };
+  total.revenue += stats.revenue;
+  total.orders += stats.orders;
+  if (stats.recipients != null) total.recipients = (total.recipients ?? 0n) + stats.recipients;
+  if (stats.clicks != null) total.clicks = (total.clicks ?? 0n) + stats.clicks;
   if (typeof name === 'string' && name) total.name = name;
+  if (typeof messageId === 'string' && messageId && !total.messageIds.includes(messageId)) total.messageIds.push(messageId);
   totals.set(key, total);
 }
+
+/** A count the provider may leave out: undefined (not zero) when missing. */
+const optionalCount = (value: unknown, what: string) => (value == null ? undefined : scaled(value, what));
 
 // ---- Klaviyo ----
 
@@ -171,7 +183,7 @@ export async function fetchKlaviyoReport(apiKey: string, timeZone: string, since
 
   // The offset is ignored: Klaviyo reads these in the account timezone, which is ours.
   const attributes = {
-    statistics: ['conversions', 'conversion_value'], conversion_metric_id: metricId,
+    statistics: ['conversions', 'conversion_value', 'recipients', 'clicks_unique'], conversion_metric_id: metricId,
     timeframe: { start: `${since}T00:00:00+00:00`, end: `${until}T23:59:59+00:00` },
     filter: 'equals(send_channel,"email")',
   };
@@ -179,36 +191,99 @@ export async function fetchKlaviyoReport(apiKey: string, timeZone: string, since
   const campaigns = await klaviyoValuesReport(apiKey, 'campaign', { data: { type: 'campaign-values-report', attributes: {
     ...attributes, group_by: ['campaign_id', 'campaign_message_id'],
   } } });
+  const stats = (statistics: Record<string, number | null>): ActivityStats => ({
+    revenue: scaled(statistics.conversion_value, 'revenue'), orders: scaled(statistics.conversions, 'order count'),
+    recipients: optionalCount(statistics.recipients, 'recipient count'), clicks: optionalCount(statistics.clicks_unique, 'click count'),
+  });
   for (const { groupings, statistics } of campaigns) {
-    addActivity(activities, 'campaign', groupings.campaign_id,
-      scaled(statistics.conversion_value, 'revenue'), scaled(statistics.conversions, 'order count'));
+    addActivity(activities, 'campaign', groupings.campaign_id, stats(statistics), undefined, groupings.campaign_message_id);
   }
   const flows = await klaviyoValuesReport(apiKey, 'flow', { data: { type: 'flow-values-report', attributes: {
     ...attributes, group_by: ['flow_id', 'flow_message_id', 'flow_name'],
   } } });
   for (const { groupings, statistics } of flows) {
-    addActivity(activities, 'automation', groupings.flow_id,
-      scaled(statistics.conversion_value, 'revenue'), scaled(statistics.conversions, 'order count'), groupings.flow_name);
+    addActivity(activities, 'automation', groupings.flow_id, stats(statistics), groupings.flow_name, groupings.flow_message_id);
   }
   return { days, activities: [...activities.values()] };
 }
 
-/** Campaign names by ID, 50 per request. */
-async function klaviyoCampaignNames(apiKey: string, ids: string[]): Promise<Map<string, string>> {
-  const names = new Map<string, string>();
+// Read once per email after its report numbers are stored. html is set only when the content was read.
+interface ActivityDetails { name?: string; sentAt?: string; audiences?: string[]; html?: string }
+
+/**
+ * Campaign name, earliest message send time and included list/segment IDs, 50 campaigns per request.
+ * Audiences and messages are separate resources since revision 2026-10-15, so they come back as includes.
+ */
+async function klaviyoCampaigns(apiKey: string, ids: string[]) {
+  const campaigns = new Map<string, { name?: string; sentAt?: string; audienceIds: string[] }>();
   for (let i = 0; i < ids.length; i += 50) {
-    const chunk = ids.slice(i, i + 50);
     const url = 'https://a.klaviyo.com/api/campaigns?' + new URLSearchParams({
-      filter: `any(id,${JSON.stringify(chunk)})`, 'fields[campaign]': 'definition.name', 'page[size]': '50',
+      filter: `any(id,${JSON.stringify(ids.slice(i, i + 50))})`, 'page[size]': '50',
+      include: 'campaign-audiences,campaign-messages', 'fields[campaign]': 'definition.name',
+      'fields[campaign-audience]': 'definition.included', 'fields[campaign-message]': 'definition.send_options.send_time',
     });
-    const page = await providerRequest<{ data: { id: string; attributes: { definition?: { name?: string }; name?: string } }[] }>(
-      'klaviyo', apiKey, url, { headers: klaviyoHeaders(apiKey), retries: 2 });
+    const page = await providerRequest<{
+      data: { id: string; attributes: { definition?: { name?: string }; name?: string }; relationships?: Record<string, { data?: { id: string }[] }> }[];
+      included?: { type: string; id: string; attributes: { definition?: { included?: string[]; send_options?: { send_time?: string | null } } } }[];
+    }>('klaviyo', apiKey, url, { headers: klaviyoHeaders(apiKey), retries: 2 });
+    const included = new Map((page.included ?? []).map(item => [item.type + ':' + item.id, item.attributes.definition]));
     for (const campaign of page.data) {
-      const name = campaign.attributes.definition?.name ?? campaign.attributes.name;
-      if (name) names.set(campaign.id, name);
+      // Relationships are named in the plural; included resources carry the singular type.
+      const related = (type: string) => (campaign.relationships?.[type + 's']?.data ?? []).map(ref => included.get(type + ':' + ref.id));
+      const sendTimes = related('campaign-message').map(message => message?.send_options?.send_time).filter((t): t is string => !!t).sort();
+      campaigns.set(campaign.id, {
+        name: campaign.attributes.definition?.name ?? campaign.attributes.name, sentAt: sendTimes[0],
+        audienceIds: related('campaign-audience').flatMap(audience => audience?.included ?? []),
+      });
+    }
+  }
+  return campaigns;
+}
+
+/** List and segment names by ID. Both endpoints return at most 10 per page. */
+async function klaviyoAudienceNames(apiKey: string, ids: string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  for (const [path, type] of [['lists', 'list'], ['segments', 'segment']]) {
+    for (let i = 0; i < ids.length; i += 10) {
+      const url = `https://a.klaviyo.com/api/${path}?` + new URLSearchParams({
+        filter: `any(id,${JSON.stringify(ids.slice(i, i + 10))})`, [`fields[${type}]`]: 'name',
+      });
+      const page = await providerRequest<{ data: { id: string; attributes: { name?: string } }[] }>(
+        'klaviyo', apiKey, url, { headers: klaviyoHeaders(apiKey), retries: 2 });
+      for (const item of page.data) if (item.attributes.name) names.set(item.id, item.attributes.name);
     }
   }
   return names;
+}
+
+/** One message's template HTML; empty when the message or its template no longer exists. */
+async function klaviyoMessageHtml(apiKey: string, kind: ActivityKind, messageId: string): Promise<string> {
+  const url = `https://a.klaviyo.com/api/${kind === 'campaign' ? 'campaign' : 'flow'}-messages/${encodeURIComponent(messageId)}/template?`
+    + new URLSearchParams({ 'fields[template]': 'html' });
+  try {
+    // Flow messages allow 3/s and 60/min: wait out a few 429s rather than give up.
+    const body = await providerRequest<{ data?: { attributes?: { html?: string | null } } | null }>(
+      'klaviyo', apiKey, url, { headers: klaviyoHeaders(apiKey), retries: 5 });
+    return body.data?.attributes?.html ?? '';
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('HTTP 404')) return '';
+    throw error;
+  }
+}
+
+async function klaviyoDetails(apiKey: string, pending: Pending[], messageIds: Map<string, string[]>) {
+  const details = new Map<string, ActivityDetails>();
+  const campaigns = await klaviyoCampaigns(apiKey, pending.filter(a => a.kind === 'campaign').map(a => a.sourceId));
+  const names = await klaviyoAudienceNames(apiKey, [...new Set([...campaigns.values()].flatMap(c => c.audienceIds))]);
+  for (const [id, campaign] of campaigns) {
+    details.set('campaign:' + id, { name: campaign.name, sentAt: campaign.sentAt, audiences: campaign.audienceIds.map(a => names.get(a) ?? a) });
+  }
+  await readContent(pending, details, async key => {
+    let html = '';
+    for (const messageId of messageIds.get(key) ?? []) html += await klaviyoMessageHtml(apiKey, key.split(':')[0] as ActivityKind, messageId);
+    return html;
+  });
+  return details;
 }
 
 // ---- Omnisend ----
@@ -240,7 +315,8 @@ export async function fetchOmnisendReport(apiKey: string, timeZone: string, sinc
     'omnisend', apiKey, 'https://api.omnisend.com/api/analytics/reports', {
       method: 'POST', headers: omnisendHeaders(apiKey), retries: 1, body: { queries: [
         { alias: 'daily', metrics, dimensions: [{ name: 'timestamp', granularity: 'day' }], dateRange, filters },
-        { alias: 'activities', metrics, dimensions: [{ name: 'marketingActivityType' }, { name: 'marketingActivityID' }], dateRange, filters },
+        { alias: 'activities', metrics: [...metrics, { name: 'sent' }, { name: 'clickedUnique' }],
+          dimensions: [{ name: 'marketingActivityType' }, { name: 'marketingActivityID' }], dateRange, filters },
       ] },
     });
   const report = (alias: string) => {
@@ -260,27 +336,92 @@ export async function fetchOmnisendReport(apiKey: string, timeZone: string, sinc
   for (const row of report('activities')) {
     const kind = row.marketingActivityType === 'Campaign' ? 'campaign' : row.marketingActivityType === 'Automation' ? 'automation' : null;
     if (!kind) continue;
-    addActivity(activities, kind, row.marketingActivityID,
-      scaled(row.attributedRevenue, 'revenue'), scaled(row.attributedOrders, 'order count'));
+    addActivity(activities, kind, row.marketingActivityID, {
+      revenue: scaled(row.attributedRevenue, 'revenue'), orders: scaled(row.attributedOrders, 'order count'),
+      recipients: optionalCount(row.sent, 'sent count'), clicks: optionalCount(row.clickedUnique, 'click count'),
+    });
   }
   return { days, activities: [...activities.values()] };
 }
 
-/** One name per request; a campaign or automation that no longer exists keeps its ID as its label. */
-async function omnisendName(apiKey: string, kind: ActivityKind, id: string): Promise<string | undefined> {
-  const url = `https://api.omnisend.com/api/${kind === 'campaign' ? 'campaigns' : 'automations'}/${encodeURIComponent(id)}`;
+/** A GET that returns undefined on 404, for campaigns, automations, segments or content deleted since they were sent. */
+async function omnisendGet<T>(apiKey: string, path: string): Promise<T | undefined> {
   try {
-    const body = await providerRequest<{ name?: string }>('omnisend', apiKey, url, { headers: omnisendHeaders(apiKey), retries: 2 });
-    return body.name || undefined;
+    return await providerRequest<T>('omnisend', apiKey, 'https://api.omnisend.com/api/' + path, { headers: omnisendHeaders(apiKey), retries: 2 });
   } catch (error) {
     if (error instanceof Error && error.message.includes('HTTP 404')) return undefined;
     throw error;
   }
 }
 
+/** Every content ID in a campaign (including A/B variants) or automation (including split branches). */
+function contentIds(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(contentIds);
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, item]) => (key === 'contentID' && typeof item === 'string' ? [item] : contentIds(item)));
+}
+
+/** Omnisend content is JSON sections, not HTML: links become anchors and image blocks become <img>, so the style rules can read it. */
+function contentAsHtml(value: unknown, key = ''): string {
+  if (typeof value === 'string') return key === 'link' || key === 'url' ? `<a href="${value}"></a>` : value + ' ';
+  if (Array.isArray(value)) return value.map(item => contentAsHtml(item)).join('');
+  if (!value || typeof value !== 'object') return '';
+  const object = value as Record<string, unknown>;
+  return (object.type === 'image' ? '<img>' : '') + Object.entries(object).map(([k, item]) => contentAsHtml(item, k)).join('');
+}
+
+async function omnisendDetails(apiKey: string, pending: Pending[]) {
+  const details = new Map<string, ActivityDetails>();
+  const bodies = new Map<string, unknown>();
+  const segmentNames = new Map<string, string>();
+  for (const activity of pending) {
+    const key = activity.kind + ':' + activity.sourceId;
+    const body = await omnisendGet<{ name?: string; startedAt?: string; sendingSettings?: { scheduledAt?: string }; audience?: { includedSegmentIDs?: string[] } }>(
+      apiKey, `${activity.kind === 'campaign' ? 'campaigns' : 'automations'}/${encodeURIComponent(activity.sourceId)}`);
+    if (!body) continue;
+    bodies.set(key, body);
+    const found: ActivityDetails = { name: body.name || undefined };
+    if (activity.kind === 'campaign') {
+      found.sentAt = body.startedAt ?? body.sendingSettings?.scheduledAt;
+      const ids = body.audience?.includedSegmentIDs ?? [];
+      for (const id of ids.filter(id => !segmentNames.has(id))) {
+        segmentNames.set(id, (await omnisendGet<{ name?: string }>(apiKey, 'segments/' + encodeURIComponent(id)))?.name || id);
+      }
+      // No included segment means the whole subscriber list.
+      found.audiences = ids.length ? ids.map(id => segmentNames.get(id)!) : ['All subscribers'];
+    }
+    details.set(key, found);
+  }
+  await readContent(pending.filter(a => bodies.has(a.kind + ':' + a.sourceId)), details, async key => {
+    let html = '';
+    for (const id of new Set(contentIds(bodies.get(key)))) html += contentAsHtml(await omnisendGet(apiKey, 'email-content/' + encodeURIComponent(id)));
+    return html;
+  });
+  return details;
+}
+
 // ---- Storage ----
 
 const OBSERVATIONS_PER_BATCH = 500;
+
+// Stored emails still missing a name, or whose content has not been read yet.
+interface Pending { kind: string; sourceId: string; contentCheckedAt: Date | null }
+
+/**
+ * Reads the content of each pending email not yet read. A failure (such as a key without
+ * template access, or a long rate limit) stops reading for this sync; the next sync carries on.
+ */
+async function readContent(pending: Pending[], details: Map<string, ActivityDetails>, read: (key: string) => Promise<string>) {
+  for (const activity of pending.filter(a => !a.contentCheckedAt)) {
+    const key = activity.kind + ':' + activity.sourceId;
+    try {
+      details.set(key, { ...details.get(key), html: await read(key) });
+    } catch (error) {
+      console.warn(`Email content not read: ${error instanceof Error ? error.message : error}`);
+      return;
+    }
+  }
+}
 
 /**
  * Pulls the last `days` closed days for one Klaviyo or Omnisend integration and stores them.
@@ -314,6 +455,8 @@ export async function syncEmailReportsFor(integration: EmailIntegration, days: n
     const attributionKey = `${activity.kind}:${activity.id}`;
     observations.push({ ...window, attributionKey, metricKey: 'email_revenue', value: decimalText(activity.revenue, SCALE), currency });
     observations.push({ ...window, attributionKey, metricKey: 'email_orders', value: decimalText(activity.orders, SCALE) });
+    if (activity.recipients != null) observations.push({ ...window, attributionKey, metricKey: 'email_recipients', value: decimalText(activity.recipients, SCALE) });
+    if (activity.clicks != null) observations.push({ ...window, attributionKey, metricKey: 'email_clicks', value: decimalText(activity.clicks, SCALE) });
   }
   let imported = 0;
   for (let i = 0; i < observations.length; i += OBSERVATIONS_PER_BATCH) {
@@ -321,30 +464,36 @@ export async function syncEmailReportsFor(integration: EmailIntegration, days: n
       platform, isMock: false, observations: observations.slice(i, i + OBSERVATIONS_PER_BATCH) })).imported;
   }
   const current = report.activities.map(activity => `${activity.kind}:${activity.id}`);
+  // Also drops rows from an earlier window length, which would otherwise double up.
   await prisma.metric.deleteMany({ where: { integrationId: integration.id, granularity: 'window', isMock: false,
-    attributionKey: { notIn: current } } });
+    OR: [{ attributionKey: { notIn: current } }, { sourceKey: { not: window.sourceKey } }] } });
 
-  // Names last, so a failed name lookup never costs the report request already spent.
+  // Names, send times, audiences and content last, so a failed lookup never costs the report request already spent.
   for (const activity of report.activities) {
     const where = { integrationId_kind_sourceId: { integrationId: integration.id, kind: activity.kind, sourceId: activity.id } };
     await prisma.emailActivity.upsert({ where, create: { ...where.integrationId_kind_sourceId, name: activity.name ?? null },
       update: activity.name ? { name: activity.name } : {} });
   }
-  const unnamed = await prisma.emailActivity.findMany({
-    where: { integrationId: integration.id, name: null, sourceId: { in: report.activities.map(a => a.id) } },
-    select: { kind: true, sourceId: true },
+  const pending = await prisma.emailActivity.findMany({
+    where: { integrationId: integration.id, sourceId: { in: report.activities.map(a => a.id) }, OR: [{ name: null }, { contentCheckedAt: null }] },
+    select: { kind: true, sourceId: true, contentCheckedAt: true },
   });
+  const details = platform === 'klaviyo'
+    ? await klaviyoDetails(apiKey, pending, new Map(report.activities.map(a => [a.kind + ':' + a.id, a.messageIds])))
+    : await omnisendDetails(apiKey, pending);
   let named = 0;
-  if (platform === 'klaviyo') {
-    const ids = unnamed.filter(a => a.kind === 'campaign').map(a => a.sourceId);
-    for (const [sourceId, name] of await klaviyoCampaignNames(apiKey, ids)) {
-      named += (await prisma.emailActivity.updateMany({ where: { integrationId: integration.id, kind: 'campaign', sourceId }, data: { name } })).count;
-    }
-  } else {
-    for (const activity of unnamed) {
-      const name = await omnisendName(apiKey, activity.kind as ActivityKind, activity.sourceId);
-      if (name) named += (await prisma.emailActivity.updateMany({ where: { integrationId: integration.id, kind: activity.kind, sourceId: activity.sourceId }, data: { name } })).count;
-    }
+  for (const [key, found] of details) {
+    const [kind, ...rest] = key.split(':');
+    const style = found.html ? guessStyle(found.html) : null;
+    const data = {
+      ...(found.name ? { name: found.name } : {}),
+      ...(found.sentAt ? { sentAt: new Date(found.sentAt) } : {}),
+      ...(found.audiences ? { audiences: JSON.stringify(found.audiences) } : {}),
+      ...(found.html != null ? { contentCheckedAt: new Date(), linkHandles: JSON.stringify(productHandles(found.html)) } : {}),
+      ...(style ? { suggestedFormat: style.format, suggestedIntent: style.intent } : {}),
+    };
+    await prisma.emailActivity.updateMany({ where: { integrationId: integration.id, kind, sourceId: rest.join(':') }, data });
+    if (found.name) named++;
   }
   return { days: report.days.size, campaigns: report.activities.filter(a => a.kind === 'campaign').length,
     automations: report.activities.filter(a => a.kind === 'automation').length, metricsImported: imported, namesFetched: named };

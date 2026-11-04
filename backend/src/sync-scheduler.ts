@@ -8,6 +8,8 @@ import { checkStockAlerts } from './services/stock-alerts.js';
 // Daily at 02:00 UTC unless SYNC_SCHEDULE overrides it; "off" disables scheduled syncing.
 const DEFAULT_SCHEDULE = '0 2 * * *';
 const SYNC_DAYS = 30;
+// Email insights compare sends across a year; the reports cover at most one year.
+const EMAIL_SYNC_DAYS = 365;
 
 let running: Promise<void> | null = null;
 let tail: Promise<void> = Promise.resolve();
@@ -84,7 +86,7 @@ async function runSync(only?: string[]) {
     await attempt(`meta ${integration.sourceAccountId}`, () => syncMetaInsightsFor(integration, SYNC_DAYS, false));
   }
   for (const integration of email) {
-    await attempt(`${integration.platform} ${integration.sourceAccountId}`, () => syncEmailReportsFor(integration, SYNC_DAYS));
+    await attempt(`${integration.platform} ${integration.sourceAccountId}`, () => syncEmailReportsFor(integration, EMAIL_SYNC_DAYS));
   }
   // Live inventory is read after the metric syncs, so the alerts use the same run's boundaries.
   // A first sync checks only the clients of the stores it just connected.
