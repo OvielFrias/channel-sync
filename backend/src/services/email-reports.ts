@@ -11,6 +11,9 @@ import { guessStyle, productHandles } from './email-style.js';
 // The key is read here, sent only in a header, and never logged or put in an error.
 
 export const OMNISEND_VERSION = '2026-03-15';
+// Omnisend analytics request limits (api-docs.omnisend.com/reference/reports, "Request limits").
+const DAILY_QUERY_DAYS = 60;
+const QUERIES_PER_REQUEST = 4;
 const SCALE = 6;
 // A 429 asking us to wait longer than this fails the integration for tonight instead.
 const MAX_RETRY_WAIT_S = 60;
@@ -304,31 +307,42 @@ function utcOffset(day: string, timeZone: string): string {
 }
 
 /**
- * One analytics request with two queries (the brand allows 55 a day): daily totals and one
- * row per campaign or automation. Omnisend groups these by the day a message was sent.
+ * Daily totals in 60-day queries plus one row per campaign or automation, four queries per
+ * analytics request (the brand allows 55 a day). Omnisend groups these by the day a message was sent.
  */
 export async function fetchOmnisendReport(apiKey: string, timeZone: string, since: string, until: string): Promise<EmailReport> {
   // Omnisend asks for one offset on both ends; it is taken at the end of the window.
   const offset = utcOffset(addDays(until, 1), timeZone);
-  const dateRange = { interval: 'custom', from: `${since}T00:00:00${offset}`, to: `${addDays(until, 1)}T00:00:00${offset}` };
+  const dateRange = (from: string, to: string) => ({ interval: 'custom', from: `${from}T00:00:00${offset}`, to: `${to}T00:00:00${offset}` });
   const metrics = [{ name: 'attributedRevenue' }, { name: 'attributedOrders' }];
   const filters = [{ name: 'messageChannel', operator: 'in', values: ['Email'] }];
-  const body = await providerRequest<{ reports: { alias: string; rows: Record<string, string | number | null>[] }[] }>(
-    'omnisend', apiKey, 'https://api.omnisend.com/api/analytics/reports', {
-      method: 'POST', headers: omnisendHeaders(apiKey), retries: 1, body: { queries: [
-        { alias: 'daily', metrics, dimensions: [{ name: 'timestamp', granularity: 'day' }], dateRange, filters },
-        { alias: 'activities', metrics: [...metrics, { name: 'sent' }, { name: 'clickedUnique' }],
-          dimensions: [{ name: 'marketingActivityType' }, { name: 'marketingActivityID' }], dateRange, filters },
-      ] },
+  // A day-granularity query may cover at most 60 days, so the daily totals are split into 60-day queries.
+  const dailyAliases: string[] = [];
+  const queries = [];
+  for (let from = since; from <= until; from = addDays(from, DAILY_QUERY_DAYS)) {
+    const to = addDays(from, DAILY_QUERY_DAYS) < addDays(until, 1) ? addDays(from, DAILY_QUERY_DAYS) : addDays(until, 1);
+    const alias = 'daily-' + dailyAliases.length;
+    dailyAliases.push(alias);
+    queries.push({ alias, metrics, dimensions: [{ name: 'timestamp', granularity: 'day' }], dateRange: dateRange(from, to), filters });
+  }
+  queries.push({ alias: 'activities', metrics: [...metrics, { name: 'sent' }, { name: 'clickedUnique' }],
+    dimensions: [{ name: 'marketingActivityType' }, { name: 'marketingActivityID' }], dateRange: dateRange(since, addDays(until, 1)), filters });
+  // At most 4 queries per request: a 365-day window takes 2 of the brand's 55 requests a day.
+  const reports: { alias: string; rows: Record<string, string | number | null>[] }[] = [];
+  for (let i = 0; i < queries.length; i += QUERIES_PER_REQUEST) {
+    const body = await providerRequest<{ reports: typeof reports }>('omnisend', apiKey, 'https://api.omnisend.com/api/analytics/reports', {
+      method: 'POST', headers: omnisendHeaders(apiKey), retries: 1, body: { queries: queries.slice(i, i + QUERIES_PER_REQUEST) },
     });
+    reports.push(...(body.reports ?? []));
+  }
   const report = (alias: string) => {
-    const found = body.reports?.find(r => r.alias === alias);
+    const found = reports.find(r => r.alias === alias);
     if (!found) throw new Error(`Omnisend did not return the ${alias} report`);
     return found.rows ?? [];
   };
 
   const days = emptyDays(since, until);
-  for (const row of report('daily')) {
+  for (const row of dailyAliases.flatMap(report)) {
     const totals = days.get(String(row.timestamp).slice(0, 10));
     if (!totals) continue;
     totals.revenue += scaled(row.attributedRevenue, 'revenue');

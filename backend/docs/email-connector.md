@@ -133,12 +133,14 @@ before the window).
 
 ### Omnisend
 
-One `POST /api/analytics/reports` request per brand per night, with two queries:
-`attributedRevenue` and `attributedOrders` by `timestamp` (day), and the same by
-`marketingActivityType` and `marketingActivityID`, both filtered to
-`messageChannel` Email over a custom range in the brand's UTC offset. The brand
-limit is 10 per minute and 55 per day, so this uses 1 of 55 (2 if a 429 is
-retried once). Startup runs also count, so each deploy uses one more.
+`POST /api/analytics/reports` with `attributedRevenue` and `attributedOrders` by
+`timestamp` (day), and the same by `marketingActivityType` and
+`marketingActivityID`, all filtered to `messageChannel` Email over a custom range
+in the brand's UTC offset. Omnisend allows at most 60 days in a day-granularity
+query and 4 queries per request, so the year of daily totals is split into seven
+60-day queries and the 365-day window takes two requests. The brand limit is 10
+per minute and 55 per day, so this uses 2 of 55 (more if a 429 is retried).
+Startup runs also count, so each deploy uses two more.
 
 Names come from `GET /api/campaigns/{id}` and `GET /api/automations/{id}` for
 IDs not seen before. The campaign response also gives the send time
