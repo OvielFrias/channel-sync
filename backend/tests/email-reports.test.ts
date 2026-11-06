@@ -460,6 +460,8 @@ test('owners and admins approve or change an email\'s tags; analysts and other o
     format: null, intent: null, productIds: [], reviewed: false,
   });
 
+  // A previously approved product can still be kept without a connected store.
+  await prisma.emailActivity.update({ where: { id: c1.activityId }, data: { productIds: '["gid://shopify/Product/7"]' } });
   const input = { format: 'designed', intent: 'launch', productIds: ['gid://shopify/Product/7', 'gid://shopify/Product/7'] };
   for (const user of ['analyst-a', 'owner-b']) {
     assert.equal((await request(TAG, user, { id: c1.activityId, input })).errors[0].extensions.code, 'FORBIDDEN');
@@ -483,6 +485,67 @@ test('Shopify products for tagging are readable by the client\'s readers only', 
   const PRODUCTS = 'query($c: ID!) { clientShopifyProducts(clientId: $c) { id title handle } }';
   assert.deepEqual((await request(PRODUCTS, 'owner-a', { c: 'client-plain' })).data.clientShopifyProducts, []);
   assert.equal((await request(PRODUCTS, 'owner-b', { c: 'client-a' })).errors[0].extensions.code, 'FORBIDDEN');
+});
+
+test('reject another store’s product without changing the email or contacting that store', async () => {
+  const products = 'query($c: ID!) { clientShopifyProducts(clientId: $c) { id title handle } }';
+  const own = { id: 'gid://shopify/Product/101', title: 'Mug', handle: 'mug' };
+  const foreign = { id: 'gid://shopify/Product/202', title: 'Private kettle', handle: 'private-kettle' };
+  await prisma.client.create({ data: { id: 'client-b', name: 'B', organizationId: 'org-b', reportingTimezone: 'UTC' } });
+  for (const client of ['client-a', 'client-b']) {
+    await prisma.integration.create({ data: {
+      clientId: client, platform: 'shopify', sourceAccountId: client + '.myshopify.com', sourceTimezone: 'UTC',
+      shopifyCredential: { create: { encryptedAccessToken: encryptSecret('test-token') } },
+    } });
+  }
+  const hosts: string[] = [];
+  let beforeStoreReply = async () => {};
+  globalThis.fetch = async (url, init) => {
+    const host = new URL(String(url)).hostname;
+    if (host === 'offline.myshopify.com') {
+      hosts.push(host);
+      return new Response(null, { status: 503 });
+    }
+    assert.ok(['client-a.myshopify.com', 'client-b.myshopify.com'].includes(host));
+    const nodes = [host === 'client-a.myshopify.com' ? own : foreign];
+    hosts.push(host);
+    const { variables } = JSON.parse(String(init?.body));
+    if (variables.ids) {
+      await beforeStoreReply();
+      return Response.json({ data: { nodes: variables.ids.map((id: string) => nodes.find(product => product.id === id) ?? null) } });
+    }
+    return Response.json({ data: { products: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } });
+  };
+  assert.deepEqual((await request(products, 'owner-b', { c: 'client-b' })).data.clientShopifyProducts, [foreign]);
+  hosts.length = 0;
+  const email = await prisma.emailActivity.create({ data: { integrationId: klaviyo.id, kind: 'campaign', sourceId: 'tag-check' } });
+  const tag = (productIds: string[]) => request(TAG, 'owner-a', { id: email.id, input: { productIds } });
+  assert.equal((await tag([own.id])).data.tagEmailActivity, true);
+  const saved = await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } });
+  assert.equal(saved.productIds, JSON.stringify([own.id]));
+  assert.equal((await tag([own.id, foreign.id])).errors[0].extensions.code, 'BAD_USER_INPUT');
+  assert.deepEqual(await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } }), saved);
+  assert.deepEqual((await request(products, 'owner-a', { c: 'client-a' })).data.clientShopifyProducts, [own]);
+  assert.equal((await request(products, 'owner-a', { c: 'client-b' })).errors[0].extensions.code, 'FORBIDDEN');
+  assert.ok(hosts.every(host => host === 'client-a.myshopify.com'));
+  await prisma.integration.create({ data: {
+    id: '000-offline', clientId: 'client-a', platform: 'shopify', sourceAccountId: 'offline.myshopify.com', sourceTimezone: 'UTC',
+    shopifyCredential: { create: { encryptedAccessToken: encryptSecret('test-token') } },
+  } });
+  assert.equal((await tag([])).data.tagEmailActivity, true);
+  hosts.length = 0;
+  assert.equal((await tag([own.id])).data.tagEmailActivity, true);
+  assert.deepEqual(hosts, ['offline.myshopify.com', 'client-a.myshopify.com']);
+  assert.equal((await tag([])).data.tagEmailActivity, true);
+  beforeStoreReply = async () => {
+    await prisma.emailActivity.update({ where: { id: email.id }, data: { productIds: null } });
+  };
+  assert.match((await tag([own.id])).errors[0].message, /Email tags changed/);
+  beforeStoreReply = async () => {
+    await prisma.integration.updateMany({ where: { sourceAccountId: 'client-a.myshopify.com' }, data: { enabled: false } });
+  };
+  assert.match((await tag([own.id])).errors[0].message, /Connected stores changed/);
+  assert.equal((await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } })).productIds, null);
 });
 
 test('deleting an email integration removes its metrics and campaign names', async () => {

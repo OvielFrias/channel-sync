@@ -7,6 +7,7 @@ import { emailPlatform, emailPlatforms, fetchEmailAccount, saveEmailAccount } fr
 import { EMAIL_FORMATS, EMAIL_INTENTS } from './services/email-style.js';
 import { addDays, closedDayRange, storeDate } from './services/shopify-daily.js';
 import { startFirstSync } from './sync-scheduler.js';
+import { shopifyGraphql } from './services/shopify-orders.js';
 
 const EMAIL_METRICS = ['email_revenue', 'email_orders'];
 const WINDOW_METRICS = [...EMAIL_METRICS, 'email_recipients', 'email_clicks'];
@@ -134,22 +135,60 @@ export const emailMutations = {
     return integration;
   },
   // Saving marks the email reviewed, so its suggestions stop showing.
-  tagEmailActivity: (_: unknown, args: { activityId: string; input: { format?: string | null; intent?: string | null; productIds: string[] } }, ctx: Context) =>
-    prisma.$transaction(async db => {
-      const user = await actor(ctx, db);
-      const activity = await db.emailActivity.findFirst({
-        where: { id: args.activityId, integration: { client: managedClientScope(user) } }, select: { id: true },
+  tagEmailActivity: async (_: unknown, args: { activityId: string; input: { format?: string | null; intent?: string | null; productIds: string[] } }, ctx: Context) => {
+    const user = await actor(ctx);
+    const activity = await prisma.emailActivity.findFirst({
+      where: { id: args.activityId, integration: { client: managedClientScope(user) } },
+      select: { id: true, productIds: true, integration: { select: { clientId: true } } },
+    });
+    if (!activity) return forbidden();
+    const { format, intent, productIds } = args.input;
+    if (format != null && !(EMAIL_FORMATS as readonly string[]).includes(format)) return badInput('Unknown email format');
+    if (intent != null && !(EMAIL_INTENTS as readonly string[]).includes(intent)) return badInput('Unknown email intent');
+    if (productIds.length > 50 || productIds.some(id => !/^gid:\/\/shopify\/Product\/\d+$/.test(id))) {
+      return badInput('productIds must be at most 50 Shopify product IDs');
+    }
+    const clientId = activity.integration.clientId;
+    const ids = [...new Set(productIds)];
+    const existing = new Set(jsonList(activity.productIds));
+    const pending = new Set(ids.filter(id => !existing.has(id)));
+    const confirmed: { id: string; sourceAccountId: string }[] = [];
+    if (pending.size) {
+      let unavailable = false;
+      const stores = await prisma.integration.findMany({
+        where: { clientId, platform: 'shopify', enabled: true, shopifyCredential: { isNot: null } },
+        select: { id: true, sourceAccountId: true }, orderBy: { id: 'asc' },
       });
-      if (!activity) return forbidden();
-      const { format, intent, productIds } = args.input;
-      if (format != null && !(EMAIL_FORMATS as readonly string[]).includes(format)) return badInput('Unknown email format');
-      if (intent != null && !(EMAIL_INTENTS as readonly string[]).includes(intent)) return badInput('Unknown email intent');
-      if (productIds.length > 50 || productIds.some(id => !/^gid:\/\/shopify\/Product\/\d+$/.test(id))) {
-        return badInput('productIds must be at most 50 Shopify product IDs');
+      for (const store of stores) {
+        let nodes;
+        try {
+          ({ nodes } = await shopifyGraphql<{ nodes: ({ id: string } | null)[] }>(store.id,
+          'query TagProducts($ids: [ID!]!) { nodes(ids: $ids) { ... on Product { id } } }', { ids: [...pending] },
+            { clientId, sourceAccountId: store.sourceAccountId, enabled: true, platform: 'shopify' }));
+        } catch {
+          unavailable = true;
+          continue;
+        }
+        const before = pending.size;
+        for (const node of nodes) if (node?.id) pending.delete(node.id);
+        if (before !== pending.size) confirmed.push(store);
+        if (!pending.size) break;
       }
-      await db.emailActivity.update({ where: { id: activity.id }, data: {
-        format: format ?? null, intent: intent ?? null, productIds: JSON.stringify([...new Set(productIds)]), reviewedAt: new Date(),
-      } });
+      if (pending.size && unavailable) throw new Error('Could not verify products with Shopify. Retry the edit.');
+      if (pending.size) return badInput('Select products from this client’s connected stores');
+    }
+    return prisma.$transaction(async db => {
+      await managedClient(ctx, clientId, db);
+      const validStores = confirmed.length && await db.integration.count({
+        where: { OR: confirmed, clientId, enabled: true, platform: 'shopify' },
+      });
+      if (validStores !== confirmed.length) return badInput('Connected stores changed. Retry the edit.');
+      const saved = await db.emailActivity.updateMany({
+        where: { id: activity.id, integration: { clientId }, productIds: activity.productIds },
+        data: { format: format ?? null, intent: intent ?? null, productIds: JSON.stringify(ids), reviewedAt: new Date() },
+      });
+      if (!saved.count) return badInput('Email tags changed. Retry the edit.');
       return true;
-    }),
+    });
+  },
 };
