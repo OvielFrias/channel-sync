@@ -480,6 +480,8 @@ export const typeDefs = /* GraphQL */ `
     clientEmailPerformance(clientId: ID!): [EmailPerformance!]!
     # Live from every Shopify store the client has connected, never stored.
     clientShopifyProducts(clientId: ID!): [ShopifyProduct!]!
+    # One email's stored content for its preview, or null when it has not been read.
+    emailActivityContent(activityId: ID!): String
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!

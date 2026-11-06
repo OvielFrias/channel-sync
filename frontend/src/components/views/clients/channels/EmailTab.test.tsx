@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET_CLIENT_EMAIL_PERFORMANCE, GET_CLIENT_SHOPIFY_PRODUCTS } from '@/lib/graphql';
+import { GET_CLIENT_EMAIL_PERFORMANCE, GET_CLIENT_SHOPIFY_PRODUCTS, GET_EMAIL_ACTIVITY_CONTENT } from '@/lib/graphql';
 import type { EmailActivityStats, EmailPerformance, ShopifyProduct } from '@/types';
 import { EmailTab } from './EmailTab';
 
@@ -63,6 +63,7 @@ beforeEach(() => {
   mockUseQuery.mockImplementation((query: unknown) => {
     if (query === GET_CLIENT_EMAIL_PERFORMANCE) return { data: { clientEmailPerformance: accounts }, loading: false, error: undefined };
     if (query === GET_CLIENT_SHOPIFY_PRODUCTS) return { data: { clientShopifyProducts: products }, loading: false, error: undefined };
+    if (query === GET_EMAIL_ACTIVITY_CONTENT) return { data: { emailActivityContent: '<p>20% off the blue mug</p>' }, loading: false, error: undefined };
     throw new Error('Unexpected query');
   });
 });
@@ -79,11 +80,11 @@ describe('EmailTab', () => {
     const [campaigns, automations] = screen.getAllByRole('table');
     const campaignRows = within(campaigns).getAllByRole('row').slice(1);
     expect(campaignRows.map((row) => row.textContent)).toEqual([
-      'October SaleOct 2, 2026VIP, NewsletterBlue MugDesignedOffersuggested$900.0018', 'C2—$0.000',
+      'October SaleOct 2, 2026VIP, NewsletterBlue MugDesignedOffersuggested$900.0018', 'C2$0.000',
     ]);
     expect(screen.getByRole('heading', { name: 'Automations (flows)' })).toBeInTheDocument();
     const automationRows = within(automations).getAllByRole('row').slice(1);
-    expect(automationRows.map((row) => row.textContent)).toEqual(['WelcomePlain textStory$500.5010', 'Abandoned Cart—$120.003']);
+    expect(automationRows.map((row) => row.textContent)).toEqual(['WelcomePlain textStory$500.5010', 'Abandoned Cart$120.003']);
   });
 
   it('shows each account, its own currency, and an unsynced account without numbers', () => {
@@ -101,10 +102,17 @@ describe('EmailTab', () => {
     expect(screen.getByText(/Not synced yet/)).toBeInTheDocument();
   });
 
-  it('approves the suggested products and style for an email', async () => {
+  it('shows the email next to its suggested tags and approves them', async () => {
     mockTag.mockResolvedValue({ data: { tagEmailActivity: true } });
     render(<EmailTab clientId="client-1" />);
-    await userEvent.click(screen.getByTitle('Suggested from the email content. Click to review.'));
+    // The email's name opens it in a modal; the Tags column only shows the tags.
+    await userEvent.click(screen.getByRole('button', { name: 'October Sale' }));
+    expect(screen.getByRole('dialog', { name: 'October Sale' })).toBeInTheDocument();
+    expect(mockUseQuery).toHaveBeenCalledWith(GET_EMAIL_ACTIVITY_CONTENT, { variables: { activityId: 'act-1' } });
+    const preview = screen.getByTitle('Email: October Sale');
+    expect(preview).toHaveAttribute('srcdoc', '<p>20% off the blue mug</p>');
+    // An empty sandbox: nothing in the email can run scripts or reach the app.
+    expect(preview).toHaveAttribute('sandbox', '');
     expect(screen.getByLabelText('Blue Mug')).toBeChecked();
     expect(screen.getByLabelText('Tea Set')).not.toBeChecked();
     await userEvent.selectOptions(screen.getByLabelText('Intent'), 'launch');

@@ -209,6 +209,7 @@ export async function fetchKlaviyoReport(apiKey: string, timeZone: string, since
 
 // Read once per email after its report numbers are stored. html is set only when the content was read.
 interface ActivityDetails { name?: string; sentAt?: string; audiences?: string[]; html?: string }
+const MESSAGE_SEPARATOR = '\n<hr style="margin:32px 0">\n';
 
 /**
  * Campaign name, earliest message send time and included list/segment IDs, 50 campaigns per request.
@@ -279,9 +280,10 @@ async function klaviyoDetails(apiKey: string, pending: Pending[], messageIds: Ma
     details.set('campaign:' + id, { name: campaign.name, sentAt: campaign.sentAt, audiences: campaign.audienceIds.map(a => names.get(a) ?? a) });
   }
   await readContent(pending, details, async key => {
-    let html = '';
-    for (const messageId of messageIds.get(key) ?? []) html += await klaviyoMessageHtml(apiKey, key.split(':')[0] as ActivityKind, messageId);
-    return html;
+    const parts: string[] = [];
+    for (const messageId of messageIds.get(key) ?? []) parts.push(await klaviyoMessageHtml(apiKey, key.split(':')[0] as ActivityKind, messageId));
+    // A flow (or an A/B campaign) has several messages; the preview shows them one after another.
+    return parts.filter(Boolean).join(MESSAGE_SEPARATOR);
   });
   return details;
 }
@@ -361,13 +363,21 @@ function contentIds(value: unknown): string[] {
   return Object.entries(value).flatMap(([key, item]) => (key === 'contentID' && typeof item === 'string' ? [item] : contentIds(item)));
 }
 
-/** Omnisend content is JSON sections, not HTML: links become anchors and image blocks become <img>, so the style rules can read it. */
+const escapeHtml = (text: string) => text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+/**
+ * Omnisend content is JSON sections, not HTML. Links become anchors and image blocks become <img>,
+ * so the style rules can read it and the preview shows a rough text-and-links version.
+ */
 function contentAsHtml(value: unknown, key = ''): string {
-  if (typeof value === 'string') return key === 'link' || key === 'url' ? `<a href="${value}"></a>` : value + ' ';
+  if (typeof value === 'string') {
+    return key === 'link' || key === 'url' ? `<p><a href="${escapeHtml(value)}">${escapeHtml(value)}</a></p>` : value + ' ';
+  }
   if (Array.isArray(value)) return value.map(item => contentAsHtml(item)).join('');
   if (!value || typeof value !== 'object') return '';
   const object = value as Record<string, unknown>;
-  return (object.type === 'image' ? '<img>' : '') + Object.entries(object).map(([k, item]) => contentAsHtml(item, k)).join('');
+  const image = object.type === 'image' ? `<img src="${typeof object.url === 'string' ? escapeHtml(object.url) : ''}" style="max-width:100%">` : '';
+  return image + Object.entries(object).map(([k, item]) => contentAsHtml(item, k)).join('');
 }
 
 async function omnisendDetails(apiKey: string, pending: Pending[]) {
@@ -393,9 +403,9 @@ async function omnisendDetails(apiKey: string, pending: Pending[]) {
     details.set(key, found);
   }
   await readContent(pending.filter(a => bodies.has(a.kind + ':' + a.sourceId)), details, async key => {
-    let html = '';
-    for (const id of new Set(contentIds(bodies.get(key)))) html += contentAsHtml(await omnisendGet(apiKey, 'email-content/' + encodeURIComponent(id)));
-    return html;
+    const parts: string[] = [];
+    for (const id of new Set(contentIds(bodies.get(key)))) parts.push(contentAsHtml(await omnisendGet(apiKey, 'email-content/' + encodeURIComponent(id))));
+    return parts.filter(Boolean).join(MESSAGE_SEPARATOR);
   });
   return details;
 }
@@ -489,7 +499,7 @@ export async function syncEmailReportsFor(integration: EmailIntegration, days: n
       ...(found.name ? { name: found.name } : {}),
       ...(found.sentAt ? { sentAt: new Date(found.sentAt) } : {}),
       ...(found.audiences ? { audiences: JSON.stringify(found.audiences) } : {}),
-      ...(found.html != null ? { contentCheckedAt: new Date(), linkHandles: JSON.stringify(productHandles(found.html)) } : {}),
+      ...(found.html != null ? { contentCheckedAt: new Date(), contentHtml: found.html || null, linkHandles: JSON.stringify(productHandles(found.html)) } : {}),
       ...(style ? { suggestedFormat: style.format, suggestedIntent: style.intent } : {}),
     };
     await prisma.emailActivity.updateMany({ where: { integrationId: integration.id, kind, sourceId: rest.join(':') }, data });

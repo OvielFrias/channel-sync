@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { formatMoney, platformLabel } from './channel-utils';
 import { StatusNote } from './shared';
 import { EmailInsights } from './EmailInsights';
-import { EmailTagEditor } from './EmailTagEditor';
+import { EmailTagEditor, EmailTags } from './EmailTagEditor';
 
 function shortDate(day: string) {
   return new Date(day + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
@@ -38,11 +38,11 @@ function ActivityTable({ title, rows, currency, empty, products }: {
             {rows.map((row) => (
               <TableRow key={row.id}>
                 <TableCell className="max-w-[28rem] truncate" title={row.name ?? row.id}>
-                  {row.name ?? <span className="font-mono text-xs text-muted-foreground">{row.id}</span>}
+                  <EmailTagEditor row={row} products={products} />
                 </TableCell>
                 <TableCell className="whitespace-nowrap">{row.sentAt ? shortDate(row.sentAt.slice(0, 10)) : ''}</TableCell>
                 <TableCell className="max-w-[12rem] truncate" title={row.audiences.join(', ')}>{row.audiences.join(', ')}</TableCell>
-                <TableCell><EmailTagEditor row={row} products={products} /></TableCell>
+                <TableCell><EmailTags row={row} products={products} /></TableCell>
                 <TableCell className="text-right tabular-nums">{formatMoney(row.revenue, currency)}</TableCell>
                 <TableCell className="text-right tabular-nums">{formatConversions(Number(row.orders))}</TableCell>
               </TableRow>

@@ -236,6 +236,8 @@ model EmailActivity {
   linkHandles   String?
   // Set once the email content has been read, so it is fetched only once.
   contentCheckedAt DateTime?
+  // The content as read, for the preview shown while tagging. Omnisend's is a text-and-links rendering.
+  contentHtml   String?
   // Style guessed from the content, and the tags a user approved (see services/email-style.ts).
   suggestedFormat String?
   suggestedIntent String?

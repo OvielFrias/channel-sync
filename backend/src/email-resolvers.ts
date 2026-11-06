@@ -104,6 +104,15 @@ export const emailQueries = {
     });
     return Promise.all(integrations.map(storedEmailPerformance));
   },
+  // Read on its own so the list query stays small. Same access rule as clientEmailPerformance.
+  emailActivityContent: async (_: unknown, args: { activityId: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const activity = await prisma.emailActivity.findFirst({
+      where: { id: args.activityId, integration: { client: clientScope(user) } }, select: { contentHtml: true },
+    });
+    if (!activity) return forbidden();
+    return activity.contentHtml;
+  },
 };
 
 export const emailMutations = {
