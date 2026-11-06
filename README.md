@@ -140,6 +140,8 @@ see [SELF_HOSTING.md](SELF_HOSTING.md).
 The prototype UI provides dedicated screens to verify all backend connectors, stubs, and models:
 
 1. **Multi-Client Overview (`/`)**
+   - Investigation queue: one entry per client with breached values and thresholds, spend exposure, latest data age, data cautions, and a deterministic next check. Performance severity comes first, followed by data-only checks; each severity groups by currency and ranks by spend within that currency (unknown/mixed currencies last, then name/ID ties). Spend is exposure, not estimated loss.
+   - Investigation links retain the selected 7/30/90-day range and focus in the URL. The client overview highlights the triggering MER or CPA metric, repeats the evidence and next check, and links back to the same portfolio range. Old links explain when the selected rule no longer breaches current data or thresholds.
    - KPI strip: Aggregate Ad Spend, Blended Store Revenue, Blended ROAS, Clients Requiring Attention.
    - Client Portfolio Health grid: Live status pills (`STABLE`, `ACTION NEEDED`, `STOCK WARNING`).
    - Cross-Platform Performance Overlay: Interactive Recharts chart comparing Meta ad spend against Shopify revenue.

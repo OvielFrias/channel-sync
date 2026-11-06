@@ -1,10 +1,8 @@
-import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { cn, formatCurrency } from '@/lib/utils';
 import { useClientsHealth } from '@/lib/use-clients-health';
 import { parseRangePreset, type DateRangePreset } from '@/lib/date-range';
 import { formatAgo, isStale } from '@/lib/relative-time';
-import type { ClientHealthItem } from '@/lib/client-health';
 import { useRules } from '@/context/RulesContext';
 import { navigate, replaceNavigate } from '@/lib/router';
 import { ROUTES } from '@/lib/routes';
@@ -28,6 +26,7 @@ import {
 } from '@/components/ui/table';
 import { PortfolioMix } from '@/components/PortfolioMix';
 import { DataHealth } from '@/components/DataHealth';
+import { InvestigationQueue } from '@/components/InvestigationQueue';
 
 const STATUS_ORDER = { bad: 0, warn: 1, stable: 2 } as const;
 
@@ -44,17 +43,6 @@ function subscribeToUrl(listener: () => void) {
 
 function getSearchSnapshot() {
   return window.location.search;
-}
-
-/** The breaching figure shown right-aligned on a "needs attention" row. */
-function primaryMetric(item: ClientHealthItem) {
-  if (item.health.breaches.cpa && item.summary.totals.blendedCpa != null) {
-    return formatCurrency(item.summary.totals.blendedCpa, 2);
-  }
-  if (item.summary.totals.mer != null) {
-    return `${item.summary.totals.mer.toFixed(2)}x`;
-  }
-  return '—';
 }
 
 /** Metric value, tinted when it breaches a rule. */
@@ -76,29 +64,6 @@ function Metric({
     >
       {value}
     </span>
-  );
-}
-
-function RowLink({
-  href,
-  children,
-  className,
-}: {
-  href: string;
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <Link
-      href={href}
-      className={
-        '-mx-2 flex items-center gap-3 rounded-md px-2 transition-colors hover:bg-muted/50 ' +
-        (className ?? '')
-      }
-    >
-      {children}
-      <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-    </Link>
   );
 }
 
@@ -155,15 +120,6 @@ export function OverviewView() {
   const blendedCpa = totalOrders > 0 ? totalSpend / totalOrders : null;
   const prevBlendedCpa = prevTotalOrders > 0 ? prevTotalSpend / prevTotalOrders : null;
 
-  const attention = useMemo(
-    () =>
-      items
-        .filter((c) => c.health.status !== 'stable')
-        .sort((a, b) => STATUS_ORDER[a.health.status] - STATUS_ORDER[b.health.status]),
-    [items],
-  );
-
-  const attentionCount = attention.length;
   const sortedItems = useMemo(
     () =>
       [...items].sort((a, b) => {
@@ -222,7 +178,6 @@ export function OverviewView() {
   }
 
   const clientWord = items.length === 1 ? 'client' : 'clients';
-  const allClientsHaveData = items.every((c) => !c.health.noData);
 
   return (
     <Page>
@@ -296,61 +251,12 @@ export function OverviewView() {
           </>
         }
       >
-        <Section
-          title={
-            <span className="flex items-center gap-2">
-              Needs attention
-              {attentionCount > 0 && (
-                <span className="rounded-full bg-destructive/10 px-1.5 text-xs font-medium tabular-nums text-destructive">
-                  {attentionCount}
-                </span>
-              )}
-            </span>
-          }
-          description={`Checked against your rules: MER floor ${rules.merFloor}x · MER drop ${rules.roasDrop}% · CPA ceiling ${formatCurrency(rules.cpaCeiling)}`}
-          action={
-            <Link href={ROUTES.alerts} className="text-sm text-muted-foreground transition-colors hover:text-foreground">
-              Edit rules
-            </Link>
-          }
-          contentClassName="lg:max-h-52 lg:overflow-y-auto [scrollbar-width:thin]"
-        >
-          {attentionCount === 0 ? (
-            <p className="flex items-center gap-2.5 py-2 text-sm">
-              <StatusDot status="stable" dotOnly />
-              {!allClientsHaveData
-                ? 'All clients with data are on track.'
-                : items.length === 1
-                  ? 'Your client is on track.'
-                  : `All ${items.length} clients are on track.`}
-            </p>
-          ) : (
-            <ul className="divide-y">
-              {attention.map((c) => (
-                <li key={c.client.id}>
-                  <RowLink href={ROUTES.clientDetail(c.client.id)} className="gap-3 py-2">
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-2.5">
-                        <StatusDot status={c.health.status} dotOnly />
-                        <span className="truncate text-sm font-medium">{c.client.name}</span>
-                      </span>
-                      <span className="mt-0.5 line-clamp-2 block pl-4 text-xs text-muted-foreground">
-                        {c.health.reasons.join(' · ')}
-                      </span>
-                    </span>
-                    <span className="hidden w-16 shrink-0 text-right text-sm tabular-nums sm:block">
-                      {primaryMetric(c)}
-                    </span>
-                  </RowLink>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
+        <InvestigationQueue items={items} rules={rules} range={activeRange} />
 
         <Section
           title="Clients"
           fill
+          className="lg:flex-1"
           action={
             <Link href="/clients" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
               View all

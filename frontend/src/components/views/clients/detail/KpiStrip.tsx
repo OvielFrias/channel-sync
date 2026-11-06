@@ -4,10 +4,12 @@ import type { ClientOverview } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { StatStrip, type StatStripItem } from '@/components/ui/stat-strip';
 import { Delta, calcDelta } from '@/components/ui/delta';
+import type { InvestigationFocus } from '@/lib/investigations';
 
 export interface KpiStripProps {
   overview: ClientOverview;
   onConnectPlatform?: () => void;
+  investigationFocus?: InvestigationFocus | null;
 }
 
 function ConnectHint({ label, onConnect }: { label: string; onConnect?: () => void }) {
@@ -25,7 +27,7 @@ function ConnectHint({ label, onConnect }: { label: string; onConnect?: () => vo
   return <span className="text-xs font-normal text-muted-foreground">{label}</span>;
 }
 
-export function KpiStrip({ overview, onConnectPlatform }: KpiStripProps) {
+export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: KpiStripProps) {
   const { totals, previousTotals, hasShopify, hasMeta, isMock, mixedCurrency } = overview;
 
   // Deltas
@@ -57,6 +59,7 @@ export function KpiStrip({ overview, onConnectPlatform }: KpiStripProps) {
     },
     {
       label: 'MER',
+      highlighted: investigationFocus === 'mer' || investigationFocus === 'merDrop',
       value: !hasShopify ? (
         <ConnectHint label="Connect Shopify" onConnect={onConnectPlatform} />
       ) : !hasMeta ? (
@@ -85,6 +88,7 @@ export function KpiStrip({ overview, onConnectPlatform }: KpiStripProps) {
     {
       // Blended CPA needs spend and orders, so name whichever side is missing.
       label: 'Blended CPA',
+      highlighted: investigationFocus === 'cpa',
       value: !hasMeta ? (
         <ConnectHint label="Connect Meta" onConnect={onConnectPlatform} />
       ) : !hasShopify ? (

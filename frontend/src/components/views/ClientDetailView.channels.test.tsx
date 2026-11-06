@@ -537,3 +537,42 @@ describe('ClientDetailView', () => {
     expect(screen.getByText('Needs attention')).toBeInTheDocument();
   });
 });
+
+
+describe('client investigation handoff', () => {
+  it('keeps the queue range, highlights the triggering KPI and closes without resetting the range', async () => {
+    window.history.replaceState({}, '', '/clients/client-1?range=7d&tab=overview&investigate=cpa');
+    mockOverviewData = createOverview({ totals: { ...createOverview().totals, blendedCpa: 45 } });
+    render(<ClientDetailView clientId="client-1" />);
+    const context = screen.getByRole('region', { name: 'Investigation context' });
+    expect(context).toHaveTextContent('Investigating · Last 7 days');
+    expect(context).toHaveTextContent('Blended CPA USD 45.00 vs 35.00 ceiling');
+    expect(context).toHaveTextContent('Compare spend and orders');
+    expect(screen.getByLabelText('Blended CPA — investigation focus')).toBeInTheDocument();
+    expect(overviewCalls.at(-1)?.variables).toMatchObject({ clientId: 'client-1' });
+    const { from, to } = overviewCalls.at(-1)?.variables ?? {};
+    const daySpan = (Date.parse(String(to)) - Date.parse(String(from))) / 86400000;
+    expect(daySpan).toBe(6);
+    expect(within(context).getByRole('link', { name: /Back to investigation queue/ })).toHaveAttribute('href', '/?range=7d');
+    await userEvent.click(screen.getByRole('button', { name: 'Close investigation' }));
+    expect(screen.queryByRole('region', { name: 'Investigation context' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Blended CPA — investigation focus')).not.toBeInTheDocument();
+    expect(window.location.search).toBe('?range=7d&tab=overview');
+  });
+
+  it('explains when a bookmarked rule no longer breaches and updates its range with navigation', async () => {
+    window.history.replaceState({}, '', '/clients/client-1?range=90d&investigate=mer');
+    render(<ClientDetailView clientId="client-1" />);
+    expect(screen.getByRole('region', { name: 'Investigation context' })).toHaveTextContent('no longer breached');
+    expect(screen.getByLabelText('MER — investigation focus')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '7D' }));
+    expect(screen.getByRole('region', { name: 'Investigation context' })).toHaveTextContent('Last 7 days');
+    expect(window.location.search).toContain('investigate=mer');
+  });
+
+  it('ignores unknown investigation parameters', () => {
+    window.history.replaceState({}, '', '/clients/client-1?investigate=unknown');
+    render(<ClientDetailView clientId="client-1" />);
+    expect(screen.queryByRole('region', { name: 'Investigation context' })).not.toBeInTheDocument();
+  });
+});
