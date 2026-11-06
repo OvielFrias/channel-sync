@@ -430,6 +430,12 @@ export const GET_CLIENT_SHOPIFY_PRODUCTS = gql`
   }
 `;
 
+export const GET_EMAIL_ACTIVITY_CONTENT = gql`
+  query GetEmailActivityContent($activityId: ID!) {
+    emailActivityContent(activityId: $activityId)
+  }
+`;
+
 export const TAG_EMAIL_ACTIVITY = gql`
   mutation TagEmailActivity($activityId: ID!, $input: EmailTagInput!) {
     tagEmailActivity(activityId: $activityId, input: $input)

@@ -93,6 +93,11 @@ It also holds what the Email tab's tags and insights use:
   email content (`contentCheckedAt` is set when it has been read). The rules are
   in src/services/email-style.ts: links to `/products/<handle>`, plain text when
   the email has at most one image, and the intent from its wording.
+- `contentHtml`, the content as read, shown in a sandboxed frame next to the
+  tag editor and read on its own through `emailActivityContent`. A flow keeps
+  all its messages, one after another. Omnisend's is a rough text-and-links
+  version built from its content blocks, since its API returns no HTML without
+  a write-level key.
 - `format`, `intent` and `productIds` (Shopify product GIDs), set by an
   organization OWNER or ADMIN through `tagEmailActivity`, which also sets
   `reviewedAt`. Syncs never change these. The product picker reads products

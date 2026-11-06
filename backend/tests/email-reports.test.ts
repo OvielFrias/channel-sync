@@ -273,6 +273,9 @@ test('Klaviyo: daily email totals, campaigns and flows are parsed and stored; th
     [null, null, '["tea-set"]', 'plain-text', 'educational']);
   assert.ok(details('C2').contentCheckedAt);
   assert.equal(details('C2').suggestedFormat, null);
+  // Content is kept for the preview, one message after another; a deleted message leaves none.
+  assert.match(c1.contentHtml!, /20% off the <a[^>]*>blue mug<\/a>[\s\S]*<hr[^>]*>[\s\S]*Last call/);
+  assert.equal(details('C2').contentHtml, null);
 
   // Placed Order from Shopify is preferred, reports read the email channel only.
   const report = requests.find(r => r.url.pathname === '/api/campaign-values-reports')!;
@@ -464,6 +467,10 @@ test('owners and admins approve or change an email\'s tags; analysts and other o
   assert.equal((await request(TAG, 'owner-a', { id: c1.activityId, input: { ...input, intent: 'hype' } })).errors[0].extensions.code, 'BAD_USER_INPUT');
   assert.equal((await request(TAG, 'owner-a', { id: c1.activityId, input: { ...input, productIds: ['7'] } })).errors[0].extensions.code, 'BAD_USER_INPUT');
   assert.equal((await request(TAG, 'owner-a', { id: c1.activityId, input })).data.tagEmailActivity, true);
+  // The preview content is read on its own, by the same readers.
+  const CONTENT = 'query($id: ID!) { emailActivityContent(activityId: $id) }';
+  assert.match((await request(CONTENT, 'analyst-a', { id: c1.activityId })).data.emailActivityContent, /blue mug/);
+  assert.equal((await request(CONTENT, 'owner-b', { id: c1.activityId })).errors[0].extensions.code, 'FORBIDDEN');
   const [tagged] = await campaigns();
   assert.deepEqual([tagged.format, tagged.intent, tagged.productIds, tagged.reviewed], ['designed', 'launch', ['gid://shopify/Product/7'], true]);
 
