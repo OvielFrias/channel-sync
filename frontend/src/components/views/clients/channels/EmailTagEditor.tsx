@@ -29,7 +29,28 @@ function EmailPreview({ activityId, name }: { activityId: string; name: string }
   return <iframe title={`Email: ${name}`} sandbox="" srcDoc={data.emailActivityContent} className="h-full min-h-[24rem] w-full rounded-md border bg-white" />;
 }
 
-/** The Tags cell: badges that open the email next to an editor for its products and style. */
+/** Approved tags as badges, or the guesses marked as suggested. */
+export function EmailTags({ row, products }: { row: EmailActivityStats; products: ShopifyProduct[] }) {
+  const tags = currentTags(row, products);
+  const titles = new Map(products.map((product) => [product.id, product.title]));
+  const badges = [
+    ...tags.productIds.map((id) => titles.get(id) ?? 'Unknown product'),
+    ...(tags.format ? [EMAIL_FORMATS[tags.format] ?? tags.format] : []),
+    ...(tags.intent ? [EMAIL_INTENTS[tags.intent] ?? tags.intent] : []),
+  ];
+  return (
+    <div className="flex max-w-[16rem] flex-wrap gap-1">
+      {badges.map((label, i) => (
+        <Badge key={i} variant={tags.suggested ? 'outline' : 'default'} className={tags.suggested ? 'border-dashed' : undefined}>
+          {label}
+        </Badge>
+      ))}
+      {tags.suggested && badges.length > 0 && <span className="text-xs text-muted-foreground">suggested</span>}
+    </div>
+  );
+}
+
+/** The email's name, which opens the email in a modal next to an editor for its products and style. */
 export function EmailTagEditor({ row, products }: { row: EmailActivityStats; products: ShopifyProduct[] }) {
   const tags = currentTags(row, products);
   const [open, setOpen] = useState(false);
@@ -40,12 +61,6 @@ export function EmailTagEditor({ row, products }: { row: EmailActivityStats; pro
   const [error, setError] = useState<string | null>(null);
   const [tagEmail, { loading: saving }] = useMutation(TAG_EMAIL_ACTIVITY, { refetchQueries: [GET_CLIENT_EMAIL_PERFORMANCE] });
 
-  const titles = new Map(products.map((product) => [product.id, product.title]));
-  const badges = [
-    ...tags.productIds.map((id) => titles.get(id) ?? 'Unknown product'),
-    ...(tags.format ? [EMAIL_FORMATS[tags.format] ?? tags.format] : []),
-    ...(tags.intent ? [EMAIL_INTENTS[tags.intent] ?? tags.intent] : []),
-  ];
   const shown = products.filter((product) => product.title.toLowerCase().includes(search.trim().toLowerCase()));
 
   const reset = (next: boolean) => {
@@ -68,19 +83,15 @@ export function EmailTagEditor({ row, products }: { row: EmailActivityStats; pro
     }
   };
 
-  if (!row.activityId) return <span className="text-xs text-muted-foreground">—</span>;
   const name = row.name ?? row.id;
+  const label = row.name ?? <span className="font-mono text-xs text-muted-foreground">{row.id}</span>;
+  // Not stored yet, so there is nothing to open or tag.
+  if (!row.activityId) return label;
   return (
     <>
-      <button type="button" onClick={() => reset(true)} className="flex max-w-[16rem] flex-wrap gap-1 text-left"
-        title={tags.suggested ? 'Suggested from the email content. Click to review.' : 'Click to edit'}>
-        {badges.length === 0 && <span className="text-xs text-muted-foreground underline">Add tags</span>}
-        {badges.map((label, i) => (
-          <Badge key={i} variant={tags.suggested ? 'outline' : 'default'} className={tags.suggested ? 'border-dashed' : undefined}>
-            {label}
-          </Badge>
-        ))}
-        {tags.suggested && badges.length > 0 && <span className="text-xs text-muted-foreground">suggested</span>}
+      <button type="button" onClick={() => reset(true)} className="max-w-full truncate text-left hover:underline"
+        title={tags.suggested ? 'Open the email and review its suggested tags' : 'Open the email and its tags'}>
+        {label}
       </button>
       <Dialog open={open} onOpenChange={reset}>
         <DialogContent className="flex h-[85vh] max-w-5xl flex-col">

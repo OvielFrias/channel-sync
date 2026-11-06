@@ -80,11 +80,11 @@ describe('EmailTab', () => {
     const [campaigns, automations] = screen.getAllByRole('table');
     const campaignRows = within(campaigns).getAllByRole('row').slice(1);
     expect(campaignRows.map((row) => row.textContent)).toEqual([
-      'October SaleOct 2, 2026VIP, NewsletterBlue MugDesignedOffersuggested$900.0018', 'C2—$0.000',
+      'October SaleOct 2, 2026VIP, NewsletterBlue MugDesignedOffersuggested$900.0018', 'C2$0.000',
     ]);
     expect(screen.getByRole('heading', { name: 'Automations (flows)' })).toBeInTheDocument();
     const automationRows = within(automations).getAllByRole('row').slice(1);
-    expect(automationRows.map((row) => row.textContent)).toEqual(['WelcomePlain textStory$500.5010', 'Abandoned Cart—$120.003']);
+    expect(automationRows.map((row) => row.textContent)).toEqual(['WelcomePlain textStory$500.5010', 'Abandoned Cart$120.003']);
   });
 
   it('shows each account, its own currency, and an unsynced account without numbers', () => {
@@ -105,7 +105,9 @@ describe('EmailTab', () => {
   it('shows the email next to its suggested tags and approves them', async () => {
     mockTag.mockResolvedValue({ data: { tagEmailActivity: true } });
     render(<EmailTab clientId="client-1" />);
-    await userEvent.click(screen.getByTitle('Suggested from the email content. Click to review.'));
+    // The email's name opens it in a modal; the Tags column only shows the tags.
+    await userEvent.click(screen.getByRole('button', { name: 'October Sale' }));
+    expect(screen.getByRole('dialog', { name: 'October Sale' })).toBeInTheDocument();
     expect(mockUseQuery).toHaveBeenCalledWith(GET_EMAIL_ACTIVITY_CONTENT, { variables: { activityId: 'act-1' } });
     const preview = screen.getByTitle('Email: October Sale');
     expect(preview).toHaveAttribute('srcdoc', '<p>20% off the blue mug</p>');
