@@ -1,31 +1,39 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, badInput, boundedText, clientScope, forbidden, managedClient } from './access.js';
+import { actor, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope } from './access.js';
 import { safeIntegration } from './client-resolvers.js';
 import { decimalText } from './shopify-resolvers.js';
 import { emailPlatform, emailPlatforms, fetchEmailAccount, saveEmailAccount } from './services/email-platforms.js';
+import { EMAIL_FORMATS, EMAIL_INTENTS } from './services/email-style.js';
 import { addDays, closedDayRange, storeDate } from './services/shopify-daily.js';
 import { startFirstSync } from './sync-scheduler.js';
 
 const EMAIL_METRICS = ['email_revenue', 'email_orders'];
+const WINDOW_METRICS = [...EMAIL_METRICS, 'email_recipients', 'email_clicks'];
 // Matches the nightly sync window when nothing has been stored yet.
-const DEFAULT_WINDOW_DAYS = 30;
+const DEFAULT_WINDOW_DAYS = 365;
 
-interface ActivityStats { id: string; name: string | null; revenue: bigint; orders: bigint }
+interface ActivityStats { id: string; revenue: bigint; orders: bigint; recipients: bigint | null; clicks: bigint | null }
+const STORED_ACTIVITY = { id: true, kind: true, sourceId: true, name: true, sentAt: true, audiences: true, linkHandles: true,
+  suggestedFormat: true, suggestedIntent: true, format: true, intent: true, productIds: true, reviewedAt: true } as const;
+type StoredActivity = { id: string; kind: string; sourceId: string; name: string | null; sentAt: Date | null; audiences: string | null;
+  linkHandles: string | null; suggestedFormat: string | null; suggestedIntent: string | null; format: string | null; intent: string | null;
+  productIds: string | null; reviewedAt: Date | null };
+const jsonList = (text: string | null): string[] => (text ? JSON.parse(text) as string[] : []);
 
 /**
  * Stored email numbers for one integration: totals over the stored campaign/automation window
- * (or the last 30 closed days before the first sync) and one row per campaign and automation.
+ * (or the default window before the first sync) and one row per campaign and automation.
  */
 async function storedEmailPerformance(integration: {
   id: string; platform: string; sourceTimezone: string; currency: string | null;
   emailCredential: { accountName: string } | null;
-  emailActivities: { kind: string; sourceId: string; name: string | null }[];
+  emailActivities: StoredActivity[];
 }) {
   const timeZone = integration.sourceTimezone;
   const currencies = ['', integration.currency ?? ''];
   const windowRows = await prisma.metric.findMany({ where: { integrationId: integration.id, granularity: 'window',
-    isMock: false, metricKey: { in: EMAIL_METRICS }, currency: { in: currencies } } });
+    isMock: false, metricKey: { in: WINDOW_METRICS }, currency: { in: currencies } } });
   let from: string, to: string;
   if (windowRows.length) {
     from = storeDate(windowRows[0].periodStart.getTime(), timeZone);
@@ -41,20 +49,35 @@ async function storedEmailPerformance(integration: {
     const rows = dayRows.filter(row => row.metricKey === metricKey);
     return rows.length ? decimalText(rows.reduce((total, row) => total + row.valueScaled, 0n), rows[0].scale) : null;
   };
-  const names = new Map(integration.emailActivities.map(a => [a.kind + ':' + a.sourceId, a.name]));
+  const stored = new Map(integration.emailActivities.map(a => [a.kind + ':' + a.sourceId, a]));
   const activities = new Map<string, ActivityStats & { kind: string }>();
   for (const row of windowRows) {
     const [kind, ...rest] = row.attributionKey.split(':');
     const id = rest.join(':');
-    const stats = activities.get(row.attributionKey) ?? { kind, id, name: names.get(row.attributionKey) ?? null, revenue: 0n, orders: 0n };
-    // Both email metrics are stored at the same scale.
-    if (row.metricKey === 'email_revenue') stats.revenue = row.valueScaled; else stats.orders = row.valueScaled;
+    const stats = activities.get(row.attributionKey) ?? { kind, id, revenue: 0n, orders: 0n, recipients: null, clicks: null };
+    // All window email metrics are stored at the same scale.
+    if (row.metricKey === 'email_revenue') stats.revenue = row.valueScaled;
+    else if (row.metricKey === 'email_orders') stats.orders = row.valueScaled;
+    else if (row.metricKey === 'email_recipients') stats.recipients = row.valueScaled;
+    else stats.clicks = row.valueScaled;
     activities.set(row.attributionKey, stats);
   }
   const scale = windowRows[0]?.scale ?? 0;
   const list = (kind: string) => [...activities.values()].filter(a => a.kind === kind)
     .sort((a, b) => (b.revenue > a.revenue ? 1 : b.revenue < a.revenue ? -1 : b.orders > a.orders ? 1 : b.orders < a.orders ? -1 : 0))
-    .map(a => ({ id: a.id, name: a.name, revenue: decimalText(a.revenue, scale), orders: decimalText(a.orders, scale) }));
+    .map(a => {
+      const row = stored.get(a.kind + ':' + a.id);
+      return {
+        id: a.id, name: row?.name ?? null, revenue: decimalText(a.revenue, scale), orders: decimalText(a.orders, scale),
+        recipients: a.recipients == null ? null : decimalText(a.recipients, scale),
+        clicks: a.clicks == null ? null : decimalText(a.clicks, scale),
+        activityId: row?.id ?? null, sentAt: row?.sentAt?.toISOString() ?? null,
+        audiences: jsonList(row?.audiences ?? null), linkHandles: jsonList(row?.linkHandles ?? null),
+        suggestedFormat: row?.suggestedFormat ?? null, suggestedIntent: row?.suggestedIntent ?? null,
+        format: row?.format ?? null, intent: row?.intent ?? null, productIds: jsonList(row?.productIds ?? null),
+        reviewed: row?.reviewedAt != null,
+      };
+    });
   const imported = [...windowRows, ...dayRows].map(row => row.importedAt.getTime());
   return {
     integrationId: integration.id, platform: integration.platform,
@@ -75,7 +98,7 @@ export const emailQueries = {
       where: { clientId: client.id, enabled: true, platform: { in: [...emailPlatforms] } },
       select: { id: true, platform: true, sourceTimezone: true, currency: true,
         emailCredential: { select: { accountName: true } },
-        emailActivities: { select: { kind: true, sourceId: true, name: true } } },
+        emailActivities: { select: STORED_ACTIVITY } },
       orderBy: { createdAt: 'asc' },
     });
     return Promise.all(integrations.map(storedEmailPerformance));
@@ -101,4 +124,23 @@ export const emailMutations = {
     void startFirstSync([integration.id]);
     return integration;
   },
+  // Saving marks the email reviewed, so its suggestions stop showing.
+  tagEmailActivity: (_: unknown, args: { activityId: string; input: { format?: string | null; intent?: string | null; productIds: string[] } }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      const user = await actor(ctx, db);
+      const activity = await db.emailActivity.findFirst({
+        where: { id: args.activityId, integration: { client: managedClientScope(user) } }, select: { id: true },
+      });
+      if (!activity) return forbidden();
+      const { format, intent, productIds } = args.input;
+      if (format != null && !(EMAIL_FORMATS as readonly string[]).includes(format)) return badInput('Unknown email format');
+      if (intent != null && !(EMAIL_INTENTS as readonly string[]).includes(intent)) return badInput('Unknown email intent');
+      if (productIds.length > 50 || productIds.some(id => !/^gid:\/\/shopify\/Product\/\d+$/.test(id))) {
+        return badInput('productIds must be at most 50 Shopify product IDs');
+      }
+      await db.emailActivity.update({ where: { id: activity.id }, data: {
+        format: format ?? null, intent: intent ?? null, productIds: JSON.stringify([...new Set(productIds)]), reviewedAt: new Date(),
+      } });
+      return true;
+    }),
 };

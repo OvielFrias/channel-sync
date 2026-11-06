@@ -85,8 +85,9 @@ beforeEach(() => {
   omnisendEchoesKey = false;
   omnisendReportGate = null;
   campaignResults = [
-    { groupings: { campaign_id: 'C1', campaign_message_id: 'M1' }, statistics: { conversion_value: 100.25, conversions: 2 } },
-    { groupings: { campaign_id: 'C1', campaign_message_id: 'M2' }, statistics: { conversion_value: 50, conversions: 1 } },
+    { groupings: { campaign_id: 'C1', campaign_message_id: 'M1' }, statistics: { conversion_value: 100.25, conversions: 2, recipients: 1000, clicks_unique: 50 } },
+    { groupings: { campaign_id: 'C1', campaign_message_id: 'M2' }, statistics: { conversion_value: 50, conversions: 1, recipients: 500, clicks_unique: 20 } },
+    // No recipient or click counts: nothing is stored for them, not zero.
     { groupings: { campaign_id: 'C2', campaign_message_id: 'M3' }, statistics: { conversion_value: 0, conversions: 0 } },
   ];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -124,15 +125,45 @@ beforeEach(() => {
       }
       if (url.pathname === '/api/flow-values-reports' && method === 'POST') {
         return Response.json({ data: { type: 'flow-values-report', attributes: { results: [
-          { groupings: { flow_id: 'F1', flow_message_id: 'FM1', flow_name: 'Welcome' }, statistics: { conversion_value: 200.1, conversions: 2 } },
-          { groupings: { flow_id: 'F1', flow_message_id: 'FM2', flow_name: 'Welcome' }, statistics: { conversion_value: 100, conversions: 1 } },
+          { groupings: { flow_id: 'F1', flow_message_id: 'FM1', flow_name: 'Welcome' }, statistics: { conversion_value: 200.1, conversions: 2, recipients: 300, clicks_unique: 30 } },
+          { groupings: { flow_id: 'F1', flow_message_id: 'FM2', flow_name: 'Welcome' }, statistics: { conversion_value: 100, conversions: 1, recipients: 200, clicks_unique: 10 } },
           { groupings: { flow_id: 'F2', flow_message_id: 'FM3', flow_name: 'Abandoned Cart' }, statistics: { conversion_value: 20, conversions: null } },
         ] } } });
       }
       if (url.pathname === '/api/campaigns' && method === 'GET') {
         const ids = JSON.parse(url.searchParams.get('filter')!.replace(/^any\(id,/, '').replace(/\)$/, '')) as string[];
         const names: Record<string, string> = { C1: 'October Sale', C2: 'Newsletter' };
-        return Response.json({ data: ids.map(id => ({ type: 'campaign', id, attributes: { definition: { name: names[id] } } })) });
+        // C1's audience and two messages come back as includes; the earlier send time wins.
+        const relationships = (id: string) => (id === 'C1' ? {
+          'campaign-audiences': { data: [{ type: 'campaign-audience', id: 'A1' }] },
+          'campaign-messages': { data: [{ type: 'campaign-message', id: 'M2' }, { type: 'campaign-message', id: 'M1' }] },
+        } : {});
+        return Response.json({
+          data: ids.map(id => ({ type: 'campaign', id, attributes: { definition: { name: names[id] } }, relationships: relationships(id) })),
+          included: ids.includes('C1') ? [
+            { type: 'campaign-audience', id: 'A1', attributes: { definition: { included: ['L1', 'S1'] } } },
+            { type: 'campaign-message', id: 'M1', attributes: { definition: { send_options: { send_time: '2026-10-02T15:00:00+00:00' } } } },
+            { type: 'campaign-message', id: 'M2', attributes: { definition: { send_options: { send_time: '2026-10-03T15:00:00+00:00' } } } },
+          ] : [],
+        });
+      }
+      if ((url.pathname === '/api/lists' || url.pathname === '/api/segments') && method === 'GET') {
+        const all: Record<string, string> = url.pathname === '/api/lists' ? { L1: 'Newsletter list' } : { S1: 'VIP' };
+        const ids = JSON.parse(url.searchParams.get('filter')!.replace(/^any\(id,/, '').replace(/\)$/, '')) as string[];
+        return Response.json({ data: ids.filter(id => all[id]).map(id => ({ id, attributes: { name: all[id] } })) });
+      }
+      const template = /^\/api\/(campaign|flow)-messages\/(\w+)\/template$/.exec(url.pathname);
+      if (template && method === 'GET') {
+        const html: Record<string, string> = {
+          M1: '<img src="hero.png"><img src="mug.png"><p>20% off the <a href="https://shop.example/products/Blue-Mug?v=1">blue mug</a></p>',
+          M2: '<p>Last call</p>',
+          FM1: '<p>Three tips for brewing.</p><a href="https://shop.example/products/tea-set">Tea set</a>',
+          FM2: '<p>Welcome again</p>',
+          FM3: '<p>You left something behind</p>',
+        };
+        // M3's message was deleted: its campaign still counts as read.
+        if (!html[template[2]]) return Response.json({ errors: [{ detail: 'Not found' }] }, { status: 404 });
+        return Response.json({ data: { type: 'template', id: 'T' + template[2], attributes: { html: html[template[2]] } } });
       }
     }
     if (url.href === 'https://api.omnisend.com/v5/brands/current' && headers.get('X-API-KEY') === OMNISEND_KEY) {
@@ -152,13 +183,26 @@ beforeEach(() => {
             { timestamp: addDays(omniRange.until, 1), attributedRevenue: 77, attributedOrders: 7 },
           ] },
           { alias: 'activities', rows: [
-            { marketingActivityType: 'Campaign', marketingActivityID: 'oc1', attributedRevenue: 12.34, attributedOrders: 1 },
+            { marketingActivityType: 'Campaign', marketingActivityID: 'oc1', attributedRevenue: 12.34, attributedOrders: 1, sent: 1000, clickedUnique: 40 },
             { marketingActivityType: 'Automation', marketingActivityID: 'oa1', attributedRevenue: 5, attributedOrders: 1 },
           ] },
         ] });
       }
-      if (url.pathname === '/api/campaigns/oc1') return Response.json({ id: 'oc1', name: 'Black Friday' });
-      if (url.pathname === '/api/automations/oa1') return Response.json({ id: 'oa1', name: 'Welcome series' });
+      if (url.pathname === '/api/campaigns/oc1') {
+        return Response.json({ id: 'oc1', name: 'Black Friday', startedAt: '2026-10-03T10:00:00Z',
+          audience: { includedSegmentIDs: ['seg1'] }, content: { email: { contentID: 'ct1' } } });
+      }
+      if (url.pathname === '/api/automations/oa1') {
+        return Response.json({ id: 'oa1', name: 'Welcome series', blocks: [{ action: { sendEmail: { contentID: 'ct2' } } }] });
+      }
+      if (url.pathname === '/api/segments/seg1') return Response.json({ segmentID: 'seg1', name: 'Engaged 90 days' });
+      if (url.pathname === '/api/email-content/ct1') {
+        return Response.json({ sections: [{ blocks: [
+          { type: 'image', url: 'https://cdn.example/hero.png' }, { type: 'image', url: 'https://cdn.example/box.png' },
+          { type: 'text', text: '<p>Black Friday sale</p>' }, { type: 'button', link: 'https://shop.example/products/gift-box' },
+        ] }] });
+      }
+      if (url.pathname === '/api/email-content/ct2') return Response.json({ sections: [{ type: 'text', text: 'Welcome! A guide to our story.' }] });
     }
     throw new Error('Unexpected fetch ' + method + ' ' + url);
   }) as typeof fetch;
@@ -174,6 +218,9 @@ async function request(query: string, userId: string, variables: Record<string, 
 const PERFORMANCE = `query($c: ID!) { clientEmailPerformance(clientId: $c) {
   integrationId platform accountName currency from to revenue orders lastSyncedAt
   campaigns { id name revenue orders } automations { id name revenue orders } } }`;
+const TAGS = `query($c: ID!) { clientEmailPerformance(clientId: $c) { campaigns {
+  id recipients clicks activityId sentAt audiences linkHandles suggestedFormat suggestedIntent format intent productIds reviewed } } }`;
+const TAG = `mutation($id: ID!, $input: EmailTagInput!) { tagEmailActivity(activityId: $id, input: $input) }`;
 const rows = (integrationId: string) => prisma.metric.findMany({ where: { integrationId },
   orderBy: [{ attributionKey: 'asc' }, { sourceKey: 'asc' }, { metricKey: 'asc' }] });
 const value = async (integrationId: string, metricKey: string, attributionKey: string, granularity = 'window') =>
@@ -183,7 +230,7 @@ const noKeys = (text: string) => KEYS.every(key => !text.includes(key));
 
 test('Klaviyo: daily email totals, campaigns and flows are parsed and stored; the key stays in the header', async () => {
   const result = await syncEmailReportsFor(klaviyo, 30);
-  assert.deepEqual(result, { days: 30, campaigns: 2, automations: 2, metricsImported: 68, namesFetched: 2 });
+  assert.deepEqual(result, { days: 30, campaigns: 2, automations: 2, metricsImported: 72, namesFetched: 2 });
 
   // Only the email-attributed row counts toward the daily totals; SMS and unattributed orders do not.
   const stored = await rows(klaviyo.id);
@@ -203,6 +250,10 @@ test('Klaviyo: daily email totals, campaigns and flows are parsed and stored; th
   assert.equal(await value(klaviyo.id, 'email_revenue', 'campaign:C2'), 0n);
   assert.equal(await value(klaviyo.id, 'email_revenue', 'automation:F1'), 300_100_000n);
   assert.equal(await value(klaviyo.id, 'email_orders', 'automation:F2'), 0n);
+  assert.equal(await value(klaviyo.id, 'email_recipients', 'campaign:C1'), 1_500_000_000n);
+  assert.equal(await value(klaviyo.id, 'email_clicks', 'campaign:C1'), 70_000_000n);
+  assert.equal(await value(klaviyo.id, 'email_recipients', 'automation:F1'), 500_000_000n);
+  assert.equal(await prisma.metric.count({ where: { integrationId: klaviyo.id, metricKey: 'email_recipients', attributionKey: 'campaign:C2' } }), 0);
   const windowRow = stored.find(row => row.attributionKey === 'campaign:C1')!;
   assert.equal(windowRow.sourceKey, 'window:30d');
   assert.equal(windowRow.periodEnd!.toISOString(), localMidnightInstant(addDays(klvRange.until, 1), 'America/Denver'));
@@ -211,18 +262,29 @@ test('Klaviyo: daily email totals, campaigns and flows are parsed and stored; th
     ['campaign', 'C1', 'October Sale'], ['campaign', 'C2', 'Newsletter'],
     ['automation', 'F1', 'Welcome'], ['automation', 'F2', 'Abandoned Cart'],
   ]);
+  // Send time, audience names, product links and a style guess, read once from the content.
+  const details = (sourceId: string) => names.find(n => n.sourceId === sourceId)!;
+  const c1 = details('C1');
+  assert.deepEqual([c1.sentAt?.toISOString(), c1.audiences, c1.linkHandles, c1.suggestedFormat, c1.suggestedIntent],
+    ['2026-10-02T15:00:00.000Z', '["Newsletter list","VIP"]', '["blue-mug"]', 'designed', 'offer']);
+  assert.ok(c1.contentCheckedAt);
+  const f1 = details('F1');
+  assert.deepEqual([f1.sentAt, f1.audiences, f1.linkHandles, f1.suggestedFormat, f1.suggestedIntent],
+    [null, null, '["tea-set"]', 'plain-text', 'educational']);
+  assert.ok(details('C2').contentCheckedAt);
+  assert.equal(details('C2').suggestedFormat, null);
 
   // Placed Order from Shopify is preferred, reports read the email channel only.
   const report = requests.find(r => r.url.pathname === '/api/campaign-values-reports')!;
   assert.equal(report.body.data.attributes.conversion_metric_id, 'SHOP_PO');
   assert.equal(report.body.data.attributes.filter, 'equals(send_channel,"email")');
-  assert.deepEqual(report.body.data.attributes.statistics, ['conversions', 'conversion_value']);
+  assert.deepEqual(report.body.data.attributes.statistics, ['conversions', 'conversion_value', 'recipients', 'clicks_unique']);
   const aggregate = requests.find(r => r.url.pathname === '/api/metric-aggregates')!;
   assert.equal(aggregate.body.data.attributes.metric_id, 'SHOP_PO');
   assert.equal(aggregate.body.data.attributes.timezone, 'America/Denver');
   assert.deepEqual(aggregate.body.data.attributes.by, ['$attributed_channel']);
-  // metrics, aggregates, 2 reports, 1 campaign-name lookup.
-  assert.equal(requests.length, 5);
+  // metrics, aggregates, 2 reports, 1 campaign lookup, lists, segments, 3 campaign and 3 flow message templates.
+  assert.equal(requests.length, 13);
   for (const seen of requests) {
     assert.equal(seen.headers.get('Authorization'), 'Klaviyo-API-Key ' + KLAVIYO_KEY);
     assert.equal(seen.headers.get('revision'), KLAVIYO_REVISION);
@@ -238,8 +300,9 @@ test('re-syncing upserts in place, skips known names, and drops campaigns that l
   assert.equal(await prisma.emailActivity.count({ where: { integrationId: klaviyo.id } }), 4);
   assert.equal(await value(klaviyo.id, 'email_revenue', 'campaign:C1'), 150_250_000n);
   assert.equal(await value(klaviyo.id, 'email_revenue', 'total', 'day'), 14_750_000n);
-  // Names are known now, so no campaign lookup.
-  assert.equal(requests.some(r => r.url.pathname === '/api/campaigns'), false);
+  // Names and content are known now, so the re-sync costs only the reports.
+  assert.deepEqual(requests.map(r => r.url.pathname),
+    ['/api/metrics', '/api/metric-aggregates', '/api/campaign-values-reports', '/api/flow-values-reports']);
 
   campaignResults = campaignResults.filter(row => row.groupings.campaign_id !== 'C2');
   await syncEmailReportsFor(klaviyo, 30);
@@ -256,13 +319,14 @@ test('a Klaviyo 429 waits for Retry-After and retries', async () => {
 
 test('Omnisend: one analytics request covers daily totals, campaigns and automations', async () => {
   const result = await syncEmailReportsFor(omnisend, 30);
-  assert.deepEqual(result, { days: 30, campaigns: 1, automations: 1, metricsImported: 64, namesFetched: 2 });
+  assert.deepEqual(result, { days: 30, campaigns: 1, automations: 1, metricsImported: 66, namesFetched: 2 });
   const analytics = requests.filter(r => r.url.pathname === '/api/analytics/reports');
   assert.equal(analytics.length, 1);
   const { queries } = analytics[0].body;
   assert.equal(queries.length, 2);
+  assert.deepEqual(queries[0].metrics, [{ name: 'attributedRevenue' }, { name: 'attributedOrders' }]);
+  assert.deepEqual(queries[1].metrics, [{ name: 'attributedRevenue' }, { name: 'attributedOrders' }, { name: 'sent' }, { name: 'clickedUnique' }]);
   for (const query of queries) {
-    assert.deepEqual(query.metrics, [{ name: 'attributedRevenue' }, { name: 'attributedOrders' }]);
     assert.deepEqual(query.filters, [{ name: 'messageChannel', operator: 'in', values: ['Email'] }]);
     assert.equal(query.dateRange.interval, 'custom');
     assert.ok(query.dateRange.from.startsWith(omniRange.since + 'T00:00:00+0'));
@@ -284,6 +348,13 @@ test('Omnisend: one analytics request covers daily totals, campaigns and automat
   assert.equal(await value(omnisend.id, 'email_orders', 'automation:oa1'), 1_000_000n);
   const names = await prisma.emailActivity.findMany({ where: { integrationId: omnisend.id }, orderBy: { kind: 'asc' } });
   assert.deepEqual(names.map(n => [n.kind, n.sourceId, n.name]), [['automation', 'oa1', 'Welcome series'], ['campaign', 'oc1', 'Black Friday']]);
+  assert.equal(await value(omnisend.id, 'email_recipients', 'campaign:oc1'), 1_000_000_000n);
+  assert.equal(await value(omnisend.id, 'email_clicks', 'campaign:oc1'), 40_000_000n);
+  // Omnisend content is JSON blocks: links and image blocks are read from them.
+  assert.deepEqual(names.map(n => [n.sentAt?.toISOString() ?? null, n.audiences, n.linkHandles, n.suggestedFormat, n.suggestedIntent]), [
+    [null, null, '[]', 'plain-text', 'educational'],
+    ['2026-10-03T10:00:00.000Z', '["Engaged 90 days"]', '["gift-box"]', 'designed', 'offer'],
+  ]);
 
   // The next day's run costs one analytics request and nothing else.
   requests = [];
@@ -345,13 +416,15 @@ test('the nightly run syncs every email account even when one fails, and logs no
   assert.equal(await prisma.metric.count({ where: { integrationId: 'int-broken' } }), 0);
 });
 
-test('readers of the client see 30-day totals and campaigns and automations sorted by revenue', async () => {
+test('readers of the client see window totals and campaigns and automations sorted by revenue', async () => {
   const result = await request(PERFORMANCE, 'analyst-a', { c: 'client-a' });
   assert.equal(result.errors, undefined);
   const [klv, omni] = result.data.clientEmailPerformance;
   assert.equal(klv.platform, 'klaviyo');
   assert.equal(klv.accountName, 'Account KLV_1');
-  assert.deepEqual([klv.from, klv.to, klv.currency, klv.revenue, klv.orders], [klvRange.since, klvRange.until, 'USD', '14.75', '2']);
+  // The nightly run above synced a year; the provider's 30 days of orders fall inside it.
+  const year = closedDayRange(Date.now(), 'America/Denver', 365);
+  assert.deepEqual([klv.from, klv.to, klv.currency, klv.revenue, klv.orders], [year.since, year.until, 'USD', '14.75', '2']);
   assert.deepEqual(klv.campaigns, [
     { id: 'C1', name: 'October Sale', revenue: '150.25', orders: '3' },
     { id: 'C2', name: 'Newsletter', revenue: '0', orders: '0' },
@@ -373,6 +446,36 @@ test('readers of the client see 30-day totals and campaigns and automations sort
   // A synced-before-nothing integration shows its window with null totals.
   const broken = (await request(PERFORMANCE, 'owner-a', { c: 'client-broken' })).data.clientEmailPerformance[0];
   assert.deepEqual([broken.revenue, broken.orders, broken.campaigns, broken.lastSyncedAt], [null, null, [], null]);
+});
+
+test('owners and admins approve or change an email\'s tags; analysts and other organizations cannot', async () => {
+  const campaigns = async () => (await request(TAGS, 'analyst-a', { c: 'client-a' })).data.clientEmailPerformance[0].campaigns;
+  const [c1] = await campaigns();
+  assert.deepEqual({ ...c1, activityId: undefined }, {
+    id: 'C1', recipients: '1500', clicks: '70', activityId: undefined, sentAt: '2026-10-02T15:00:00.000Z',
+    audiences: ['Newsletter list', 'VIP'], linkHandles: ['blue-mug'], suggestedFormat: 'designed', suggestedIntent: 'offer',
+    format: null, intent: null, productIds: [], reviewed: false,
+  });
+
+  const input = { format: 'designed', intent: 'launch', productIds: ['gid://shopify/Product/7', 'gid://shopify/Product/7'] };
+  for (const user of ['analyst-a', 'owner-b']) {
+    assert.equal((await request(TAG, user, { id: c1.activityId, input })).errors[0].extensions.code, 'FORBIDDEN');
+  }
+  assert.equal((await request(TAG, 'owner-a', { id: c1.activityId, input: { ...input, intent: 'hype' } })).errors[0].extensions.code, 'BAD_USER_INPUT');
+  assert.equal((await request(TAG, 'owner-a', { id: c1.activityId, input: { ...input, productIds: ['7'] } })).errors[0].extensions.code, 'BAD_USER_INPUT');
+  assert.equal((await request(TAG, 'owner-a', { id: c1.activityId, input })).data.tagEmailActivity, true);
+  const [tagged] = await campaigns();
+  assert.deepEqual([tagged.format, tagged.intent, tagged.productIds, tagged.reviewed], ['designed', 'launch', ['gid://shopify/Product/7'], true]);
+
+  // A later sync keeps the approved tags.
+  await syncEmailReportsFor(klaviyo, 30);
+  assert.equal((await campaigns())[0].intent, 'launch');
+});
+
+test('Shopify products for tagging are readable by the client\'s readers only', async () => {
+  const PRODUCTS = 'query($c: ID!) { clientShopifyProducts(clientId: $c) { id title handle } }';
+  assert.deepEqual((await request(PRODUCTS, 'owner-a', { c: 'client-plain' })).data.clientShopifyProducts, []);
+  assert.equal((await request(PRODUCTS, 'owner-b', { c: 'client-a' })).errors[0].extensions.code, 'FORBIDDEN');
 });
 
 test('deleting an email integration removes its metrics and campaign names', async () => {

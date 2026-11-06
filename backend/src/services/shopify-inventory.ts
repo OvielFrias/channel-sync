@@ -71,3 +71,29 @@ export async function fetchInventoryPage(
   });
   return { items, nextCursor: products.pageInfo.hasNextPage ? products.pageInfo.endCursor : null };
 }
+
+const PRODUCTS_QUERY = `#graphql
+  query Products($first: Int!, $after: String) {
+    products(first: $first, after: $after, sortKey: TITLE) {
+      nodes { id title handle }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+// 20 pages of 250: a larger store lists its first 5,000 products by title.
+const MAX_PRODUCT_PAGES = 20;
+
+type ShopifyProduct = { id: string; title: string; handle: string };
+
+/** Every product's ID, title and handle, for tagging emails. Read live and never stored. */
+export async function fetchProducts(integrationId: string): Promise<ShopifyProduct[]> {
+  const found: ShopifyProduct[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < MAX_PRODUCT_PAGES; page++) {
+    const { products }: { products: { nodes: ShopifyProduct[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } } =
+      await shopifyGraphql(integrationId, PRODUCTS_QUERY, { first: 250, after });
+    found.push(...products.nodes);
+    if (!products.pageInfo.hasNextPage) break;
+    after = products.pageInfo.endCursor;
+  }
+  return found;
+}

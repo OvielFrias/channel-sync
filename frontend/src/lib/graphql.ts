@@ -412,9 +412,27 @@ export const GET_CLIENT_EMAIL_PERFORMANCE = gql`
       revenue
       orders
       lastSyncedAt
-      campaigns { id name revenue orders }
-      automations { id name revenue orders }
+      campaigns {
+        id name revenue orders recipients clicks activityId sentAt audiences linkHandles
+        suggestedFormat suggestedIntent format intent productIds reviewed
+      }
+      automations {
+        id name revenue orders recipients clicks activityId sentAt audiences linkHandles
+        suggestedFormat suggestedIntent format intent productIds reviewed
+      }
     }
+  }
+`;
+
+export const GET_CLIENT_SHOPIFY_PRODUCTS = gql`
+  query GetClientShopifyProducts($clientId: ID!) {
+    clientShopifyProducts(clientId: $clientId) { id title handle }
+  }
+`;
+
+export const TAG_EMAIL_ACTIVITY = gql`
+  mutation TagEmailActivity($activityId: ID!, $input: EmailTagInput!) {
+    tagEmailActivity(activityId: $activityId, input: $input)
   }
 `;
 

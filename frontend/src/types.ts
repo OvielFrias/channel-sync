@@ -149,6 +149,29 @@ export interface EmailActivityStats {
   name: string | null;
   revenue: string;
   orders: string;
+  /** Null when the provider did not report them. */
+  recipients: string | null;
+  clicks: string | null;
+  /** Stored row to tag; null until the sync has stored it. */
+  activityId: string | null;
+  sentAt: string | null;
+  /** List and segment names (campaigns only). */
+  audiences: string[];
+  /** /products/<handle> handles linked from the email. */
+  linkHandles: string[];
+  suggestedFormat: string | null;
+  suggestedIntent: string | null;
+  /** Approved tags. productIds are Shopify product GIDs. */
+  format: string | null;
+  intent: string | null;
+  productIds: string[];
+  reviewed: boolean;
+}
+
+export interface ShopifyProduct {
+  id: string;
+  title: string;
+  handle: string;
 }
 
 export interface EmailPerformance {

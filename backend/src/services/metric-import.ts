@@ -31,6 +31,9 @@ const definitions = {
   // or `campaign:<id>` / `automation:<id>` (window totals, see docs/email-connector.md).
   email_revenue: { platform: ['klaviyo', 'omnisend'], unit: 'money', scale: 6, attributed: true },
   email_orders: { platform: ['klaviyo', 'omnisend'], unit: 'count', scale: 6, attributed: true },
+  // Window totals per campaign or automation only, keyed by the same attributionKey.
+  email_recipients: { platform: ['klaviyo', 'omnisend'], unit: 'count', scale: 6, attributed: true },
+  email_clicks: { platform: ['klaviyo', 'omnisend'], unit: 'count', scale: 6, attributed: true },
 } as const;
 
 export type MetricKey = keyof typeof definitions;
