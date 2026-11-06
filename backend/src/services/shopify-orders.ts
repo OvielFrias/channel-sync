@@ -41,9 +41,10 @@ const RECENT_ORDERS_QUERY = `#graphql
   }`;
 
 /** Runs one Admin API GraphQL request against a connected store and returns its `data`. */
-export async function shopifyGraphql<T>(integrationId: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
+export async function shopifyGraphql<T>(integrationId: string, query: string, variables: Record<string, unknown> = {},
+  storeScope?: { clientId: string; sourceAccountId: string; enabled: true; platform: 'shopify' }): Promise<T> {
   const integration = await prisma.integration.findUniqueOrThrow({
-    where: { id: integrationId }, include: { shopifyCredential: true },
+    where: { id: integrationId, ...storeScope }, include: { shopifyCredential: true },
   });
   const encryptedToken = integration.shopifyCredential?.encryptedAccessToken;
   if (!encryptedToken) throw new Error('Shopify store is not connected yet: finish the app install first');
