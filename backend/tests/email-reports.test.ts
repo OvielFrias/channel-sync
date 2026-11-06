@@ -175,18 +175,27 @@ beforeEach(() => {
         if (omnisendAlwaysThrottled) return Response.json({ error: 'Too Many Requests' }, { status: 429, headers: { 'Retry-After': '0' } });
         if (omnisendReportGate) await omnisendReportGate;
         if (omnisendEchoesKey) return Response.json({ error: 'invalid request for key ' + OMNISEND_KEY }, { status: 400 });
-        return Response.json({ reports: [
-          { alias: 'daily', rows: [
-            { timestamp: omniRange.since, attributedRevenue: 12.34, attributedOrders: 1 },
-            { timestamp: omniRange.until, attributedRevenue: 5, attributedOrders: 1 },
-            // The still-open day is never stored, even if the provider returns it.
-            { timestamp: addDays(omniRange.until, 1), attributedRevenue: 77, attributedOrders: 7 },
-          ] },
-          { alias: 'activities', rows: [
-            { marketingActivityType: 'Campaign', marketingActivityID: 'oc1', attributedRevenue: 12.34, attributedOrders: 1, sent: 1000, clickedUnique: 40 },
-            { marketingActivityType: 'Automation', marketingActivityID: 'oa1', attributedRevenue: 5, attributedOrders: 1 },
-          ] },
-        ] });
+        // Omnisend's documented limits: 1-4 queries, 60 days per day-granularity query, 12 months across the request.
+        const queries = body.queries as { alias: string; dimensions: { name: string; granularity?: string }[]; dateRange: { from: string; to: string } }[];
+        const span = (from: string, to: string) => (Date.parse(to.slice(0, 10)) - Date.parse(from.slice(0, 10))) / 86400000;
+        const froms = queries.map(q => q.dateRange.from).sort(), tos = queries.map(q => q.dateRange.to).sort();
+        if (queries.length < 1 || queries.length > 4 || span(froms[0], tos.at(-1)!) > 366
+          || queries.some(q => q.dimensions.some(d => d.granularity === 'day') && span(q.dateRange.from, q.dateRange.to) > 60)) {
+          return Response.json({ error: '1 error(s) found. Check \'fields\' array for details.' }, { status: 400 });
+        }
+        const dailyRows = [
+          { timestamp: omniRange.since, attributedRevenue: 12.34, attributedOrders: 1 },
+          { timestamp: omniRange.until, attributedRevenue: 5, attributedOrders: 1 },
+        ];
+        // The still-open day is never stored, even if the provider returns it.
+        const openDay = { timestamp: addDays(omniRange.until, 1), attributedRevenue: 77, attributedOrders: 7 };
+        return Response.json({ reports: queries.map(({ alias, dateRange: { from, to } }) => alias === 'activities' ? { alias, rows: [
+          { marketingActivityType: 'Campaign', marketingActivityID: 'oc1', attributedRevenue: 12.34, attributedOrders: 1, sent: 1000, clickedUnique: 40 },
+          { marketingActivityType: 'Automation', marketingActivityID: 'oa1', attributedRevenue: 5, attributedOrders: 1 },
+        ] } : { alias, rows: [
+          ...dailyRows.filter(row => row.timestamp >= from.slice(0, 10) && row.timestamp < to.slice(0, 10)),
+          ...(openDay.timestamp === to.slice(0, 10) ? [openDay] : []),
+        ] }) });
       }
       if (url.pathname === '/api/campaigns/oc1') {
         return Response.json({ id: 'oc1', name: 'Black Friday', startedAt: '2026-10-03T10:00:00Z',
@@ -365,6 +374,28 @@ test('Omnisend: one analytics request covers daily totals, campaigns and automat
   await syncEmailReportsFor(omnisend, 30);
   assert.deepEqual(requests.map(r => r.url.pathname), ['/api/analytics/reports']);
   assert.equal(await prisma.metric.count({ where: { integrationId: omnisend.id } }), before);
+});
+
+test('a year of Omnisend daily totals is split into 60-day queries, four per request', async () => {
+  await syncEmailReportsFor(omnisend, 365);
+  const year = closedDayRange(Date.now(), 'Europe/Vilnius', 365);
+  const analytics = requests.filter(r => r.url.pathname === '/api/analytics/reports');
+  // 7 daily queries plus the activities query take two requests, and the fake provider accepted both.
+  assert.deepEqual(analytics.map(r => r.body.queries.length), [4, 4]);
+  const queries = analytics.flatMap(r => r.body.queries);
+  const daily = queries.filter((q: { alias: string }) => q.alias !== 'activities');
+  assert.equal(daily[0].dateRange.from.slice(0, 10), year.since);
+  assert.equal(daily.at(-1).dateRange.to.slice(0, 10), addDays(year.until, 1));
+  daily.slice(1).forEach((q: { dateRange: { from: string } }, i: number) => assert.equal(q.dateRange.from, daily[i].dateRange.to));
+  const activities = queries.find((q: { alias: string }) => q.alias === 'activities');
+  assert.deepEqual([activities.dateRange.from.slice(0, 10), activities.dateRange.to.slice(0, 10)], [year.since, addDays(year.until, 1)]);
+
+  // Every day of the year is stored, and the totals are the same as from one query.
+  assert.equal(await prisma.metric.count({ where: { integrationId: omnisend.id, granularity: 'day', metricKey: 'email_revenue',
+    sourceKey: { gte: 'day:' + year.since, lte: 'day:' + year.until } } }), 365);
+  assert.equal(await value(omnisend.id, 'email_revenue', 'total', 'day'), 17_340_000n);
+  assert.equal(await value(omnisend.id, 'email_revenue', 'campaign:oc1'), 12_340_000n);
+  assert.equal(await prisma.metric.count({ where: { integrationId: omnisend.id, granularity: 'window', sourceKey: { not: 'window:365d' } } }), 0);
 });
 
 test('an Omnisend 429 is retried once, then fails without the key or a third request', async () => {
@@ -575,7 +606,8 @@ test('connecting an account starts its first sync without making the caller wait
     assert.equal(await prisma.metric.count({ where: { integrationId: id } }), 0);
     release();
     await syncQueueIdle();
-    assert.equal(reportRequests(), 1);
+    // A first sync covers a year, which takes two analytics requests.
+    assert.equal(reportRequests(), 2);
     const [performance] = (await request(PERFORMANCE, 'owner-a', { c: 'client-plain' })).data.clientEmailPerformance;
     assert.notEqual(performance.lastSyncedAt, null);
     assert.deepEqual(performance.campaigns.map((row: { name: string }) => row.name), ['Black Friday']);
