@@ -6,7 +6,7 @@ import {
   isValidShopDomain, normalizeShopDomain, platformAppConfigured, registerShopifyApp, shopifySetupInfo,
 } from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
-import { fetchInventoryPage } from './services/shopify-inventory.js';
+import { fetchInventoryPage, fetchProducts } from './services/shopify-inventory.js';
 import { shopifyOrderBatch } from './services/shopify-metric-mapping.js';
 import { importMetrics } from './services/metric-import.js';
 import { closedDayRange, fetchClosedDays, fetchRefundsPage, localMidnightInstant, shopifyDailyBatch, shopifyRefundBatches } from './services/shopify-daily.js';
@@ -56,6 +56,16 @@ export const shopifyQueries = {
     });
     if (!integration) return forbidden();
     return fetchInventoryPage(integration.id, { first: boundedInt(args.first ?? 50, 'first', 50), after: args.after });
+  },
+  // Products from every connected store of the client, for tagging emails. Same access rule as shopifyInventory.
+  clientShopifyProducts: async (_: unknown, args: { clientId: string }, ctx: Context) => {
+    const user = await actor(ctx);
+    const client = await prisma.client.findFirst({ where: { id: args.clientId, ...clientScope(user) }, select: { id: true } });
+    if (!client) return forbidden();
+    const integrations = await prisma.integration.findMany({
+      where: { clientId: client.id, platform: 'shopify', enabled: true }, select: { id: true },
+    });
+    return (await Promise.all(integrations.map(integration => fetchProducts(integration.id)))).flat();
   },
   // Stored closed-day totals for a date range (store dates, inclusive). AOV and CVR are
   // calculated here from the stored rows and never stored themselves.

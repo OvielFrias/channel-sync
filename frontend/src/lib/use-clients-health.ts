@@ -1,11 +1,11 @@
 import { useMemo } from 'react';
 import { useQuery } from '@apollo/client/react';
-import { GET_CLIENTS, GET_CLIENTS_OVERVIEW } from '@/lib/graphql';
+import { GET_CLIENTS, GET_CLIENTS_OVERVIEW, GET_STOCK_ALERTS } from '@/lib/graphql';
 import { computeDateRange, parseRangePreset, type DateRangePreset } from '@/lib/date-range';
 import { evaluateHealth, type ClientHealthItem } from '@/lib/client-health';
 import { useRules } from '@/context/RulesContext';
 import { useOrganization } from '@/context/OrganizationContext';
-import type { Client, ClientOverviewSummary, ClientOverviewTotals, ThresholdRules } from '@/types';
+import type { Client, ClientOverviewSummary, ClientOverviewTotals, Notification, ThresholdRules } from '@/types';
 
 export interface UseClientsHealthOptions {
   skip?: boolean;
@@ -14,6 +14,8 @@ export interface UseClientsHealthOptions {
 
 export interface UseClientsHealthResult {
   items: ClientHealthItem[];
+  /** Persisted, still-open alerts for the same clients; empty while they load or when none exist. */
+  stockAlerts: Notification[];
   loading: boolean;
   error?: Error;
   refetch: () => Promise<void>;
@@ -53,6 +55,15 @@ export function useClientsHealth(
     refetch: refetchOverview,
   } = useQuery<{ clientsOverview: ClientOverviewSummary[] }>(GET_CLIENTS_OVERVIEW, {
     variables: { organizationId, from, to },
+    skip: skip || organizationLoading,
+  });
+
+  // Low-stock alerts are opened by the backend check, so the dashboard only reads them.
+  const {
+    data: stockAlertData,
+    refetch: refetchStockAlerts,
+  } = useQuery<{ stockAlerts: Notification[] }>(GET_STOCK_ALERTS, {
+    variables: {},
     skip: skip || organizationLoading,
   });
 
@@ -118,15 +129,22 @@ export function useClientsHealth(
     return result;
   }, [skip, clientsData?.clients, overviewData?.clientsOverview, rules]);
 
+  const stockAlerts = useMemo(() => stockAlertData?.stockAlerts ?? [], [stockAlertData?.stockAlerts]);
+
   const loading = !skip && (organizationLoading || clientsLoading || overviewLoading);
   const error = clientsError || overviewError;
 
   const refetch = async () => {
-    await Promise.all([refetchClients?.(), refetchOverview?.({ organizationId, from, to })]);
+    await Promise.all([
+      refetchClients?.(),
+      refetchOverview?.({ organizationId, from, to }),
+      refetchStockAlerts?.(),
+    ]);
   };
 
   return {
     items,
+    stockAlerts,
     loading,
     error,
     refetch,

@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Integration } from '@/types';
+import type { Integration, Notification } from '@/types';
 import { ClientAccountsView } from './ClientAccountsView';
 import { RulesProvider } from '@/context/RulesContext';
 
@@ -182,6 +182,7 @@ const mockItems = [
 vi.mock('@/lib/use-clients-health', () => ({
   useClientsHealth: () => ({
     items: mockItems,
+    stockAlerts: mockStockAlerts,
     loading: false,
     error: undefined,
     refetch: vi.fn(),
@@ -214,15 +215,16 @@ function integration(overrides: Partial<Integration>): Integration {
 }
 
 let mockIntegrations: Integration[] = [];
+let mockStockAlerts: Notification[] = [];
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
   vi.clearAllMocks();
   window.history.replaceState({}, '', '/clients');
+  mockStockAlerts = [];
   mockIntegrations = [
-    integration({ id: 'alpha-shopify', clientId: 'client-1', platform: 'shopify' }),
-    integration({
+    integration({ id: 'alpha-shopify', clientId: 'client-1', platform: 'shopify' }),    integration({
       id: 'alpha-meta',
       clientId: 'client-1',
       platform: 'meta_ads',
@@ -449,5 +451,59 @@ describe('ClientAccountsView connections', () => {
     const gamma = screen.getByRole('row', { name: /gamma silent/i });
     expect(within(gamma).getByText('Connected')).toBeInTheDocument();
     expect(within(gamma).queryByTitle('Install not finished')).not.toBeInTheDocument();
+  });
+
+  it('flags only the client with an open low-stock alert', () => {
+    mockStockAlerts = [{
+      id: 'stock-1',
+      clientId: 'client-2',
+      clientName: 'Beta Apparel',
+      severity: 'WARNING',
+      title: 'Low stock: Field Jacket — Size 101',
+      message: '2 left, below the 5-unit threshold',
+      metricType: 'inventory',
+      metricKey: 'stock_units',
+      subjectKey: 'variant-101',
+      currentValue: '2',
+      thresholdValue: '5',
+      valueScale: 0,
+      thresholdOperator: 'lt',
+      sourceAt: '2026-10-21T06:00:00.000Z',
+      createdAt: '2026-10-21T06:00:00.000Z',
+      resolvedAt: null,
+    }];
+    renderView();
+
+    const beta = screen.getByRole('row', { name: /beta apparel/i });
+    expect(within(beta).getByText('Low stock')).toBeInTheDocument();
+
+    const alpha = screen.getByRole('row', { name: /alpha brand/i });
+    expect(within(alpha).queryByText('Low stock')).not.toBeInTheDocument();
+    // The badge is the only addition: the row's own numbers are untouched.
+    expect(within(beta).getByText('1.25x')).toBeInTheDocument();
+  });
+
+  it('ignores a resolved alert when flagging a card', () => {
+    mockStockAlerts = [{
+      id: 'stock-old',
+      clientId: 'client-2',
+      clientName: 'Beta Apparel',
+      severity: 'WARNING',
+      title: 'Low stock: Field Jacket — Size 101',
+      message: '2 left, below the 5-unit threshold',
+      metricType: 'inventory',
+      metricKey: 'stock_units',
+      subjectKey: 'variant-101',
+      currentValue: '2',
+      thresholdValue: '5',
+      valueScale: 0,
+      thresholdOperator: 'lt',
+      sourceAt: '2026-10-20T06:00:00.000Z',
+      createdAt: '2026-10-20T06:00:00.000Z',
+      resolvedAt: '2026-10-21T06:00:00.000Z',
+    }];
+    renderView();
+
+    expect(screen.queryByText('Low stock')).not.toBeInTheDocument();
   });
 });

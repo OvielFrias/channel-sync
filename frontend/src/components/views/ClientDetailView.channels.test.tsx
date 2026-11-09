@@ -27,6 +27,11 @@ const overviewCalls: QueryOptions[] = [];
 const ordersCalls: QueryOptions[] = [];
 const insightsCalls: QueryOptions[] = [];
 
+// Email row fields beyond name and totals, for a synced email nobody has tagged.
+const UNTAGGED_EMAIL = {
+  recipients: null, clicks: null, activityId: null, sentAt: null, audiences: [], linkHandles: [],
+  suggestedFormat: null, suggestedIntent: null, format: null, intent: null, productIds: [], reviewed: false,
+};
 let mockIntegrations: Integration[] = [];
 let mockNotes: ClientNote[] = [];
 let mockOverviewData: ClientOverview | null = null;
@@ -231,8 +236,8 @@ beforeEach(() => {
         data: { clientEmailPerformance: [{
           integrationId: 'int-klaviyo', platform: 'klaviyo', accountName: 'Brand A Email', currency: 'USD',
           from: '2026-09-27', to: '2026-10-26', revenue: '1520.5', orders: '31', lastSyncedAt: '2026-10-27T02:01:00Z',
-          campaigns: [{ id: 'C1', name: 'October Sale', revenue: '900', orders: '18' }],
-          automations: [{ id: 'F1', name: 'Welcome', revenue: '620.5', orders: '13' }],
+          campaigns: [{ id: 'C1', name: 'October Sale', revenue: '900', orders: '18', ...UNTAGGED_EMAIL }],
+          automations: [{ id: 'F1', name: 'Welcome', revenue: '620.5', orders: '13', ...UNTAGGED_EMAIL }],
         }] },
         loading: false,
         error: undefined,

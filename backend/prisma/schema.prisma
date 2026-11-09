@@ -125,6 +125,7 @@ model Client {
   productSettings   ProductSetting[]
   businessDefault   ClientBusinessDefault?
   notifications     Notification[]
+  stockAlertRules   StockAlertRule[]
 
   @@index([organizationId])
 }
@@ -229,6 +230,23 @@ model EmailActivity {
   sourceId      String
   // Null until the provider has returned a name for it.
   name          String?
+  sentAt        DateTime?
+  // JSON arrays: list/segment names it was sent to, and /products/<handle> handles linked from it.
+  audiences     String?
+  linkHandles   String?
+  // Set once the email content has been read, so it is fetched only once.
+  contentCheckedAt DateTime?
+  // The content as read, for the preview shown while tagging. Omnisend's is a text-and-links rendering.
+  contentHtml   String?
+  // Style guessed from the content, and the tags a user approved (see services/email-style.ts).
+  suggestedFormat String?
+  suggestedIntent String?
+  format        String?
+  intent        String?
+  // JSON array of Shopify product GIDs.
+  productIds    String?
+  // Set when a user saves the tags; suggestions are shown only before that.
+  reviewedAt    DateTime?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
@@ -362,6 +380,25 @@ model ClientBusinessDefault {
   client              Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 }
 
+// The stock level that opens a low-stock alert for one client, in units. Threshold rules are
+// configuration only: they are read by the scheduled check, never by metric imports.
+// productKey is the Shopify product or variant id; "" is the client-wide rule every variant
+// falls back to. An empty string rather than NULL keeps one row per key in one unique index.
+model StockAlertRule {
+  id             String   @id @default(cuid())
+  clientId       String
+  productKey     String   @default("")
+  thresholdUnits Int
+  // A disabled rule stays visible but opens no new alerts.
+  enabled        Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  client         Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, productKey])
+  @@index([clientId, enabled])
+}
+
 enum NotificationSeverity {
   INFO
   WARNING
@@ -381,6 +418,9 @@ model Notification {
   message           String
   metricType        String
   metricKey         String
+  // The series subject inside metricKey, e.g. a Shopify variant id for a stock alert.
+  // Null for metrics with a single subject per client.
+  subjectKey        String?
   currentValue      BigInt?
   previousValue     BigInt?
   valueScale        Int                   @default(0)
@@ -389,6 +429,9 @@ model Notification {
   thresholdOperator String?
   sourceAt          DateTime
   dedupeKey         String
+  // Null while the condition holds. A stock alert is resolved by the check that finds the
+  // product restocked; a later crossing then opens a new alert under a fresh dedupeKey.
+  resolvedAt        DateTime?
   createdAt         DateTime              @default(now())
   updatedAt         DateTime              @updatedAt
   receipts          NotificationReceipt[]
@@ -396,6 +439,7 @@ model Notification {
   @@unique([clientId, dedupeKey])
   @@index([organizationId, createdAt])
   @@index([clientId, createdAt])
+  @@index([clientId, resolvedAt])
 }
 
 model NotificationReceipt {

@@ -32,6 +32,8 @@ import { Section } from '@/components/ui/section';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatusDot } from '@/components/ui/status-dot';
+import { StockAlertBadge } from '@/components/StockAlertBadge';
+import { stockAlertsByClient } from '@/lib/stock-alerts';
 import {
   Table,
   TableBody,
@@ -201,7 +203,8 @@ export function ClientAccountsView() {
   const activeRange = parseRangePreset(searchParams.get('range'));
   const rangeDays = RANGE_DAYS[activeRange];
 
-  const { items, loading, error, refetch } = useClientsHealth(activeRange);
+  const { items, stockAlerts, loading, error, refetch } = useClientsHealth(activeRange);
+  const stockByClient = useMemo(() => stockAlertsByClient(stockAlerts), [stockAlerts]);
   const {
     data: integrationsData,
     loading: integrationsLoading,
@@ -462,6 +465,7 @@ export function ClientAccountsView() {
                     ]
                       .filter(Boolean)
                       .join(' · ');
+                    const clientStock = stockByClient.get(client.id) ?? [];
 
                     return (
                       <TableRow
@@ -492,6 +496,9 @@ export function ClientAccountsView() {
                               <p className="mt-0.5 text-xs font-normal text-muted-foreground md:hidden">
                                 {note}
                               </p>
+                            )}
+                            {clientStock.length > 0 && (
+                              <StockAlertBadge count={clientStock.length} className="mt-1 font-normal" />
                             )}
                           </div>
                         </TableCell>

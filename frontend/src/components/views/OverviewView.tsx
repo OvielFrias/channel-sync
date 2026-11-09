@@ -27,6 +27,7 @@ import {
 import { PortfolioMix } from '@/components/PortfolioMix';
 import { DataHealth } from '@/components/DataHealth';
 import { InvestigationQueue } from '@/components/InvestigationQueue';
+import { stockAlertsByClient } from '@/lib/stock-alerts';
 
 const STATUS_ORDER = { bad: 0, warn: 1, stable: 2 } as const;
 
@@ -76,7 +77,8 @@ export function OverviewView() {
   const activeRange: DateRangePreset = parseRangePreset(searchParams.get('range'));
   const rangeDays = RANGE_DAYS[activeRange];
 
-  const { items, loading, error } = useClientsHealth(activeRange);
+  const { items, stockAlerts, loading, error } = useClientsHealth(activeRange);
+  const stockByClient = useMemo(() => stockAlertsByClient(stockAlerts), [stockAlerts]);
 
   const selectRange = (range: DateRangePreset) => {
     const params = new URLSearchParams(window.location.search);
@@ -251,7 +253,7 @@ export function OverviewView() {
           </>
         }
       >
-        <InvestigationQueue items={items} rules={rules} range={activeRange} />
+        <InvestigationQueue items={items} rules={rules} range={activeRange} stockByClient={stockByClient} />
 
         <Section
           title="Clients"

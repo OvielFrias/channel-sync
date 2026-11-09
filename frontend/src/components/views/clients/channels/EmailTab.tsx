@@ -1,20 +1,22 @@
 import { useQuery } from '@apollo/client/react';
-import { GET_CLIENT_EMAIL_PERFORMANCE } from '@/lib/graphql';
+import { GET_CLIENT_EMAIL_PERFORMANCE, GET_CLIENT_SHOPIFY_PRODUCTS } from '@/lib/graphql';
 import { formatConversions } from '@/lib/utils';
-import type { EmailActivityStats, EmailPerformance } from '@/types';
+import type { EmailActivityStats, EmailPerformance, ShopifyProduct } from '@/types';
 import { Section } from '@/components/ui/section';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatStrip } from '@/components/ui/stat-strip';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatMoney, platformLabel } from './channel-utils';
 import { StatusNote } from './shared';
+import { EmailInsights } from './EmailInsights';
+import { EmailTagEditor, EmailTags } from './EmailTagEditor';
 
 function shortDate(day: string) {
-  return new Date(day + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  return new Date(day + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 }
 
-function ActivityTable({ title, rows, currency, empty }: {
-  title: string; rows: EmailActivityStats[]; currency: string; empty: string;
+function ActivityTable({ title, rows, currency, empty, products }: {
+  title: string; rows: EmailActivityStats[]; currency: string; empty: string; products: ShopifyProduct[];
 }) {
   return (
     <Section title={title} description="Window totals, sorted by revenue.">
@@ -25,6 +27,9 @@ function ActivityTable({ title, rows, currency, empty }: {
           <TableHeader>
             <TableRow>
               <TableHead>Name</TableHead>
+              <TableHead>Sent</TableHead>
+              <TableHead>Segments</TableHead>
+              <TableHead>Tags</TableHead>
               <TableHead className="text-right">Revenue</TableHead>
               <TableHead className="text-right">Orders</TableHead>
             </TableRow>
@@ -33,8 +38,11 @@ function ActivityTable({ title, rows, currency, empty }: {
             {rows.map((row) => (
               <TableRow key={row.id}>
                 <TableCell className="max-w-[28rem] truncate" title={row.name ?? row.id}>
-                  {row.name ?? <span className="font-mono text-xs text-muted-foreground">{row.id}</span>}
+                  <EmailTagEditor row={row} products={products} />
                 </TableCell>
+                <TableCell className="whitespace-nowrap">{row.sentAt ? shortDate(row.sentAt.slice(0, 10)) : ''}</TableCell>
+                <TableCell className="max-w-[12rem] truncate" title={row.audiences.join(', ')}>{row.audiences.join(', ')}</TableCell>
+                <TableCell><EmailTags row={row} products={products} /></TableCell>
                 <TableCell className="text-right tabular-nums">{formatMoney(row.revenue, currency)}</TableCell>
                 <TableCell className="text-right tabular-nums">{formatConversions(Number(row.orders))}</TableCell>
               </TableRow>
@@ -46,7 +54,7 @@ function ActivityTable({ title, rows, currency, empty }: {
   );
 }
 
-function EmailAccount({ performance }: { performance: EmailPerformance }) {
+function EmailAccount({ performance, products }: { performance: EmailPerformance; products: ShopifyProduct[] }) {
   const currency = performance.currency ?? 'USD';
   const label = platformLabel(performance.platform);
   const automationsLabel = performance.platform === 'klaviyo' ? 'Automations (flows)' : 'Automations';
@@ -71,19 +79,20 @@ function EmailAccount({ performance }: { performance: EmailPerformance }) {
           <StatStrip
             items={[
               {
-                label: 'Email revenue (30 days)',
+                label: 'Email revenue',
                 value: performance.revenue == null ? '—' : formatMoney(performance.revenue, currency),
               },
               {
-                label: 'Email orders (30 days)',
+                label: 'Email orders',
                 value: performance.orders == null ? '—' : formatConversions(Number(performance.orders)),
               },
             ]}
           />
-          <ActivityTable title="Campaigns" rows={performance.campaigns} currency={currency}
+          <ActivityTable title="Campaigns" rows={performance.campaigns} currency={currency} products={products}
             empty="No email campaigns in this window." />
-          <ActivityTable title={automationsLabel} rows={performance.automations} currency={currency}
+          <ActivityTable title={automationsLabel} rows={performance.automations} currency={currency} products={products}
             empty="No automation emails in this window." />
+          <EmailInsights performance={performance} products={products} />
           <p className="text-xs text-muted-foreground">
             Revenue and orders {label} attributes to its emails. Last synced{' '}
             {new Date(performance.lastSyncedAt).toLocaleString('en-US')}.
@@ -101,6 +110,12 @@ export function EmailTab({ clientId }: { clientId: string }) {
     GET_CLIENT_EMAIL_PERFORMANCE,
     { variables: { clientId } },
   );
+  // Tagging works without products, so a store that cannot be read only leaves the picker empty.
+  const { data: productData } = useQuery<{ clientShopifyProducts: ShopifyProduct[] }>(
+    GET_CLIENT_SHOPIFY_PRODUCTS,
+    { variables: { clientId } },
+  );
+  const products = productData?.clientShopifyProducts ?? [];
   if (loading && !data) {
     return (
       <div className="space-y-2">
@@ -122,7 +137,7 @@ export function EmailTab({ clientId }: { clientId: string }) {
   return (
     <div className="flex flex-col gap-8">
       {accounts.map((performance) => (
-        <EmailAccount key={performance.integrationId} performance={performance} />
+        <EmailAccount key={performance.integrationId} performance={performance} products={products} />
       ))}
     </div>
   );

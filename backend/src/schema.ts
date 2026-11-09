@@ -93,7 +93,9 @@ export const typeDefs = /* GraphQL */ `
     expiresAt: String!
     accountExists: Boolean!
   }
-  type Client { id: ID! organizationId: ID! name: String! reportingTimezone: String! }
+  type Client { id: ID! organizationId: ID! name: String! reportingTimezone: String!
+    # Alerts currently open for this client (not resolved), across every alert type.
+    openAlertCount: Int! }
   type ClientNote {
     id: ID!
     clientId: ID!
@@ -199,6 +201,21 @@ export const typeDefs = /* GraphQL */ `
   # Agency-wide thresholds for "needs attention"; every page evaluates clients with these.
   type AlertRules { roasDrop: Float! merFloor: Float! cpaCeiling: Float! stockDays: Int! }
   input AlertRulesInput { roasDrop: Float! merFloor: Float! cpaCeiling: Float! stockDays: Int! }
+  # The unit threshold that opens a low-stock alert. productKey "" is the client-wide default.
+  type StockAlertRule {
+    id: ID!
+    clientId: ID!
+    productKey: String!
+    thresholdUnits: Int!
+    enabled: Boolean!
+    createdAt: String!
+    updatedAt: String!
+  }
+  input StockAlertRuleInput {
+    productKey: String
+    thresholdUnits: Int!
+    enabled: Boolean
+  }
   type ShopifySetup {
     platformAppConfigured: Boolean!
     oauthPublicUrl: String
@@ -232,7 +249,31 @@ export const typeDefs = /* GraphQL */ `
     costPerCheckout: Float
   }
   # Email-attributed revenue and orders, as decimal text in the account currency.
-  type EmailActivityStats { id: String! name: String revenue: String! orders: String! }
+  # recipients and clicks are null when the provider did not report them.
+  type EmailActivityStats {
+    id: String!
+    name: String
+    revenue: String!
+    orders: String!
+    recipients: String
+    clicks: String
+    # The stored row tagEmailActivity takes. Null until the sync has stored it.
+    activityId: ID
+    sentAt: String
+    # List and segment names (campaigns only), and /products/<handle> handles linked from the email.
+    audiences: [String!]!
+    linkHandles: [String!]!
+    # Guessed from the content; shown as suggestions until reviewed.
+    suggestedFormat: String
+    suggestedIntent: String
+    # Approved by a user. productIds are Shopify product GIDs.
+    format: String
+    intent: String
+    productIds: [String!]!
+    reviewed: Boolean!
+  }
+  input EmailTagInput { format: String intent: String productIds: [String!]! }
+  type ShopifyProduct { id: ID! title: String! handle: String! }
   type EmailPerformance {
     integrationId: ID!
     platform: String!
@@ -269,6 +310,14 @@ export const typeDefs = /* GraphQL */ `
   }
   type ShopifyInventoryPage { items: [ShopifyInventoryItem!]! nextCursor: String }
   type ShopifyOrderSync { ordersSynced: Int! metricsImported: Int! }
+  # What one low-stock check did, for the manual run and its test.
+  type StockAlertCheckResult {
+    clientsChecked: Int!
+    opened: Int!
+    refreshed: Int!
+    resolved: Int!
+    failed: Int!
+  }
   type ShopifyDailySync { daysSynced: Int! metricsImported: Int! refundsImported: Int! }
   type ShopifyDayStats {
     day: String!
@@ -364,6 +413,8 @@ export const typeDefs = /* GraphQL */ `
     message: String!
     metricType: String!
     metricKey: String!
+    # The series subject inside metricKey, e.g. the Shopify variant id of a stock alert.
+    subjectKey: String
     currentValue: String
     previousValue: String
     thresholdValue: String
@@ -372,6 +423,8 @@ export const typeDefs = /* GraphQL */ `
     thresholdOperator: String
     sourceAt: String!
     createdAt: String!
+    # Set once the condition no longer holds; null while the alert is open.
+    resolvedAt: String
     read: Boolean!
     readAt: String
     dismissed: Boolean!
@@ -394,6 +447,8 @@ export const typeDefs = /* GraphQL */ `
     clientId: ID
     read: Boolean
     includeDismissed: Boolean
+    # true returns only resolved alerts, false only open ones, null both.
+    resolved: Boolean
   }
 
   type Query {
@@ -423,6 +478,10 @@ export const typeDefs = /* GraphQL */ `
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
     metaTodayInsights(integrationId: ID!): MetaDayStats!
     clientEmailPerformance(clientId: ID!): [EmailPerformance!]!
+    # Live from every Shopify store the client has connected, never stored.
+    clientShopifyProducts(clientId: ID!): [ShopifyProduct!]!
+    # One email's stored content for its preview, or null when it has not been read.
+    emailActivityContent(activityId: ID!): String
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
@@ -431,6 +490,10 @@ export const typeDefs = /* GraphQL */ `
     clientBusinessDefaults(clientId: ID!): ClientBusinessDefaults
     notifications(first: Int, after: String, filter: NotificationFilter): NotificationPage!
     notificationUnreadCount(filter: NotificationFilter): Int!
+    # Low-stock thresholds the caller may read: client-wide and per-product rules.
+    stockAlertRules(clientId: ID!): [StockAlertRule!]!
+    # Open (unresolved) stock alerts, for the dashboard cards. Same authorization as notifications.
+    stockAlerts(clientId: ID): [Notification!]!
   }
 
   type Mutation {
@@ -467,12 +530,19 @@ export const typeDefs = /* GraphQL */ `
     runMarkov(sequence: [String!]!): MarkovResult!
     updateMetaAppSettings(appId: String!, appSecret: String): AppSettings!
     updateAlertRules(input: AlertRulesInput!): AlertRules!
+    # Creating or changing a rule is a manager action; omitting productKey sets the client default.
+    upsertStockAlertRule(clientId: ID!, input: StockAlertRuleInput!): StockAlertRule!
+    deleteStockAlertRule(id: ID!): Boolean!
+    # Runs the low-stock check now, scoped to the clients the caller manages.
+    runStockAlertCheck: StockAlertCheckResult!
     startMetaOAuth(organizationId: ID): String!
     connectMeta(accessToken: String!, organizationId: ID): MetaConnection!
     disconnectMeta(organizationId: ID): Boolean!
     linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
     # Klaviyo or Omnisend: the private API key is write-only.
     connectEmailPlatform(clientId: ID!, platform: String!, apiKey: String!): Integration!
+    # Approves or changes the products and style of one email. Owners and admins only.
+    tagEmailActivity(activityId: ID!, input: EmailTagInput!): Boolean!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
     markNotificationRead(id: ID!, read: Boolean!): Notification!
     markAllNotificationsRead(filter: NotificationFilter): Int!

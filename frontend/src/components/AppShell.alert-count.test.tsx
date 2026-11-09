@@ -53,6 +53,7 @@ const mockHealthItems = [
 vi.mock('@/lib/use-clients-health', () => ({
   useClientsHealth: () => ({
     items: mockHealthItems,
+    stockAlerts: [],
     loading: false,
     error: undefined,
     refetch: vi.fn(),

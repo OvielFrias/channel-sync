@@ -20,7 +20,7 @@ vi.mock('@/context/RulesContext', () => ({
 let mockItems: ClientHealthItem[] = [];
 
 vi.mock('@/lib/use-clients-health', () => ({
-  useClientsHealth: () => ({ items: mockItems }),
+  useClientsHealth: () => ({ items: mockItems, stockAlerts: [] }),
 }));
 
 function makeTotals(overrides: Partial<ClientOverviewTotals> = {}): ClientOverviewTotals {

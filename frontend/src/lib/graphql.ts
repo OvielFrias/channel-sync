@@ -69,6 +69,7 @@ export const GET_CLIENTS = gql`
       organizationId
       name
       reportingTimezone
+      openAlertCount
     }
   }
 `;
@@ -411,9 +412,33 @@ export const GET_CLIENT_EMAIL_PERFORMANCE = gql`
       revenue
       orders
       lastSyncedAt
-      campaigns { id name revenue orders }
-      automations { id name revenue orders }
+      campaigns {
+        id name revenue orders recipients clicks activityId sentAt audiences linkHandles
+        suggestedFormat suggestedIntent format intent productIds reviewed
+      }
+      automations {
+        id name revenue orders recipients clicks activityId sentAt audiences linkHandles
+        suggestedFormat suggestedIntent format intent productIds reviewed
+      }
     }
+  }
+`;
+
+export const GET_CLIENT_SHOPIFY_PRODUCTS = gql`
+  query GetClientShopifyProducts($clientId: ID!) {
+    clientShopifyProducts(clientId: $clientId) { id title handle }
+  }
+`;
+
+export const GET_EMAIL_ACTIVITY_CONTENT = gql`
+  query GetEmailActivityContent($activityId: ID!) {
+    emailActivityContent(activityId: $activityId)
+  }
+`;
+
+export const TAG_EMAIL_ACTIVITY = gql`
+  mutation TagEmailActivity($activityId: ID!, $input: EmailTagInput!) {
+    tagEmailActivity(activityId: $activityId, input: $input)
   }
 `;
 
@@ -801,5 +826,72 @@ export const GET_USERS = gql`
       role
       clientIds
     }
+  }
+`;
+
+const STOCK_ALERT_FIELDS = `
+  id
+  clientId
+  clientName
+  title
+  message
+  severity
+  metricType
+  metricKey
+  subjectKey
+  currentValue
+  thresholdValue
+  valueScale
+  thresholdOperator
+  sourceAt
+  createdAt
+  resolvedAt
+`;
+
+/** Open (unresolved) low-stock alerts; the dashboard cards flag the clients that have them. */
+export const GET_STOCK_ALERTS = gql`
+  query GetStockAlerts($clientId: ID) {
+    stockAlerts(clientId: $clientId) { ${STOCK_ALERT_FIELDS} }
+  }
+`;
+
+export const GET_STOCK_ALERT_RULES = gql`
+  query GetStockAlertRules($clientId: ID!) {
+    stockAlertRules(clientId: $clientId) {
+      id
+      clientId
+      productKey
+      thresholdUnits
+      enabled
+      createdAt
+      updatedAt
+    }
+  }
+`;
+
+export const UPSERT_STOCK_ALERT_RULE = gql`
+  mutation UpsertStockAlertRule($clientId: ID!, $input: StockAlertRuleInput!) {
+    upsertStockAlertRule(clientId: $clientId, input: $input) {
+      id
+      clientId
+      productKey
+      thresholdUnits
+      enabled
+      createdAt
+      updatedAt
+    }
+  }
+`;
+
+export const DELETE_STOCK_ALERT_RULE = gql`
+  mutation DeleteStockAlertRule($id: ID!) {
+    deleteStockAlertRule(id: $id)
+  }
+`;
+
+/** Runs the low-stock check now instead of waiting for the daily sync. */
+export const RUN_STOCK_ALERT_CHECK = gql`
+  mutation RunStockAlertCheck {
+    runStockAlertCheck { clientsChecked opened refreshed resolved failed }
   }
 `;

@@ -15,10 +15,11 @@ An OWNER or ADMIN of the client's organization opens Settings -> Connections ->
 Connect platform, picks the client and Klaviyo or Omnisend, and pastes the key.
 
 - Klaviyo: Settings -> API keys -> Create private API key, with Custom
-  access: Read for Accounts, Campaigns, Flows, Lists, Metrics and Segments.
+  access: Read for Accounts, Campaigns, Flows, Lists, Metrics, Segments and
+  Templates.
   Private keys start with `pk_`. A six-character public site ID is refused.
 - Omnisend: Store settings -> API keys -> Create API key, with read access to
-  brand details, campaigns, automations, segments and analytics.
+  brand details, campaigns, automations, segments, email templates and analytics.
 
 Leave customer records off (Klaviyo Profiles, Omnisend Contacts). A plain
 read-only key can also read every subscriber's email and phone number, and the
@@ -59,30 +60,52 @@ reconnecting an account also starts a first sync for just that account, in the
 background, so the connect form does not wait for it. Syncs run one at a time,
 and `SYNC_SCHEDULE=off` turns off both kinds. For every enabled
 Klaviyo or Omnisend integration with a stored key it calls
-`syncEmailReportsFor(integration, 30)` (src/services/email-reports.ts). Each
+`syncEmailReportsFor(integration, 365)` (src/services/email-reports.ts). Each
 integration is tried on its own, so one failing account never stops the others.
-The window is the last 30 closed days in the account timezone; today is never
-included. Only the email channel is counted; SMS and push are left out.
+The window is the last 365 closed days in the account timezone; today is never
+included. Both providers cap reports at one year. Only the email channel is counted; SMS and push are left out.
 
 Stored in `Metric` (metric keys `email_revenue`, money in the account currency,
-and `email_orders`, a count; both scale 6):
+and `email_orders`, a count; both scale 6). Campaign and automation window rows
+also get `email_recipients` and `email_clicks` (unique clicks) when the
+provider reports them; a missing count is not stored, rather than stored as 0:
 
 | What | granularity | sourceKey | attributionKey |
 |------|-------------|-----------|----------------|
 | Daily total, all email | `day` | `day:YYYY-MM-DD` | `total` |
-| One campaign, window total | `window` | `window:30d` | `campaign:<provider id>` |
-| One automation or flow, window total | `window` | `window:30d` | `automation:<provider id>` |
+| One campaign, window total | `window` | `window:365d` | `campaign:<provider id>` |
+| One automation or flow, window total | `window` | `window:365d` | `automation:<provider id>` |
 
 Every day in the window gets a daily row; a day with no attributed orders is
 stored as 0, because the report covered that day. Campaign and automation rows
 are totals for the whole window (`periodStart` to `periodEnd`), not split by day.
 Each run replaces them, and deletes the rows of campaigns or automations that
-are no longer in the window. Re-running the same day changes nothing.
+are no longer in the window, and any rows from an earlier window length. Re-running the same day changes nothing.
 
 `EmailActivity` holds the name of each campaign and automation, keyed by
 integration, kind (`campaign` or `automation`) and provider ID. Names are only
 looked up for IDs that do not have one yet. Deleting the integration deletes its
 metrics and names.
+
+It also holds what the Email tab's tags and insights use:
+- `sentAt` and `audiences` (list and segment names), campaigns only.
+- `linkHandles`, `suggestedFormat` and `suggestedIntent`, read once from the
+  email content (`contentCheckedAt` is set when it has been read). The rules are
+  in src/services/email-style.ts: links to `/products/<handle>`, plain text when
+  the email has at most one image, and the intent from its wording.
+- `contentHtml`, the content as read, shown in a sandboxed frame next to the
+  tag editor and read on its own through `emailActivityContent`. A flow keeps
+  all its messages, one after another. Omnisend's is a rough text-and-links
+  version built from its content blocks, since its API returns no HTML without
+  a write-level key.
+- `format`, `intent` and `productIds` (Shopify product GIDs), set by an
+  organization OWNER or ADMIN through `tagEmailActivity`, which also sets
+  `reviewedAt`. Syncs never change these. The product picker reads products
+  live from the client's Shopify stores (`clientShopifyProducts`).
+
+Content is read after the reports are stored. If reading fails (for example a
+key without template access, or a long rate limit), the sync stops reading
+content for that night and carries on the next night.
 
 ### Klaviyo
 
@@ -92,10 +115,15 @@ metrics and names.
 | `POST /api/metric-aggregates` | Placed Order count and value per day, by `$attributed_channel`; the `email` row is the daily total | 3/s, 60/min |
 | `POST /api/campaign-values-reports` | `conversions` and `conversion_value` per campaign message, email only, summed per campaign | 1/s, 2/min, 225/day |
 | `POST /api/flow-values-reports` | The same per flow message with `flow_name`, summed per flow | 1/s, 2/min, 225/day |
-| `GET /api/campaigns?filter=any(id,[...])` | Names of campaigns not seen before, 50 IDs per call | 10/s, 150/min |
+| `GET /api/campaigns?filter=any(id,[...])&include=campaign-audiences,campaign-messages` | Name, earliest message send time and included list/segment IDs of campaigns not seen before, 50 IDs per call | 10/s, 150/min |
+| `GET /api/lists` and `GET /api/segments` with `filter=any(id,[...])` | List and segment names, 10 IDs per call | 75/s, 750/min |
+| `GET /api/campaign-messages/{id}/template`, `GET /api/flow-messages/{id}/template` | Template HTML of each message, once per email | 10/s, 150/min (campaign); 3/s, 60/min (flow) |
 
-About 4 to 5 calls per account per night, 2 of them against the 225/day report
-limit. A 429 waits for `Retry-After` (up to 60 seconds) and retries, at most
+About 4 to 5 calls per account per night once every email has been read, 2 of
+them against the 225/day report limit. The first sync after connecting (or
+after this change) also reads one template per message, which can take a few
+minutes for an account with many flows. Message IDs come from the values
+reports' `campaign_message_id` and `flow_message_id` groupings. A 429 waits for `Retry-After` (up to 60 seconds) and retries, at most
 twice per call. Revision header: `KLAVIYO_REVISION` in email-platforms.ts.
 
 The daily totals count orders by the day they were placed. Campaign and flow
@@ -105,15 +133,23 @@ before the window).
 
 ### Omnisend
 
-One `POST /api/analytics/reports` request per brand per night, with two queries:
-`attributedRevenue` and `attributedOrders` by `timestamp` (day), and the same by
-`marketingActivityType` and `marketingActivityID`, both filtered to
-`messageChannel` Email over a custom range in the brand's UTC offset. The brand
-limit is 10 per minute and 55 per day, so this uses 1 of 55 (2 if a 429 is
-retried once). Startup runs also count, so each deploy uses one more.
+`POST /api/analytics/reports` with `attributedRevenue` and `attributedOrders` by
+`timestamp` (day), and the same by `marketingActivityType` and
+`marketingActivityID`, all filtered to `messageChannel` Email over a custom range
+in the brand's UTC offset. Omnisend allows at most 60 days in a day-granularity
+query and 4 queries per request, so the year of daily totals is split into seven
+60-day queries and the 365-day window takes two requests. The brand limit is 10
+per minute and 55 per day, so this uses 2 of 55 (more if a 429 is retried).
+Startup runs also count, so each deploy uses two more.
 
 Names come from `GET /api/campaigns/{id}` and `GET /api/automations/{id}` for
-IDs not seen before. These use the general API limit, not the analytics one.
+IDs not seen before. The campaign response also gives the send time
+(`startedAt`, else `sendingSettings.scheduledAt`) and the included segment IDs,
+named with `GET /api/segments/{id}`; no segment means all subscribers. Both give
+`contentID`s, read once with `GET /api/email-content/{id}`. Omnisend content is
+JSON blocks, not HTML, so link and image blocks are turned into tags before the
+style rules read them. The activities query also asks for `sent` and
+`clickedUnique`. These use the general API limit, not the analytics one.
 All Omnisend calls send `Authorization: Omnisend-API-Key <key>` and
 `Omnisend-Version: 2026-03-15`.
 
@@ -129,7 +165,15 @@ revision 2026-10-15; Omnisend API reference 2026-03-15):
   of the values reports, metric aggregates, and Omnisend analytics reports.
 - Omnisend's `Authorization: Omnisend-API-Key` header and `Omnisend-Version`.
 
+Checked against the docs on 2026-11-04: Klaviyo campaign includes
+(`definition.included`, `definition.send_options.send_time`), the message
+template endpoints, list and segment names, and the `recipients` and
+`clicks_unique` statistics; Omnisend `sent` and `clickedUnique`, and the
+campaign, automation, segment and email-content responses.
+
 Inferred, not shown in the docs, and not yet run against a live account:
+- The Omnisend email-content block shape (`type: 'image'`, `link` and `url`
+  fields). A different shape only weakens the suggestions.
 - The values of Klaviyo's `$attributed_channel` grouping (assumed `email`,
   `sms`, ...). The sync fails rather than storing zeros if it sees a value it
   does not know and no `email` row.

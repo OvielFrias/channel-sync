@@ -3,21 +3,23 @@ import type { DateRangePreset } from '@/lib/date-range';
 import { buildInvestigationQueue, investigationHref, investigationMoney } from '@/lib/investigations';
 import { formatAgo } from '@/lib/relative-time';
 import { ROUTES } from '@/lib/routes';
-import type { ThresholdRules } from '@/types';
+import type { Notification, ThresholdRules } from '@/types';
+import { StockWarningLine } from '@/components/StockAlertBadge';
 import { Link } from '@/components/ui/link';
 import { Section } from '@/components/ui/section';
 
-export function InvestigationQueue({ items, rules, range }: {
+export function InvestigationQueue({ items, rules, range, stockByClient }: {
   items: ClientHealthItem[];
   rules: ThresholdRules;
   range: DateRangePreset;
+  stockByClient?: ReadonlyMap<string, Notification[]>;
 }) {
-  const entries = buildInvestigationQueue(items, rules);
+  const entries = buildInvestigationQueue(items, rules, stockByClient);
   const days = range.slice(0, -1);
   return (
     <Section
       title={`Investigate next${entries.length ? ` · ${entries.length}` : ''}`}
-      description="Needs attention, then warnings, then data checks. Within each group: currency, then highest spend. Unknown or mixed currencies come last. Spend is exposure, not estimated loss."
+      description="Needs attention, then warnings, then data and low-stock checks. Within each group: currency, then highest spend. Unknown or mixed currencies come last. Spend is exposure, not estimated loss."
       action={<Link href={`${ROUTES.alerts}?range=${range}`} className="text-sm text-muted-foreground hover:text-foreground">Edit rules</Link>}
       fill
       className="lg:flex-[2]"
@@ -36,12 +38,13 @@ export function InvestigationQueue({ items, rules, range }: {
                     <div className="flex flex-wrap items-baseline justify-between gap-1">
                       <Link href={investigationHref(entry, range)} className="font-medium hover:underline">{client.name}</Link>
                       <span className={entry.evidence.length && health.status === 'bad' ? 'text-xs text-destructive' : 'text-xs text-warning'}>
-                        {entry.evidence.length ? health.status === 'bad' ? 'Needs attention' : 'Warning' : 'Check data'}
+                        {entry.evidence.length ? health.status === 'bad' ? 'Needs attention' : 'Warning' : entry.stockOnly ? 'Low stock' : 'Check data'}
                       </span>
                     </div>
                     <ul className="space-y-1 text-sm">
                       {entry.evidence.map((e) => <li key={e.focus}>{e.text}</li>)}
                     </ul>
+                    <StockWarningLine alerts={entry.stock} />
                     <p className="text-xs text-muted-foreground">
                       Last {days} days · Spend {summary.mixedCurrency ? 'not comparable (mixed currencies)' : investigationMoney(summary.totals.spend, summary.currency)}
                       {' · '}Latest data {formatAgo(summary.lastDataAt) ?? 'unavailable'}
