@@ -17,6 +17,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
 import { useOrganization } from '@/context/OrganizationContext';
 import { evaluateHealth } from '@/lib/client-health';
+import { parseInvestigationFocus } from '@/lib/investigations';
+import { InvestigationContext } from '@/components/InvestigationContext';
 import { cn } from '@/lib/utils';
 import type { Client, ClientNote, ClientOverview, HealthStatus, Integration, Organization } from '@/types';
 import { ConfirmRemoveDialog } from '@/components/ConfirmRemoveDialog';
@@ -99,6 +101,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
 
   const rawRange = searchParams.get('range');
   const activeRange: DateRangePreset = parseRangePreset(rawRange);
+  const investigationFocus = parseInvestigationFocus(searchParams.get('investigate'));
 
   const { from, to } = useMemo(() => computeDateRange(activeRange), [activeRange]);
   const rangeDays = RANGE_DAYS[activeRange];
@@ -121,6 +124,12 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
     }
     const qs = params.toString();
     replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  };
+
+  const closeInvestigation = () => {
+    const params = new URLSearchParams(window.location.search);
+    params.delete('investigate');
+    replaceNavigate(`${window.location.pathname}${params.size ? `?${params}` : ''}`);
   };
 
   // Queries
@@ -262,9 +271,13 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
       )}
 
       {/* KPI Strip */}
+      {overview && investigationFocus && (
+        <InvestigationContext client={client} overview={overview} rules={rules} focus={investigationFocus} range={activeRange} onClose={closeInvestigation} />
+      )}
       {overview && (
         <KpiStrip
           overview={overview}
+          investigationFocus={investigationFocus}
           onConnectPlatform={isAdmin ? () => setConnectOpen(true) : undefined}
         />
       )}

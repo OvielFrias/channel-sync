@@ -12,7 +12,7 @@ vi.mock('@/context/RulesContext', () => ({ useRules: () => ({ rules }) }));
 vi.mock('@/lib/use-clients-health', () => ({
   useClientsHealth: () => ({ items: mockItems, stockAlerts: mockStockAlerts, loading: false, error: undefined }),
 }));
-// The sidebar panels ask for connection health; these tests are about the attention list.
+// The sidebar panels ask for connection health; these tests are about the investigation queue.
 vi.mock('@/components/DataHealth', () => ({ DataHealth: () => null }));
 vi.mock('@/components/PortfolioMix', () => ({ PortfolioMix: () => null }));
 
@@ -27,7 +27,7 @@ function totals(overrides: Partial<ClientOverviewTotals> = {}): ClientOverviewTo
 function item(id: string, name: string, current: Partial<ClientOverviewTotals> = {}): ClientHealthItem {
   const summary: ClientOverviewSummary = {
     clientId: id, currency: 'USD', mixedCurrency: false, isMock: false,
-    hasShopify: true, hasMeta: true, lastDataAt: '2026-10-27T09:00:00Z',
+    hasShopify: true, hasMeta: true, lastDataAt: new Date().toISOString(),
     totals: totals(current), previousTotals: totals(),
   };
   return {
@@ -58,9 +58,12 @@ function stockAlert(clientId: string, clientName: string): Notification {
   };
 }
 
-function attentionList() {
-  const heading = screen.getByRole('heading', { name: /needs attention/i });
-  return within(heading.closest('section')!);
+function queue() {
+  return within(screen.getByRole('list', { name: 'Investigation priority' }));
+}
+
+function queueHeading() {
+  return screen.getByRole('heading', { name: /investigate next/i });
 }
 
 beforeEach(() => {
@@ -75,7 +78,7 @@ describe('OverviewView stock alerts', () => {
   it('lists only rule breakers when nothing is low on stock', () => {
     render(<OverviewView />);
 
-    const list = attentionList();
+    const list = queue();
     expect(list.getByText('Beta Apparel')).toBeInTheDocument();
     expect(list.queryByText('Alpha Brand')).not.toBeInTheDocument();
     expect(list.queryByText(/^Low stock: /)).not.toBeInTheDocument();
@@ -85,26 +88,38 @@ describe('OverviewView stock alerts', () => {
     mockStockAlerts = [stockAlert('c1', 'Alpha Brand')];
     render(<OverviewView />);
 
-    const list = attentionList();
-    expect(list.getByText('Alpha Brand')).toBeInTheDocument();
+    const list = queue();
+    expect(list.getByRole('link', { name: 'Alpha Brand' })).toHaveAttribute('href', '/alerts?range=30d');
+    expect(list.getByText('Low stock')).toBeInTheDocument();
     expect(list.getByText('Low stock: Field Jacket — Size 101')).toBeInTheDocument();
-    // Still only one entry per client, alongside the client that breaks a rule.
-    expect(list.getByText('Beta Apparel')).toBeInTheDocument();
+    // The rule breach still ranks first; the stock-only client follows it.
+    const names = list.getAllByRole('link', { name: /^(Alpha Brand|Beta Apparel)$/ }).map((link) => link.textContent);
+    expect(names).toEqual(['Beta Apparel', 'Alpha Brand']);
   });
 
-  it('counts the stock alerting client in the attention badge', () => {
+  it('shows the stock warning on a client that also breaks a rule', () => {
+    mockStockAlerts = [stockAlert('c2', 'Beta Apparel')];
+    render(<OverviewView />);
+
+    const list = queue();
+    expect(list.getByText('MER 1.60x vs 2.00x floor')).toBeInTheDocument();
+    expect(list.getByText('Low stock: Field Jacket — Size 101')).toBeInTheDocument();
+    expect(list.getByRole('link', { name: 'Beta Apparel' }).getAttribute('href')).toContain('investigate=mer');
+    expect(list.queryByText('Alpha Brand')).not.toBeInTheDocument();
+  });
+
+  it('counts the stock alerting client in the queue heading', () => {
     mockStockAlerts = [stockAlert('c1', 'Alpha Brand')];
     render(<OverviewView />);
 
-    const heading = screen.getByRole('heading', { name: /needs attention/i });
-    expect(within(heading).getByText('2')).toBeInTheDocument();
+    expect(queueHeading()).toHaveTextContent('Investigate next · 2');
   });
 
   it('ignores a resolved alert', () => {
     mockStockAlerts = [{ ...stockAlert('c1', 'Alpha Brand'), resolvedAt: '2026-10-27T03:00:00.000Z' }];
     render(<OverviewView />);
 
-    const list = attentionList();
+    const list = queue();
     expect(list.queryByText('Alpha Brand')).not.toBeInTheDocument();
     expect(list.queryByText(/^Low stock: /)).not.toBeInTheDocument();
   });

@@ -5,6 +5,7 @@ export interface StatStripItem {
   label: string
   value: ReactNode
   hint?: ReactNode
+  highlighted?: boolean
 }
 
 export interface StatStripProps {
@@ -37,7 +38,10 @@ export function StatStrip({ items, className }: StatStripProps) {
             index >= 2 && "border-t border-border pt-3 sm:border-t-0 sm:pt-0.5",
             index > 0 && "sm:border-l sm:pl-5",
             "sm:first:pl-0 sm:last:pr-0",
+            item.highlighted && "rounded-md bg-warning/10 ring-2 ring-warning/50",
           )}
+          role={item.highlighted ? 'group' : undefined}
+          aria-label={item.highlighted ? `${item.label} — investigation focus` : undefined}
         >
           <span className="block text-xs text-muted-foreground">{item.label}</span>
           <div className="mt-1 text-2xl font-semibold tabular-nums tracking-tight [font-stretch:88%] lg:text-[1.75rem] lg:leading-8">
