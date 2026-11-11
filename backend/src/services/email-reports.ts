@@ -379,19 +379,64 @@ function contentIds(value: unknown): string[] {
 
 const escapeHtml = (text: string) => text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
+// Readers for Omnisend's loosely typed content JSON.
+const obj = (value: unknown) => (value && typeof value === 'object' ? value as Record<string, unknown> : {});
+const str = (value: unknown) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
+const list = (value: unknown) => (Array.isArray(value) ? value : []);
+
+// Image sources are either full URLs or paths on Omnisend's own image host.
+const OMNISEND_IMAGE_HOST = 'https://app.omnisend.com';
+const imageUrl = (source: unknown) => {
+  const path = str(source);
+  return /^https?:\/\//.test(path) ? path : path.startsWith('/') ? OMNISEND_IMAGE_HOST + path : '';
+};
+
+/** A CSS value that cannot close the style attribute or add a declaration. */
+const cssValue = (value: unknown) => str(value).replace(/[";<>]/g, '');
+/** Omnisend style properties as inline CSS (camelCase to kebab-case; names CSS does not know are ignored by the browser). */
+const css = (style: unknown) => Object.entries(obj(style))
+  .map(([key, value]) => [key === 'alignment' ? 'text-align' : key.replace(/[A-Z]/g, c => '-' + c.toLowerCase()), cssValue(value)])
+  .filter(([, value]) => value)
+  .map(([key, value]) => key + ':' + value).join(';');
+
+const link = (href: string, inner: string) => (href ? `<a href="${escapeHtml(href)}">${inner}</a>` : inner);
+const img = (source: unknown, alt: unknown) =>
+  `<img src="${escapeHtml(imageUrl(source))}" alt="${escapeHtml(str(alt))}" style="max-width:100%;display:block;margin:0 auto">`;
+
+function omnisendBlock(block: Record<string, unknown>, settings: Record<string, unknown>): string {
+  const image = obj(block.image), button = obj(block.button), product = obj(block.product);
+  const inner = (() => {
+    switch (block.type) {
+      case 'text': return str(block.text);
+      case 'image': return link(str(image.link), img(image.source, image.altText));
+      case 'logo': return link(str(obj(block.logo).link), img(obj(settings.logo).source, 'logo'));
+      case 'video': return link(str(obj(block.video).link), img(obj(obj(block.video).image).source, 'video'));
+      case 'button': return `<a href="${escapeHtml(str(button.link))}" style="display:inline-block;padding:12px 24px;background:#383838;color:#fff;text-decoration:none">${escapeHtml(str(button.text))}</a>`;
+      case 'product': return link(str(product.link), img(product.imageUrl, product.title)) +
+        `<p><strong>${escapeHtml(str(product.title))}</strong> ${escapeHtml(str(product.price))}</p>`;
+      case 'htmlCode': return `<style>${str(obj(block.htmlCode).style)}</style>${str(obj(block.htmlCode).body)}`;
+      case 'lineSpace': return '<hr>';
+      default: return list(block.components).map(part => omnisendBlock(obj(part), settings)).join('');
+    }
+  })();
+  return inner ? `<div style="${css(block.styleProperties)}">${inner}</div>` : '';
+}
+
 /**
- * Omnisend content is JSON sections, not HTML. Links become anchors and image blocks become <img>,
- * so the style rules can read it and the preview shows a rough text-and-links version.
+ * Omnisend content is JSON (sections > rows > columns > blocks), not HTML, and its API has no rendered
+ * version. This lays the blocks out as the email does, so the preview looks like the email and the
+ * style rules can read it. Social icons, discount and order blocks are left out.
  */
-function contentAsHtml(value: unknown, key = ''): string {
-  if (typeof value === 'string') {
-    return key === 'link' || key === 'url' ? `<p><a href="${escapeHtml(value)}">${escapeHtml(value)}</a></p>` : value + ' ';
-  }
-  if (Array.isArray(value)) return value.map(item => contentAsHtml(item)).join('');
-  if (!value || typeof value !== 'object') return '';
-  const object = value as Record<string, unknown>;
-  const image = object.type === 'image' ? `<img src="${typeof object.url === 'string' ? escapeHtml(object.url) : ''}" style="max-width:100%">` : '';
-  return image + Object.entries(object).map(([k, item]) => contentAsHtml(item, k)).join('');
+function contentAsHtml(value: unknown): string {
+  const content = obj(value), settings = obj(content.generalSettings), page = obj(settings.content);
+  const sections = list(content.sections).map(section => `<div style="${css(obj(section).styleProperties)}">` +
+    list(obj(section).rows).map(row => '<table width="100%" cellpadding="0" cellspacing="0"><tr>' +
+      list(obj(row).columns).map(column => `<td valign="top" style="width:${cssValue(obj(column).width)}">` +
+        list(obj(column).blocks).map(block => omnisendBlock(obj(block), settings)).join('') + '</td>').join('') +
+      '</tr></table>').join('') + '</div>').join('');
+  if (!sections) return '';
+  return `<div style="background:${cssValue(obj(settings.body).backgroundColor) || '#fff'};padding:16px 0">` +
+    `<div style="max-width:${cssValue(page.width) || '600px'};margin:0 auto;${css({ ...page, width: '' })}">${sections}</div></div>`;
 }
 
 async function omnisendDetails(apiKey: string, pending: Pending[]) {

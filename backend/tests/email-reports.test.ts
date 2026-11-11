@@ -206,12 +206,19 @@ beforeEach(() => {
       }
       if (url.pathname === '/api/segments/seg1') return Response.json({ segmentID: 'seg1', name: 'Engaged 90 days' });
       if (url.pathname === '/api/email-content/ct1') {
-        return Response.json({ sections: [{ blocks: [
-          { type: 'image', url: 'https://cdn.example/hero.png' }, { type: 'image', url: 'https://cdn.example/box.png' },
-          { type: 'text', text: '<p>Black Friday sale</p>' }, { type: 'button', link: 'https://shop.example/products/gift-box' },
-        ] }] });
+        return Response.json({
+          generalSettings: { content: { width: '600px', fontFamily: 'Arial, sans-serif' }, body: { backgroundColor: '#EDEEF0' } },
+          sections: [{ id: 's1', styleProperties: { backgroundColor: '#FFFFFF' }, rows: [{ id: 'r1', columns: [{ id: 'c1', width: '600px', blocks: [
+            { id: 'b1', type: 'image', image: { source: 'https://cdn.example/hero.png', altText: 'Hero' } },
+            { id: 'b2', type: 'image', image: { source: '/image/newsletter/box1' } },
+            { id: 'b3', type: 'text', text: '<p>Black Friday sale</p>', styleProperties: { padding: '16px', alignment: 'center' } },
+            { id: 'b4', type: 'button', button: { text: 'Shop the box', link: 'https://shop.example/products/gift-box' } },
+          ] }] }] }],
+        });
       }
-      if (url.pathname === '/api/email-content/ct2') return Response.json({ sections: [{ type: 'text', text: 'Welcome! A guide to our story.' }] });
+      if (url.pathname === '/api/email-content/ct2') {
+        return Response.json({ sections: [{ id: 's1', rows: [{ id: 'r1', columns: [{ id: 'c1', blocks: [{ id: 'b1', type: 'text', text: '<p>Welcome! A guide to our story.</p>' }] }] }] }] });
+      }
     }
     throw new Error('Unexpected fetch ' + method + ' ' + url);
   }) as typeof fetch;
@@ -367,6 +374,14 @@ test('Omnisend: one analytics request covers daily totals, campaigns and automat
     [null, null, '[]', 'plain-text', 'educational'],
     ['2026-10-03T10:00:00.000Z', '["Engaged 90 days"]', '["gift-box"]', 'designed', 'offer'],
   ]);
+  // The preview lays the blocks out like the email: page and section styles, images (Omnisend paths on its image host),
+  // copy and the button, with no IDs or settings shown as text.
+  const preview = names[1].contentHtml!;
+  assert.match(preview, /^<div style="background:#EDEEF0;padding:16px 0"><div style="max-width:600px;margin:0 auto;font-family:Arial, sans-serif">/);
+  assert.match(preview, /<img src="https:\/\/cdn.example\/hero.png" alt="Hero"[^>]*>[\s\S]*<img src="https:\/\/app.omnisend.com\/image\/newsletter\/box1"/);
+  assert.match(preview, /<div style="padding:16px;text-align:center"><p>Black Friday sale<\/p><\/div>/);
+  assert.match(preview, /<a href="https:\/\/shop.example\/products\/gift-box"[^>]*>Shop the box<\/a>/);
+  assert.doesNotMatch(preview, /\bs1\b|\bb1\b|#FFFFFF</);
 
   // The next day's run costs one analytics request and nothing else.
   requests = [];

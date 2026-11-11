@@ -92,12 +92,21 @@ It also holds what the Email tab's tags and insights use:
 - `linkHandles`, `suggestedFormat` and `suggestedIntent`, read once from the
   email content (`contentCheckedAt` is set when it has been read). The rules are
   in src/services/email-style.ts: links to `/products/<handle>`, plain text when
-  the email has at most one image, and the intent from its wording.
+  the email has no images, or up to three images around at least 60 words of
+  copy (a letter with a hero image), and the intent from its wording.
 - `contentHtml`, the content as read, shown in a sandboxed frame next to the
   tag editor and read on its own through `emailActivityContent`. A flow keeps
-  all its messages, one after another. Omnisend's is a rough text-and-links
-  version built from its content blocks, since its API returns no HTML without
-  a write-level key.
+  all its messages, one after another. Omnisend's API has no rendered HTML, only
+  JSON (sections > rows > columns > blocks), so the sync lays the blocks out as
+  the email does: page width and colors, section and block styles, columns as
+  table cells, and text, image, logo, button, product, video and custom HTML
+  blocks. Image paths such as `/image/newsletter/<id>` are loaded from
+  `https://app.omnisend.com`. Social icons, discount and order blocks are left
+  out, and personalization tags such as `[[contact.first_name]]` show as written.
+
+Migration `20261111000000_email_reread` clears `contentCheckedAt` once, so the
+next sync reads every email again for the rebuilt Omnisend preview and the new
+plain-text rule. Approved tags are not changed.
 - `format`, `intent` and `productIds` (Shopify product GIDs), set by an
   organization OWNER or ADMIN through `tagEmailActivity`, which also sets
   `reviewedAt`. Syncs never change these. The product picker reads products
@@ -147,7 +156,7 @@ IDs not seen before. The campaign response also gives the send time
 (`startedAt`, else `sendingSettings.scheduledAt`) and the included segment IDs,
 named with `GET /api/segments/{id}`; no segment means all subscribers. Both give
 `contentID`s, read once with `GET /api/email-content/{id}`. Omnisend content is
-JSON blocks, not HTML, so link and image blocks are turned into tags before the
+JSON blocks, not HTML, so they are laid out as HTML (see above) before the
 style rules read them. The activities query also asks for `sent` and
 `clickedUnique`. These use the general API limit, not the analytics one.
 All Omnisend calls send `Authorization: Omnisend-API-Key <key>` and
@@ -171,9 +180,12 @@ template endpoints, list and segment names, and the `recipients` and
 `clicks_unique` statistics; Omnisend `sent` and `clickedUnique`, and the
 campaign, automation, segment and email-content responses.
 
+Checked on 2026-11-11: Omnisend block fields against the
+`PUT /api/email-content/{id}` schema, and the image host against a live
+account. Image paths `/image/newsletter/<id>` from a real email load from
+`https://app.omnisend.com` (a made-up ID returns a 1x1 placeholder GIF).
+
 Inferred, not shown in the docs, and not yet run against a live account:
-- The Omnisend email-content block shape (`type: 'image'`, `link` and `url`
-  fields). A different shape only weakens the suggestions.
 - The values of Klaviyo's `$attributed_channel` grouping (assumed `email`,
   `sms`, ...). The sync fails rather than storing zeros if it sees a value it
   does not know and no `email` row.

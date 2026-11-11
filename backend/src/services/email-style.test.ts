@@ -11,9 +11,14 @@ test('product handles come from /products/ links only, once each', () => {
 });
 
 test('style guess reads image count and wording', () => {
-  assert.deepEqual(guessStyle('<p>Hey, a quick note from me. Here are three tips for brewing.</p><img src="logo.png">'),
+  const letter = '<p>Hey, a quick note from me. Here are three tips for brewing.</p>' + '<p>We roast every bean by hand in small batches.</p>'.repeat(7);
+  assert.deepEqual(guessStyle('<p>Hey, a quick note from me. Here are three tips for brewing.</p>'),
     { format: 'plain-text', intent: 'educational' });
-  assert.deepEqual(guessStyle('<img src="a"><img src="b"><p>Introducing our new mug. 20% off this week!</p>'),
+  // A letter with a hero image and two more is still plain text.
+  assert.equal(guessStyle('<img src="hero"><img src="a"><img src="b">' + letter).format, 'plain-text');
+  assert.equal(guessStyle('<img src="a"><img src="b"><img src="c"><img src="d">' + letter).format, 'designed');
+  // Images carrying the email with little copy.
+  assert.deepEqual(guessStyle('<img src="a"><p>Introducing our new mug. 20% off this week!</p>'),
     { format: 'designed', intent: 'offer' });
   // Wording inside <style> is not read as copy.
   assert.equal(guessStyle('<style>.sale { color: red }</style><p>Our story so far.</p>').intent, 'story');

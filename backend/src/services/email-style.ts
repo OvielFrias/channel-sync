@@ -24,12 +24,22 @@ const INTENT_RULES: [EmailIntent, RegExp][] = [
   ['educational', /\bhow to\b|\btips?\b|\bguide\b|\bstep[- ]by[- ]step\b|\bdid you know\b/],
 ];
 
-/** Plain-text if it carries at most one image (a logo); intent from the first matching wording rule, else story. */
+// A letter with a hero image and a couple more still reads as plain text; past this it is built from images.
+const PLAIN_TEXT_MAX_IMAGES = 3;
+// Below this much copy, any image carries the email (footers alone run to about 40 words).
+const PLAIN_TEXT_MIN_WORDS = 60;
+
+/**
+ * Plain-text when it is mostly written copy: no images, or a few images around real copy.
+ * Intent from the first matching wording rule, else story.
+ */
 export function guessStyle(html: string): { format: EmailFormat; intent: EmailIntent } {
   const images = html.match(/<img\b/gi)?.length ?? 0;
   const text = html.replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replaceAll('&nbsp;', ' ').toLowerCase();
+  const words = text.split(/\s+/).filter(word => /[a-z]/.test(word)).length;
+  const plain = images === 0 || (images <= PLAIN_TEXT_MAX_IMAGES && words >= PLAIN_TEXT_MIN_WORDS);
   return {
-    format: images <= 1 ? 'plain-text' : 'designed',
+    format: plain ? 'plain-text' : 'designed',
     intent: INTENT_RULES.find(([, rule]) => rule.test(text))?.[0] ?? 'story',
   };
 }
