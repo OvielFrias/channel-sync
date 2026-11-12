@@ -24,4 +24,4 @@ esac
 
 docker build -t "$IMAGE" "$DIR"
 docker rm -f channelsync-mcp >/dev/null 2>&1 || true
-exec docker run --rm --name channelsync-mcp -p 8000:8000 -e MCP_TOKEN="$TOKEN" "$IMAGE"
+exec docker run --rm --name channelsync-mcp -p 127.0.0.1:8000:8000 -e MCP_TOKEN="$TOKEN" "$IMAGE"

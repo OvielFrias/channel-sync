@@ -186,6 +186,25 @@ test('completed install stores the access token encrypted', async () => {
 
 const adminHost = (handle: string) => Buffer.from(`admin.shopify.com/store/${handle}`).toString('base64');
 
+test('an in-flight installation cannot save a token after the store is disabled or its app secret is replaced', async t => {
+  for (const change of ['disable', 'replace']) {
+    await t.test(change, async t => {
+      const shop = `install-${change}.myshopify.com`;
+      const registration = { clientId: 'client-a', shop, sourceTimezone: 'UTC', appClientId: 'store-app', appClientSecret: APP_SECRET };
+      const id = await registerShopifyApp(registration);
+      t.mock.method(globalThis, 'fetch', async () => {
+        if (change === 'disable') await prisma.integration.update({ where: { id }, data: { enabled: false } });
+        else await registerShopifyApp({ ...registration, appClientSecret: 'replacement-test-secret' });
+        return Response.json({ access_token: 'stale-test-token', scope: SHOPIFY_SCOPES });
+      });
+      await assert.rejects(completeInstall(signedCallback({ shop, code: 'abc', timestamp: '1' })), /registration changed/);
+      const credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId: id } });
+      assert.equal(credential.encryptedAccessToken, null);
+      assert.equal(credential.grantedScopes, null);
+    });
+  }
+});
+
 test('a store connected under its admin handle is moved to the domain Shopify signs for', async () => {
   // admin.shopify.com/store/sauce-shop is really sauce-shop-2.myshopify.com.
   const id = await registerShopifyApp({
