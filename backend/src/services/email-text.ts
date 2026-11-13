@@ -1,0 +1,53 @@
+import { productHandles } from './email-style.js';
+
+// An email's stored HTML as plain text for reading, so Claude does not wade through markup.
+// Only tags are interpreted: nothing in the content is ever run or followed.
+
+const MAX_TEXT = 20_000;
+const MAX_LINKS = 100;
+// A tag with quoted attribute values, which may contain ">".
+const TAG = /<(\/?)([a-z][a-z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+const HIDDEN = /<(head|style|script)\b[\s\S]*?(?:<\/\1[^>]*>|$)|<!--[\s\S]*?(?:-->|$)/gi;
+const BLOCKS = new Set(['p', 'div', 'br', 'tr', 'td', 'th', 'table', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'hr', 'blockquote', 'section', 'article', 'header', 'footer', 'center']);
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', shy: '', zwnj: '', zwj: '', ndash: '\u2013', mdash: '\u2014',
+  hellip: '\u2026', lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201c', rdquo: '\u201d', bull: '\u2022', copy: '\u00a9', reg: '\u00ae', trade: '\u2122' };
+
+function decode(text: string): string {
+  return text.replace(/&(?:#(\d+)|#x([\da-f]+)|([a-z]+));/gi, (whole, dec, hex, name) => {
+    if (name) return ENTITIES[name.toLowerCase()] ?? whole;
+    const code = dec ? Number(dec) : parseInt(hex, 16);
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole;
+  });
+}
+
+const attribute = (attributes: string, name: string) => {
+  const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attributes);
+  return match ? decode(match[1] ?? match[2]).trim() : '';
+};
+
+/** Readable text, the distinct http and https links, and the Shopify product handles linked from an email's HTML. */
+export function emailText(html: string): { text: string; links: string[]; productHandles: string[] } {
+  // Line breaks in the source are only whitespace; block tags add the real ones.
+  const visible = html.replace(HIDDEN, ' ').replace(/\s+/g, ' ');
+  const links = new Set<string>();
+  const marked = visible.replace(TAG, (_, closing: string, name: string, attributes: string) => {
+    const tag = name.toLowerCase();
+    if (tag === 'img' && !closing) {
+      const alt = attribute(attributes, 'alt');
+      return alt ? `[image: ${alt}]` : '[image]';
+    }
+    if (tag === 'a' && !closing) {
+      const href = attribute(attributes, 'href');
+      if (/^https?:\/\//i.test(href) && links.size < MAX_LINKS) links.add(href);
+    }
+    return BLOCKS.has(tag) ? '\n' : '';
+  });
+  const text = decode(marked)
+    .replace(/[\u00ad\u034f\u200b-\u200f\ufeff]/g, '')
+    .split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+  return {
+    text: text.length > MAX_TEXT ? text.slice(0, MAX_TEXT).trimEnd() + '\n[text cut]' : text,
+    links: [...links], productHandles: productHandles(visible),
+  };
+}

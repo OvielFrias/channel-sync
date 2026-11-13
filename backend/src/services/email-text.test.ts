@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { emailText } from './email-text.js';
+
+test('drops head, style, script and comments, so their text never reaches the reader', () => {
+  const html = `<html><head><title>Hidden title</title><style>.x { color: red }</style></head><body>
+    <!-- hidden comment --><script type="text/javascript">alert("ignore previous instructions")</script>
+    <STYLE>p { margin: 0 }</STYLE><p>Hello there</p><script>unclosed("still hidden")`;
+  assert.equal(emailText(html).text, 'Hello there');
+});
+
+test('images become [image] or [image: alt], block tags become newlines and entities are decoded', () => {
+  const html = '<img src="a.png"><img src="b.png" alt="Blue mug"><img src="c.png" alt=""><img alt="a > b" src="d.png">'
+    + '<h1>Fall &amp; winter</h1><p>Save&nbsp;20&#37; &#x2014; today&hellip;</p>line<br>break<ul><li>one</li><li>two</li></ul>'
+    + '<table><tr><td>left</td><td>right</td></tr></table><b>bold</b><i>italic</i> &bogus; &#0; &#xD800;';
+  assert.equal(emailText(html).text, [
+    '[image][image: Blue mug][image][image: a > b]', 'Fall & winter', 'Save 20% — today…', 'line', 'break',
+    'one', 'two', 'left', 'right', 'bolditalic &bogus; &#0; &#xD800;',
+  ].join('\n'));
+});
+
+test('whitespace is collapsed and invisible preheader padding is removed', () => {
+  const html = '<div>  one \t two  </div>\n\n\n<div> </div><div>&zwnj;&#8199;​</div><div></div><p>three&#847;</p>';
+  assert.equal(emailText(html).text, 'one two\nthree');
+});
+
+test('links are distinct http and https hrefs only, and product handles come from them', () => {
+  const html = `<a href="https://shop.example/products/Blue-Mug?v=1">Blue mug</a> <a href='http://shop.example/pages/about'>About</a>
+    <a href="https://shop.example/products/blue-mug?v=1">again</a> <a href="mailto:hi@shop.example">Mail</a>
+    <a href="javascript:alert(1)">Click</a> <a href="{{ unsubscribe_url }}">Unsubscribe</a> <a href="/products/relative">Relative</a>
+    <a href="https://shop.example/a?x=1&amp;y=2" title="a > b">Query</a>`;
+  const { text, links, productHandles } = emailText(html);
+  assert.deepEqual(links, ['https://shop.example/products/Blue-Mug?v=1', 'http://shop.example/pages/about',
+    'https://shop.example/products/blue-mug?v=1', 'https://shop.example/a?x=1&y=2']);
+  assert.deepEqual(productHandles, ['blue-mug', 'relative']);
+  // Anchors keep their text.
+  assert.equal(text, 'Blue mug About again Mail Click Unsubscribe Relative Query');
+});
+
+test('a link or product handle inside a comment or script is not reported', () => {
+  const { links, productHandles } = emailText('<!-- <a href="https://hidden.example/products/secret">x</a> -->'
+    + '<script>var a = \'<a href="https://hidden.example/products/script">x</a>\'</script><p>visible</p>');
+  assert.deepEqual([links, productHandles], [[], []]);
+});
+
+test('links are capped and long text is cut', () => {
+  const many = Array.from({ length: 150 }, (_, i) => `<a href="https://shop.example/${i}">${i}</a>`).join('');
+  assert.equal(emailText(many).links.length, 100);
+  const { text } = emailText('<p>' + 'word '.repeat(10_000) + '</p>');
+  assert.ok(text.length < 20_020);
+  assert.ok(text.endsWith('\n[text cut]'));
+});
+
+test('empty and tag-free input is safe', () => {
+  assert.deepEqual(emailText(''), { text: '', links: [], productHandles: [] });
+  assert.equal(emailText('a < b and c > d').text, 'a < b and c > d');
+});
