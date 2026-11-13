@@ -546,6 +546,33 @@ test('a failure while issuing tokens rolls back, is logged without secrets, and 
   keep(retried.body.refresh_token);
 });
 
+test('a key rotation keeps the previous key\'s tokens working until it leaves the JWKS', async () => {
+  const { clientId, tokens } = await signIn();
+  const saved = { key: process.env.MCP_OAUTH_SIGNING_KEY, previous: process.env.MCP_OAUTH_PREVIOUS_PUBLIC_KEY };
+  const next = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const modulus = (key: typeof next.publicKey) => key.export({ format: 'jwk' }).n;
+  try {
+    process.env.MCP_OAUTH_PREVIOUS_PUBLIC_KEY = signing.publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+    process.env.MCP_OAUTH_SIGNING_KEY = next.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64');
+    const { keys } = await (await call('/oauth/jwks')).json();
+    assert.deepEqual(keys.map((key: { n: string }) => key.n), [modulus(next.publicKey), modulus(signing.publicKey)]);
+    assert.equal(await me(tokens.access_token), 'alice');
+    assert.ok(await apolloAccepts(tokens.access_token));
+    // New tokens are signed with the new key.
+    const rotated = await refresh(clientId, tokens.refresh_token);
+    assert.equal(jwt.decode(rotated.body.access_token, { complete: true })!.header.kid, keys[0].kid);
+    assert.equal(await me(rotated.body.access_token), 'alice');
+    delete process.env.MCP_OAUTH_PREVIOUS_PUBLIC_KEY;
+    assert.equal(await me(tokens.access_token), null);
+    assert.equal(await apolloAccepts(tokens.access_token), false);
+    assert.equal(await me(rotated.body.access_token), 'alice');
+  } finally {
+    process.env.MCP_OAUTH_SIGNING_KEY = saved.key;
+    if (saved.previous === undefined) delete process.env.MCP_OAUTH_PREVIOUS_PUBLIC_KEY;
+    else process.env.MCP_OAUTH_PREVIOUS_PUBLIC_KEY = saved.previous;
+  }
+});
+
 test('in production without a signing key, MCP sign-in is off: 404s, no Claude access, one log line', async () => {
   const { tokens } = await signIn();
   const saved = { mode: process.env.NODE_ENV, key: process.env.MCP_OAUTH_SIGNING_KEY };
