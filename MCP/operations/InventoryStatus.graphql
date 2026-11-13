@@ -2,7 +2,7 @@
 Stock picture for one client: its low-stock rules (stockAlertRules), its open low-stock alerts
 (stockAlerts) and, optionally, live per-variant inventory from Shopify (shopifyInventory).
 
-Get clientId from InvestigationQueue or Clients. For integrationId, take the shopify channel's
+Get clientId from InvestigationQueue or ListClients. For integrationId, take the shopify channel's
 integrationId from ClientOverview.channels. Rules and alerts come from ChannelSync's database. In
 stockAlertRules, an empty productKey is the client-wide default and thresholdUnits is the unit count
 below which an alert opens. Inventory is read live from Shopify on each call and is not stored, so

@@ -1,0 +1,16 @@
+"""
+List what an email can be tagged with: the allowed formats and intents, and the client's Shopify products
+(id, title and handle). Product ids are the values to save as an email's productIds. Products are read live
+from the client's connected Shopify stores.
+"""
+query EmailTagOptions($clientId: ID!) {
+  emailTagOptions {
+    formats
+    intents
+  }
+  clientShopifyProducts(clientId: $clientId) {
+    id
+    title
+    handle
+  }
+}
