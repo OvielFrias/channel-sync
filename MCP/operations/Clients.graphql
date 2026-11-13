@@ -1,7 +1,14 @@
-query Clients($limit: Int) {
-  clients(limit: $limit) {
+"""
+List the clients the signed-in user can see, with their organization, reporting timezone
+and number of open alerts. Pass organizationId to limit the list to one organization.
+Results are paged: pass the id of the last client as `after` to get the next page.
+"""
+query Clients($organizationId: ID, $limit: Int, $after: ID) {
+  clients(organizationId: $organizationId, limit: $limit, after: $after) {
     id
+    organizationId
     name
     reportingTimezone
+    openAlertCount
   }
 }

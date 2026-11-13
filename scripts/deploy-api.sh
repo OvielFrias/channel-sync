@@ -9,7 +9,7 @@
 # Steps: back up the database, unpack the new code over ~/channelsync (keeping
 # .env, .env.production and .production-state), rebuild and restart the API and
 # frontend, and wait for their healthchecks. If the new release fails to start, the previous release is
-# put back. Migrations the new release already applied are not undone; the backup
+# put back. Then start the MCP server, which only warns if it fails. Migrations the new release already applied are not undone; the backup
 # taken first is the way back for data.
 set -eu
 umask 077
@@ -68,6 +68,12 @@ else
     release "$previous" || echo "Rollback to $previous also failed; the API needs attention" >&2
   fi
   exit 1
+fi
+
+# The MCP server is a separate step after the app is healthy: its failure is reported, never fatal,
+# and never rolls the app back.
+if ! { production build mcp && production up -d --no-deps --wait mcp; }; then
+  echo "Warning: the MCP server did not start for $commit; the app release is unaffected" >&2
 fi
 
 # Keep the running and previous tarballs, and the newest database backups.

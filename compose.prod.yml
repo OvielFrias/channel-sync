@@ -31,6 +31,16 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Apollo MCP Server for Claude. Reachable only through Caddy on /mcp: no published ports, and
+  # no env_file, so it never sees the app's secrets. scripts/deploy-api.sh starts it after the app.
+  mcp:
+    image: ${CHANNELSYNC_MCP_IMAGE:-ghcr.io/tonesdev/channel-sync-mcp:${CHANNELSYNC_VERSION:-latest}}
+    build: ./MCP
+    environment:
+      MCP_PUBLIC_HOST: ${CHANNELSYNC_DOMAIN:-localhost}
+      MCP_BIND_ADDRESS: 0.0.0.0
+    restart: unless-stopped
+
   # Optional TLS proxy, enabled with COMPOSE_PROFILES=caddy. Skip it if you run your own proxy.
   caddy:
     profiles: [caddy]

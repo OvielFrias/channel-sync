@@ -6,6 +6,8 @@ services:
     ports:
       - "4000:4000"
       - "4001:4001"
+      # The mcp service shares this network namespace, so its port is published here, on loopback only.
+      - "127.0.0.1:8000:8000"
     # .env.example first so a fresh clone works; optional .env overrides for local dev.
     env_file:
       - path: ./backend/.env.example
@@ -22,6 +24,17 @@ services:
       - /app/node_modules
       - /app/generated
       - sqlite-data:/data
+
+  # Apollo MCP Server at http://localhost:8000/mcp. Sharing the backend's network means
+  # http://localhost:4000 is the same address in the browser and inside this container.
+  mcp:
+    build: ./MCP
+    network_mode: "service:backend"
+    environment:
+      MCP_GRAPHQL_ENDPOINT: http://localhost:4000/
+      MCP_BIND_ADDRESS: 0.0.0.0
+    depends_on:
+      - backend
 
   frontend:
     build:

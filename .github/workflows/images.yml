@@ -14,7 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        image: [backend, frontend]
+        include:
+          - { image: backend, context: ./backend }
+          - { image: frontend, context: ./frontend }
+          - { image: mcp, context: ./MCP }
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -34,7 +37,7 @@ jobs:
             type=sha
       - uses: docker/build-push-action@v6
         with:
-          context: ./${{ matrix.image }}
+          context: ${{ matrix.context }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

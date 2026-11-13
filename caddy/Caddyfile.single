@@ -1,5 +1,7 @@
 # Single-box mode: one domain serves the SPA, and the API routes go to the backend.
 {$CHANNELSYNC_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+
 	@graphql path /graphql
 	handle @graphql {
 		# The backend serves GraphQL at "/"; keep the query string and use the long sync timeout.
@@ -18,6 +20,18 @@
 
 	handle /meta/* {
 		reverse_proxy backend:4001
+	}
+
+	# Claude's MCP connector. Apollo MCP Server also serves the protected-resource metadata Claude reads.
+	@mcp path /mcp /mcp/* /.well-known/oauth-protected-resource*
+	handle @mcp {
+		reverse_proxy mcp:8000
+	}
+
+	# OAuth endpoints for the MCP connector, served by the backend.
+	@oauth path /oauth/* /.well-known/oauth-authorization-server*
+	handle @oauth {
+		reverse_proxy backend:4000
 	}
 
 	handle {
