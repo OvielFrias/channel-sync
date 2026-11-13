@@ -1,18 +1,25 @@
-// Smoke test for a running Apollo MCP Server, used by .github/workflows/mcp.yml.
-//   node scripts/mcp-smoke.mjs [http://127.0.0.1:8000/mcp]
-// Checks initialize, the tool list, an execute call through to the backend, and the Origin allowlist.
+// Smoke test for a running Apollo MCP Server and the backend Claude signs in through, used by
+// .github/workflows/mcp.yml. The backend must allow signup, so not NODE_ENV=production.
+//   node scripts/mcp-smoke.mjs [http://127.0.0.1:8000/mcp] [http://127.0.0.1:4000]
+// The MCP URL must be the backend's MCP_PUBLIC_URL. Checks that /mcp refuses no token and an app
+// login token, signs in the way Claude does (register, PKCE, consent, token), then checks initialize,
+// the tool list, an execute call through to the backend, and the Origin allowlist. Prints no tokens.
 import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
 
 const url = process.argv[2] ?? 'http://127.0.0.1:8000/mcp';
+const backend = process.argv[3] ?? 'http://127.0.0.1:4000';
+const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
 const initialize = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'channelsync-smoke', version: '1' } };
 let session;
+let bearer;
 let lastId = 0;
 
 function post(body, headers = {}) {
   return fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
-      ...(session ? { 'mcp-session-id': session } : {}), ...headers },
+      ...(bearer ? { authorization: 'Bearer ' + bearer } : {}), ...(session ? { 'mcp-session-id': session } : {}), ...headers },
     body: JSON.stringify({ jsonrpc: '2.0', ...body }),
   });
 }
@@ -34,6 +41,60 @@ async function call(method, params) {
   return reply.result;
 }
 
+async function graphql(query, variables, token) {
+  const response = await fetch(backend + '/', {
+    method: 'POST', body: JSON.stringify({ query, variables }),
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
+  });
+  const result = await response.json();
+  assert.equal(result.errors, undefined, `GraphQL: ${JSON.stringify(result.errors?.map(error => error.message))}`);
+  return result.data;
+}
+
+const initializeRequest = () => ({ id: ++lastId, method: 'initialize', params: initialize });
+
+// No token: 401, pointing Claude at the protected-resource metadata.
+const anonymous = await post(initializeRequest());
+assert.equal(anonymous.status, 401, `no token got HTTP ${anonymous.status}`);
+assert.match(anonymous.headers.get('www-authenticate') ?? '', /resource_metadata/);
+
+// The app's own login token is not a token for /mcp.
+const email = `smoke-${randomBytes(6).toString('hex')}@example.test`;
+const password = randomBytes(18).toString('base64url');
+const SIGNUP = 'mutation($email: String!, $password: String!) { signup(email: $email, password: $password) { accessToken } }';
+const appToken = (await graphql(SIGNUP, { email, password })).signup.accessToken;
+const appLogin = await post(initializeRequest(), { authorization: 'Bearer ' + appToken });
+assert.equal(appLogin.status, 401, `an app login token got HTTP ${appLogin.status}`);
+
+// Sign in the way Claude does, approving on the consent page as the user.
+const registered = await fetch(backend + '/oauth/register', {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ client_name: 'Smoke test', redirect_uris: [CALLBACK], token_endpoint_auth_method: 'none' }),
+});
+assert.equal(registered.status, 201, `register: HTTP ${registered.status}`);
+const { client_id } = await registered.json();
+const verifier = randomBytes(32).toString('base64url');
+const authorize = await fetch(backend + '/oauth/authorize?' + new URLSearchParams({
+  response_type: 'code', client_id, redirect_uri: CALLBACK, state: 'smoke', resource: url, scope: 'mcp',
+  code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+}), { redirect: 'manual' });
+assert.equal(authorize.status, 302, `authorize: HTTP ${authorize.status}`);
+const requestId = new URL(authorize.headers.get('location')).searchParams.get('request');
+assert.ok(requestId, 'authorize did not send the browser to the consent page');
+const { consentToken } = (await graphql('query($id: ID!) { oauthAuthorizationRequest(id: $id) { consentToken } }', { id: requestId }, appToken))
+  .oauthAuthorizationRequest;
+const back = new URL((await graphql('mutation($id: ID!, $token: String!) { approveOAuthAuthorization(id: $id, consentToken: $token) }',
+  { id: requestId, token: consentToken }, appToken)).approveOAuthAuthorization);
+const exchanged = await fetch(backend + '/oauth/token', {
+  method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams({
+    grant_type: 'authorization_code', code: back.searchParams.get('code'), redirect_uri: CALLBACK, client_id, code_verifier: verifier, resource: url,
+  }),
+});
+const tokens = await exchanged.json();
+assert.equal(exchanged.status, 200, `token: HTTP ${exchanged.status} ${tokens.error ?? ''}`);
+bearer = tokens.access_token;
+
 await call('initialize', initialize);
 assert.ok((await post({ method: 'notifications/initialized' })).ok);
 
@@ -47,9 +108,9 @@ assert.notEqual(executed.isError, true, JSON.stringify(executed));
 assert.match(JSON.stringify(executed.content), /Query/, 'execute did not reach the backend');
 
 session = undefined;
-const foreign = await post({ id: ++lastId, method: 'initialize', params: initialize }, { origin: 'https://attacker.example' });
+const foreign = await post(initializeRequest(), { origin: 'https://attacker.example' });
 assert.equal(foreign.status, 403, `a foreign Origin got HTTP ${foreign.status}`);
-const claude = await post({ id: ++lastId, method: 'initialize', params: initialize }, { origin: 'https://claude.ai' });
+const claude = await post(initializeRequest(), { origin: 'https://claude.ai' });
 assert.equal(claude.status, 200, `Origin https://claude.ai got HTTP ${claude.status}`);
 
 console.log(`MCP smoke test passed. Tools: ${tools.join(', ')}`);

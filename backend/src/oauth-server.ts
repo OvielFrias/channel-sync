@@ -30,12 +30,10 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown, heade
   res.writeHead(status, { 'Content-Type': 'application/json', ...headers }).end(JSON.stringify(body));
 }
 
-/** Per-minute limits per caller address and, when one is given, per client_id. */
-function throttle(req: http.IncomingMessage, endpoint: string, perAddress: number, clientId?: string | null) {
-  const wait = Math.max(
-    retryAfter(`${endpoint}:ip:${clientIp(req)}`, perAddress, 60_000),
-    clientId ? retryAfter(`${endpoint}:client:${clientId}`, 30, 60_000) : 0,
-  );
+// Per caller address only. A client_id is public (it is in every authorize URL), so a count per
+// client would let anyone hold another client at 429; tokens are 256-bit and need no guess limit.
+function throttle(req: http.IncomingMessage, endpoint: string, perMinute: number) {
+  const wait = retryAfter(`${endpoint}:ip:${clientIp(req)}`, perMinute, 60_000);
   if (wait) throw new OAuthError('too_many_requests', 'Too many requests. Try again shortly.', 429, wait);
 }
 
@@ -59,12 +57,15 @@ export function withParams(uri: string, params: Record<string, string | null | u
   return url.toString();
 }
 
+// Checked on the raw string, so no other spelling of a loopback host (0x7f.1, 2130706433, a
+// backslash before @, trailing whitespace) gets through URL normalization.
+const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}(\/[A-Za-z0-9._~\/-]*)?$/;
+
 /** A loopback redirect for native apps such as Claude Code (RFC 8252 7.3), or null. */
 function loopback(uri: string): URL | null {
-  if (!URL.canParse(uri)) return null;
+  if (!LOOPBACK.test(uri) || !URL.canParse(uri)) return null;
   const url = new URL(uri);
-  const plain = !url.username && !url.password && !url.search && !url.hash && !/[?#]/.test(uri);
-  return url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && url.port && plain ? url : null;
+  return url.port ? url : null;
 }
 
 function allowedRedirect(uri: unknown): uri is string {
@@ -86,9 +87,13 @@ function pkceMatches(verifier: string, challenge: string): boolean {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
-/** Ends a connection: its access tokens fail the grant check and its refresh tokens are deleted. */
-export function revokeUserGrants(db: Prisma.TransactionClient, userId: string) {
-  return db.oAuthGrant.deleteMany({ where: { userId } });
+/**
+ * Ends every connection of a user: access tokens fail the grant check, refresh tokens are deleted,
+ * and codes approved but not yet exchanged are deleted so none turns into a new connection.
+ */
+export async function revokeUserGrants(db: Prisma.TransactionClient, userId: string) {
+  await db.oAuthCode.deleteMany({ where: { userId } });
+  await db.oAuthGrant.deleteMany({ where: { userId } });
 }
 
 function metadata(issuer: string) {
@@ -136,7 +141,7 @@ async function register(req: http.IncomingMessage, res: http.ServerResponse) {
 async function authorize(req: http.IncomingMessage, res: http.ServerResponse, url: URL, issuer: string, audience: string) {
   const params = url.searchParams;
   const clientId = params.get('client_id') ?? '';
-  throttle(req, 'authorize', 30, clientId);
+  throttle(req, 'authorize', 30);
   const client = clientId ? await prisma.oAuthClient.findUnique({ where: { id: clientId } }) : null;
   const redirectUri = params.get('redirect_uri') ?? '';
   // Problems with the client or redirect are answered here: nothing goes to an address it did not register.
@@ -186,7 +191,7 @@ async function issueTokens(db: Prisma.TransactionClient, grant: Grant, now: Date
 }
 
 // Each branch returns null rather than throwing so a revocation inside the transaction commits.
-function exchangeCode(form: URLSearchParams, clientId: string) {
+function exchangeCode(form: URLSearchParams, clientId: string, audience: string) {
   return prisma.$transaction(async db => {
     const now = new Date();
     const row = await db.oAuthCode.findUnique({ where: { codeHash: hashToken(form.get('code') ?? '') } });
@@ -198,7 +203,7 @@ function exchangeCode(form: URLSearchParams, clientId: string) {
     }
     // One attempt per code, right or wrong.
     const consumed = await db.oAuthCode.updateMany({ where: { id: row.id, usedAt: null }, data: { usedAt: now } });
-    if (consumed.count !== 1 || !row.userId || row.expiresAt <= now || row.clientId !== clientId
+    if (consumed.count !== 1 || !row.userId || row.expiresAt <= now || row.clientId !== clientId || row.resource !== audience
       || row.redirectUri !== form.get('redirect_uri') || !pkceMatches(form.get('code_verifier') ?? '', row.codeChallenge)) return null;
     const grant = await db.oAuthGrant.create({
       data: { userId: row.userId, clientId, scope: row.scope, expiresAt: new Date(now.getTime() + GRANT_TTL_MS), lastUsedAt: now },
@@ -233,8 +238,8 @@ const NO_STORE = { 'Cache-Control': 'no-store', Pragma: 'no-cache' };
 
 async function token(req: http.IncomingMessage, res: http.ServerResponse, audience: string) {
   const form = await readForm(req);
+  throttle(req, 'token', 60);
   const clientId = form.get('client_id') ?? '';
-  throttle(req, 'token', 60, clientId);
   const resource = form.get('resource');
   const scope = form.get('scope');
   if (resource !== null && resource !== audience) throw new OAuthError('invalid_target', 'resource must be ' + audience);
@@ -243,7 +248,7 @@ async function token(req: http.IncomingMessage, res: http.ServerResponse, audien
   if (grantType !== 'authorization_code' && grantType !== 'refresh_token') {
     throw new OAuthError('unsupported_grant_type', 'Use authorization_code or refresh_token');
   }
-  const tokens = grantType === 'authorization_code' ? await exchangeCode(form, clientId) : await rotateRefreshToken(form, clientId);
+  const tokens = grantType === 'authorization_code' ? await exchangeCode(form, clientId, audience) : await rotateRefreshToken(form, clientId);
   if (!tokens) throw new OAuthError('invalid_grant', 'The code or refresh token is invalid, expired or already used');
   sendJson(res, 200, tokens, NO_STORE);
 }
@@ -251,7 +256,7 @@ async function token(req: http.IncomingMessage, res: http.ServerResponse, audien
 // RFC 7009: holding a token is enough to end its connection. Unknown tokens still get 200.
 async function revoke(req: http.IncomingMessage, res: http.ServerResponse) {
   const form = await readForm(req);
-  throttle(req, 'revoke', 30, form.get('client_id'));
+  throttle(req, 'revoke', 30);
   const value = form.get('token') ?? '';
   const refresh = await prisma.oAuthRefreshToken.findUnique({ where: { tokenHash: hashToken(value) }, select: { grantId: true } });
   const grantId = refresh?.grantId ?? verifyMcpAccessToken(value)?.grantId;

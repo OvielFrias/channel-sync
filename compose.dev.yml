@@ -1,3 +1,9 @@
+# Claude sign-in: one issuer and audience for the browser, the backend and Apollo. The mcp service
+# shares the backend's network, so http://localhost:4000 reaches the backend from all three.
+x-mcp-urls: &mcp-urls
+  MCP_ISSUER_URL: http://localhost:4000
+  MCP_PUBLIC_URL: http://localhost:8000/mcp
+
 services:
   backend:
     build:
@@ -14,6 +20,7 @@ services:
       - path: ./backend/.env
         required: false
     environment:
+      <<: *mcp-urls
       DATABASE_URL: file:/data/dev.db
       PORT: "4000"
       ALLOW_DEMO_SEED: "true"
@@ -31,6 +38,7 @@ services:
     build: ./MCP
     network_mode: "service:backend"
     environment:
+      <<: *mcp-urls
       MCP_GRAPHQL_ENDPOINT: http://localhost:4000/
       MCP_BIND_ADDRESS: 0.0.0.0
     depends_on:

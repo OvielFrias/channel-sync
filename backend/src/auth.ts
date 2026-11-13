@@ -89,12 +89,17 @@ function mcpSigningKey(): SigningKey | null {
   return configured.key;
 }
 
+let cachedPrevious: { encoded: string; key: PublicKey } | undefined;
+
 /** During a rotation, the old key's public half (base64 SPKI DER) keeps tokens it signed valid. */
 function previousPublicKey(): PublicKey | null {
   const encoded = process.env.MCP_OAUTH_PREVIOUS_PUBLIC_KEY?.trim();
   if (!encoded) return null;
-  const publicKey = rsa(createPublicKey({ key: Buffer.from(encoded, 'base64'), format: 'der', type: 'spki' }), 'MCP_OAUTH_PREVIOUS_PUBLIC_KEY');
-  return { publicKey, kid: thumbprint(publicKey) };
+  if (cachedPrevious?.encoded !== encoded) {
+    const publicKey = rsa(createPublicKey({ key: Buffer.from(encoded, 'base64'), format: 'der', type: 'spki' }), 'MCP_OAUTH_PREVIOUS_PUBLIC_KEY');
+    cachedPrevious = { encoded, key: { publicKey, kid: thumbprint(publicKey) } };
+  }
+  return cachedPrevious.key;
 }
 
 /**

@@ -23,6 +23,12 @@
 		reverse_proxy backend:4001
 	}
 
+	# Claude's sign-in: the backend is the OAuth authorization server Apollo MCP points Claude to.
+	@oauth path /oauth/* /.well-known/oauth-authorization-server
+	handle @oauth {
+		reverse_proxy backend:4000
+	}
+
 	# Claude's MCP connector. Apollo MCP Server also serves the protected-resource metadata Claude reads.
 	@mcp path /mcp /mcp/* /.well-known/oauth-protected-resource*
 	handle @mcp {

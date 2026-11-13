@@ -459,9 +459,14 @@ builds and starts it by name after the app is healthy, then checks from the back
 container that it answers on `http://mcp:8000/mcp`. A failure there prints a warning
 and leaves the app release in place. Caddy routes `/mcp` on `CHANNELSYNC_DOMAIN` to it.
 
-Until US-002 adds authentication, `/mcp` is unauthenticated and its tools can read the
-full GraphQL schema. The `feature/mcp` branch must not merge to `main` before US-002
-and US-003 land.
+Claude signs in through the backend: Caddy routes `/oauth/*` and
+`/.well-known/oauth-authorization-server` on `CHANNELSYNC_DOMAIN` to `backend:4000`, and
+Apollo accepts only access tokens the backend issued (`transport.auth` in `MCP/config.yaml`).
+Both services get the same issuer and audience from `compose.prod.yml`, by default
+`https://${CHANNELSYNC_DOMAIN}` and `https://${CHANNELSYNC_DOMAIN}/mcp`. The backend also needs
+`MCP_OAUTH_SIGNING_KEY` in `.env.production`; without it, sign-in is off. Keys, settings and
+rotation are in [backend/docs/mcp-oauth-keys.md](backend/docs/mcp-oauth-keys.md). Until US-003
+lands, a Claude token can reach only `me`.
 
 Manual steps after the first deploy that includes the MCP server:
 
@@ -473,7 +478,8 @@ Manual steps after the first deploy that includes the MCP server:
    ```
 
 2. Caddy mounts its Caddyfile as a single file, and the deploy replaces that file, so
-   the running container keeps the old routes. Recreate Caddy to load `/mcp`:
+   the running container keeps the old routes. Recreate Caddy to load `/mcp` and the
+   OAuth routes:
 
    ```bash
    sh scripts/production.sh up -d --force-recreate caddy

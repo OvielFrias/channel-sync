@@ -1,5 +1,12 @@
 name: channelsync-production
 
+# Claude sign-in. The backend and Apollo MCP get the same issuer and audience from here, so they
+# cannot disagree. Caddy serves both on CHANNELSYNC_DOMAIN; set MCP_ISSUER_URL or MCP_PUBLIC_URL
+# in the Compose .env file only to override that.
+x-mcp-urls: &mcp-urls
+  MCP_ISSUER_URL: ${MCP_ISSUER_URL:-https://${CHANNELSYNC_DOMAIN:-localhost}}
+  MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-https://${CHANNELSYNC_DOMAIN:-localhost}/mcp}
+
 services:
   backend:
     image: ${CHANNELSYNC_BACKEND_IMAGE:-ghcr.io/tonesdev/channel-sync-backend:${CHANNELSYNC_VERSION:-latest}}
@@ -9,6 +16,7 @@ services:
     env_file:
       - ${CHANNELSYNC_PRODUCTION_ENV_FILE:-.env.production}
     environment:
+      <<: *mcp-urls
       NODE_ENV: production
       ALLOW_DEMO_SEED: "false"
       DATABASE_URL: file:/data/channel-sync.db
@@ -39,6 +47,7 @@ services:
     image: ${CHANNELSYNC_MCP_IMAGE:-ghcr.io/tonesdev/channel-sync-mcp:${CHANNELSYNC_VERSION:-latest}}
     build: ./MCP
     environment:
+      <<: *mcp-urls
       MCP_PUBLIC_HOST: ${CHANNELSYNC_DOMAIN:-localhost}
       MCP_BIND_ADDRESS: 0.0.0.0
     restart: unless-stopped

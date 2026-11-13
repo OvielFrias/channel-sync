@@ -19,8 +19,14 @@ marks the request as MCP. This key is separate from `JWT_SECRET`, which signs th
 |---|---|
 | `MCP_OAUTH_SIGNING_KEY` | The private key, base64 of PKCS8 DER. Unset in production turns MCP sign-in off: the endpoints answer 404 and the backend logs one line. Unset in development, the backend makes a key in memory, so Claude has to sign in again after each restart. A malformed key stops `production-init`. |
 | `MCP_OAUTH_PREVIOUS_PUBLIC_KEY` | Optional. The retiring key's public half, base64 of SPKI DER. Published in the JWKS and accepted on verify, so a rotation logs no one out. |
-| `MCP_ISSUER_URL` | The issuer, an HTTPS origin with no path or trailing slash. Defaults to `API_PUBLIC_URL`. Apollo's `transport.auth.servers` must be the same string, byte for byte. |
-| `MCP_PUBLIC_URL` | The MCP server's URL: the tokens' audience and the only accepted `resource`. Defaults to the issuer plus `/mcp`. Apollo's `audiences` and `resource` use the same value. |
+| `MCP_ISSUER_URL` | The issuer, an HTTPS origin with no path or trailing slash. Apollo's `transport.auth.servers` and `issuers` must be the same string, byte for byte. `compose.prod.yml` gives the backend and Apollo the same value, `https://${CHANNELSYNC_DOMAIN}` unless the Compose `.env` sets `MCP_ISSUER_URL`. Outside Compose it defaults to `API_PUBLIC_URL`. |
+| `MCP_PUBLIC_URL` | The MCP server's URL: the tokens' audience and the only accepted `resource`. Apollo's `audiences` and `resource` use the same value. `compose.prod.yml` sets `https://${CHANNELSYNC_DOMAIN}/mcp` for both unless the Compose `.env` overrides it. Outside Compose it defaults to the issuer plus `/mcp`. |
+
+Apollo starts only when both are set, and it fetches `${MCP_ISSUER_URL}/.well-known/oauth-authorization-server`
+and the JWKS over that URL. The MCP container must be able to reach the server's own public domain.
+Caddy routes `/oauth/*` and `/.well-known/oauth-authorization-server` on `CHANNELSYNC_DOMAIN` to the
+backend in all three modes. With your own proxy, MCP sign-in is not supported as shipped (see
+`SELF_HOSTING.md`).
 
 Keep the key in the server's env file (`.env.production`, mode 600) and nowhere else. `*.pem` and
 `*.der` are in `.gitignore` in case a key file is made inside the repo, but the steps below delete
@@ -73,13 +79,44 @@ carries on. To make everyone connect again as well, delete every row in `OAuthGr
 A connection ends when the user revokes it in Settings > Connected apps, when Claude calls
 `/oauth/revoke`, when an owner or admin removes the user from an organization, or when the user is
 deleted. Access tokens are checked against a live connection on every request, so each of these
-takes effect at once. The app has no password change yet. When one is added, it must call
-`revokeUserGrants` from `src/oauth-server.ts` as well.
+takes effect at once. Removal also deletes the user's approved codes that Claude has not exchanged
+yet, so none of them becomes a new connection. The app has no password change yet. When one is
+added, it must call `revokeUserGrants` from `src/oauth-server.ts` as well.
 
-Rate limits are kept in memory per caller address (the last `X-Forwarded-For` entry, which Caddy or
-nginx sets) and per `client_id`, per minute: register 10, authorize 30, token 60, revoke 30, and 30
-per client on authorize, token and revoke. Sign-in through `login` allows 30 attempts per address
-and 10 per email address every 15 minutes.
+A code is bound to the resource it was approved for. If `MCP_PUBLIC_URL` changes between approval
+and exchange, the exchange fails and Claude starts the sign-in again.
+
+Until US-003 adds the real allowlist, `src/mcp-allowlist.ts` lets a Claude token reach only `me`
+(and `__typename`). Every other root field answers `FORBIDDEN` before any resolver runs.
+
+## Rate limits
+
+Limits are kept in memory, per caller address, per minute: register 10, authorize 30, token 60,
+revoke 30. Sign-in through `login` allows 30 attempts per address and 10 per email address every
+15 minutes. A correct password clears that email address's count, so only failures pile up.
+
+- **Which address.** The backend uses the last `X-Forwarded-For` entry. That is the caller only if the
+  proxy directly in front of the backend sets it from the address it saw. Caddy does this for
+  `/graphql` and the OAuth paths in single, api and split mode. On the split-mode app domain and
+  with your own proxy, requests go through the frontend's nginx, which takes the caller from its
+  proxy's `X-Forwarded-For` (`set_real_ip_from` the private ranges, `real_ip_header`) and forwards
+  only that one address. `tests/self-host-config.sh` checks both paths with Docker. Any other chain
+  of proxies must do the same, or every user shares one address and one limit.
+- **No count per `client_id`.** A `client_id` appears in every authorize URL, so a count keyed on
+  it would let anyone hold another client at 429 and stop it refreshing. Tokens are 256-bit and
+  need no guess limit; the per-address limits cover floods.
+- **Claude.ai's servers share addresses.** Claude.ai calls `/oauth/register` and `/oauth/token`
+  from Anthropic's egress addresses, so every Claude.ai user of one deployment shares those two
+  limits. At one refresh per user every 15 minutes, 60 a minute covers several hundred active
+  users. Raise the token limit if a larger team hits it. `/oauth/authorize` comes from each
+  user's own browser.
+- **The per-email limit is kept on purpose.** Someone who knows a user's email address can make
+  that user wait up to 15 minutes to sign in to the app. Signed-in sessions are not affected,
+  because refresh is not throttled. The 8 character minimum password needs a guess limit per
+  account, so this is the accepted trade-off (tech lead decision, US-002 review).
+- **Memory is bounded.** The map holds at most 50,000 keys. Expired windows are swept once a
+  minute; if the map is still full, it starts over, which loosens the limits for a moment rather
+  than letting a flood of distinct keys use up memory. A blocked address adds no email keys.
 
 The backend never logs tokens, codes, PKCE verifiers or the `Authorization` header. A failed
 OAuth request logs only the error message. `tests/oauth.test.ts` captures everything the server

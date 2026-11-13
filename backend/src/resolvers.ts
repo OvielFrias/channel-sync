@@ -8,7 +8,7 @@ import { stockAlertQueries, stockAlertMutations } from './stock-alert-resolvers.
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
 import { businessHealthQueries, businessHealthMutations } from './business-health-resolvers.js';
 import { oauthQueries, oauthMutations } from './oauth-resolvers.js';
-import { throttleLogin } from './rate-limit.js';
+import { loginSucceeded, throttleLogin } from './rate-limit.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
 import {
@@ -149,6 +149,7 @@ export const resolvers = {
       if (!user || !(await verifyPassword(args.password, user.passwordHash))) {
         throw new GraphQLError('Invalid credentials', { extensions: { code: 'UNAUTHENTICATED' } });
       }
+      loginSucceeded(args.email);
       return issueAuth(user.id);
     },
     refresh: async (_: unknown, args: { refreshToken: string }) => {

@@ -4,6 +4,7 @@ import { HeaderMap } from '@apollo/server';
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { frontendOrigin } from './services/public-url.js';
 import { contextFromAuthHeader, type Context } from './context.js';
+import { mcpAllowlist } from './mcp-allowlist.js';
 import { handleOAuthRequest } from './oauth-server.js';
 import { clientIp } from './rate-limit.js';
 
@@ -72,6 +73,7 @@ export async function startGraphQLServer(server: ApolloServer<Context>, port: nu
     }
   });
   server.addPlugin(ApolloServerPluginDrainHttpServer({ httpServer }));
+  server.addPlugin(mcpAllowlist);
   await server.start();
   await new Promise<void>(resolve => httpServer.listen(port, resolve));
   const address = httpServer.address();

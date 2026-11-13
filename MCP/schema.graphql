@@ -18,6 +18,22 @@ type AuthPayload {
   user: User!
 }
 
+type OAuthAuthorizationRequest {
+  clientName: String!
+  redirectHost: String!
+  scopes: [String!]!
+  expiresAt: String!
+  consentToken: String!
+}
+
+type ConnectedApp {
+  id: ID!
+  clientName: String!
+  redirectHost: String!
+  createdAt: String!
+  lastUsedAt: String
+}
+
 type Dataset {
   id: String!
   name: String!
@@ -561,6 +577,9 @@ type Query {
   organizationMembers(organizationId: ID): [OrganizationMember!]!
   organizationInvites(organizationId: ID): [OrganizationInvite!]!
   invitation(token: String!): InvitationPreview
+  oauthAuthorizationRequest(id: ID!): OAuthAuthorizationRequest
+  connectedApps: [ConnectedApp!]!
+  mcpConnectorUrl: String
   datasets: [Dataset!]!
   jobs: [AnalysisJob!]!
   metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
@@ -603,6 +622,9 @@ type Mutation {
   login(email: String!, password: String!): AuthPayload!
   refresh(refreshToken: String!): AuthPayload!
   logout(refreshToken: String): Boolean!
+  approveOAuthAuthorization(id: ID!, consentToken: String!): String!
+  denyOAuthAuthorization(id: ID!, consentToken: String!): String!
+  revokeConnectedApp(id: ID!): Boolean!
   createOrganization(name: String!): Organization!
   setOrganizationMember(email: String!, role: OrganizationRole!, organizationId: ID): OrganizationMember!
   removeOrganizationMember(userId: ID!, organizationId: ID): Boolean!

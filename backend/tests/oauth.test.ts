@@ -335,6 +335,8 @@ test('registration takes only the Claude callbacks and loopback addresses, for p
     ['https://evil.example/callback'], [CLAUDE_CALLBACK + '/extra'], [CLAUDE_CALLBACK + '?next=x'], ['http://claude.ai/api/mcp/auth_callback'],
     ['http://localhost/callback'], ['http://127.0.0.1.evil.example:8080/cb'], ['http://localhost:8080/cb#x'], ['https://localhost:8080/cb'],
     [CLAUDE_CALLBACK, 'https://evil.example/callback'], [], 'not-a-list',
+    // Loopback in any spelling other than the plain one, even where URL parsing would normalize it.
+    ['http://127.0.0.1:3000\\@evil.example/cb'], ['http://0x7f.1:3000/cb'], ['http://2130706433:3000/cb'], ['http://localhost:3000/cb\n'],
   ]) {
     const response = await register(uris);
     assert.equal(response.status, 400, JSON.stringify(uris));
@@ -481,12 +483,52 @@ test('connections end after 30 days, refresh tokens after 14 idle days, and neve
   assert.equal(successor.expiresAt.getTime(), ending.getTime());
 });
 
-test('removing someone from an organization ends their Claude connections', async () => {
-  const { tokens } = await signIn();
+test('removing someone from an organization ends their Claude connections and their approved codes', async () => {
+  const { clientId, tokens } = await signIn();
+  const { verifier, challenge } = pkce();
+  const code = (await approve(await requestId(clientId, challenge))).searchParams.get('code')!;
   const removed = await graphql('mutation { removeOrganizationMember(userId: "alice", organizationId: "org") }', {}, keep(signAccessToken('owner')));
   assert.equal(removed.data!.removeOrganizationMember, true);
   assert.equal(await me(tokens.access_token), null);
   assert.equal(await prisma.oAuthGrant.count({ where: { userId: 'alice' } }), 0);
+  // A code approved before the removal does not become a new connection within its 60 seconds.
+  const late = await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: CLAUDE_CALLBACK, client_id: clientId, code_verifier: verifier });
+  assert.deepEqual([late.status, late.body.error], [400, 'invalid_grant']);
+  assert.equal(await prisma.oAuthGrant.count({ where: { userId: 'alice' } }), 0);
+});
+
+test('a code only turns into tokens for the resource it was approved for', async () => {
+  const clientId = await newClient();
+  const { verifier, challenge } = pkce();
+  const code = (await approve(await requestId(clientId, challenge))).searchParams.get('code')!;
+  process.env.MCP_PUBLIC_URL = base + '/other-mcp';
+  try {
+    const result = await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: CLAUDE_CALLBACK, client_id: clientId, code_verifier: verifier });
+    assert.deepEqual([result.status, result.body.error], [400, 'invalid_grant']);
+  } finally {
+    process.env.MCP_PUBLIC_URL = MCP_URL;
+  }
+  assert.equal(await prisma.oAuthGrant.count({ where: { clientId } }), 0);
+});
+
+test('until US-003 adds the real allowlist, a Claude token reaches only me', async () => {
+  const { tokens } = await signIn();
+  const ok = await graphql('{ __typename me { id } }', {}, tokens.access_token);
+  assert.deepEqual([ok.errors, ok.data!.me.id], [undefined, 'alice']);
+  const organizations = await prisma.organization.count();
+  for (const query of [
+    'mutation { createOrganization(name: "Made by Claude") { id } }',
+    '{ me { id } clients { id } }',
+    'query { ...Hidden } fragment Hidden on Query { clients { id } }',
+    '{ ... on Query { connectedApps { id } } }',
+    '{ __schema { queryType { name } } }',
+  ]) {
+    const refused = await graphql(query, {}, tokens.access_token);
+    assert.deepEqual([errorCode(refused), refused.data], ['FORBIDDEN', undefined], query);
+  }
+  assert.equal(await prisma.organization.count(), organizations);
+  // The app's own logins are not affected.
+  assert.equal((await graphql('{ clients { id } }', {}, aliceApp)).errors, undefined);
 });
 
 test('rate limits answer 429 on register, authorize, token and revoke, and slow sign-in attempts', async () => {
@@ -504,8 +546,12 @@ test('rate limits answer 429 on register, authorize, token and revoke, and slow 
   const { challenge } = pkce();
   limited(await statuses(31, () => call(authorizeUrl(clientId, challenge), { ip: '203.0.113.2' })));
   limited(await statuses(61, i => call('/oauth/token', form({ grant_type: 'refresh_token', refresh_token: 'x', client_id: `any-${i}` }, '203.0.113.3'))));
-  // Per subject: one client_id from many addresses.
-  limited(await statuses(31, () => call('/oauth/token', form({ grant_type: 'refresh_token', refresh_token: 'x', client_id: clientId }))));
+  // A client_id is public, so it is not a rate-limit key: one address naming another client cannot
+  // hold that client at 429 for its own requests from elsewhere. Nor can it for authorize.
+  const victim = await newClient();
+  limited(await statuses(61, () => call('/oauth/token', form({ grant_type: 'refresh_token', refresh_token: 'unknown', client_id: victim }, '203.0.113.6'))));
+  assert.equal((await call('/oauth/token', form({ grant_type: 'refresh_token', refresh_token: 'unknown', client_id: victim }))).status, 400);
+  assert.equal((await call(authorizeUrl(clientId, challenge))).status, 302);
   limited(await statuses(31, () => call('/oauth/revoke', form({ token: 'x' }, '203.0.113.4'))));
   const throttled = await call('/oauth/revoke', form({ token: 'x' }, '203.0.113.4'));
   assert.ok(Number(throttled.headers.get('retry-after')) > 0);
@@ -522,6 +568,17 @@ test('rate limits answer 429 on register, authorize, token and revoke, and slow 
   assert.deepEqual([byEmail.slice(0, 10).every(code => code === 'UNAUTHENTICATED'), byEmail[10]], [true, 'TOO_MANY_REQUESTS']);
   const byAddress = await codes(31, i => `guess-${i}@example.test`, () => '203.0.113.5');
   assert.deepEqual([byAddress.slice(0, 30).every(code => code === 'UNAUTHENTICATED'), byAddress[30]], [true, 'TOO_MANY_REQUESTS']);
+  // A blocked address is turned away before its attempts count against the email address it names.
+  assert.ok((await codes(5, () => 'spared@example.test', () => '203.0.113.5')).every(code => code === 'TOO_MANY_REQUESTS'));
+  assert.ok((await codes(10, () => 'spared@example.test')).every(code => code === 'UNAUTHENTICATED'));
+  // Only failures pile up against an account: a correct password clears its count.
+  const alice = (password: string) => graphql('mutation($email: String!, $password: String!) { login(email: $email, password: $password) { accessToken } }',
+    { email: 'alice@example.test', password });
+  const wrong = async (count: number) => { for (let i = 0; i < count; i++) assert.equal(errorCode(await alice('wrong-password')), 'UNAUTHENTICATED'); };
+  await wrong(9);
+  keep((await alice(PASSWORD)).data!.login.accessToken);
+  await wrong(9);
+  keep((await alice(PASSWORD)).data!.login.accessToken);
 });
 
 test('a failure while issuing tokens rolls back, is logged without secrets, and leaves the code usable', async () => {
