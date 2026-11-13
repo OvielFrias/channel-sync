@@ -24,6 +24,10 @@ test('whitespace is collapsed and invisible preheader padding is removed', () =>
   assert.equal(emailText(html).text, 'one two\nthree');
 });
 
+test('control and bidi-override characters from numeric entities are removed', () => {
+  assert.equal(emailText('<p>a&#27;[2Jb&#8238;c&#8;d&#9;e</p>').text, 'a[2Jbcd e');
+});
+
 test('links are distinct http and https hrefs only, and product handles come from them', () => {
   const html = `<a href="https://shop.example/products/Blue-Mug?v=1">Blue mug</a> <a href='http://shop.example/pages/about'>About</a>
     <a href="https://shop.example/products/blue-mug?v=1">again</a> <a href="mailto:hi@shop.example">Mail</a>
@@ -51,6 +55,36 @@ test('links are capped and long text is cut', () => {
   assert.ok(text.endsWith('\n[text cut]'));
 });
 
+test('a cut never leaves half of a surrogate pair', () => {
+  const { text } = emailText('x'.repeat(19_999) + '\u{1F600} tail');
+  assert.ok(text.endsWith('\n[text cut]'));
+  // encodeURIComponent throws on a lone surrogate.
+  assert.doesNotThrow(() => encodeURIComponent(text));
+});
+
+test('an oversized link is skipped and product handles are capped', () => {
+  const long = emailText(`<a href="https://shop.example/${'a'.repeat(2_000)}">long</a><a href="https://shop.example/ok">ok</a>`);
+  assert.deepEqual(long.links, ['https://shop.example/ok']);
+  const many = Array.from({ length: 150 }, (_, i) => `<a href="https://shop.example/products/p${i}">${i}</a>`).join('');
+  const { links, productHandles } = emailText(many);
+  assert.equal(links.length, 100);
+  assert.equal(productHandles.length, 100);
+});
+
+test('a head that is never closed ends at the body', () => {
+  const html = '<html><head><style>p{}</style><body><p>Body copy</p><a href="https://s.example/products/mug">Shop</a></body></html>';
+  assert.deepEqual(emailText(html), { text: 'Body copy\nShop', links: ['https://s.example/products/mug'], productHandles: ['mug'] });
+  // A header element is not a head.
+  assert.equal(emailText('<header>Top</header><p>Rest</p>').text, 'Top\nRest');
+});
+
+test('a literal "<b" in copy followed by an odd quote hides the rest, and unquoted attributes are not read (known limits)', () => {
+  assert.equal(emailText('<p>if a <b and c, don\'t stop</p><p>next para</p><p>third</p>').text, 'if a');
+  const unquoted = emailText('<img alt=Hero><a href=https://s.example/x>Go</a>');
+  assert.equal(unquoted.text, '[image]Go');
+  assert.deepEqual(unquoted.links, []);
+});
+
 test('empty and tag-free input is safe', () => {
   assert.deepEqual(emailText(''), { text: '', links: [], productHandles: [] });
   assert.equal(emailText('a < b and c > d').text, 'a < b and c > d');
@@ -60,6 +94,7 @@ test('unterminated markup is read in linear time, so one stored email cannot sta
   assert.equal(emailText('<p>before</p>' + '<a href="'.repeat(100_000)).text, 'before');
   assert.equal(emailText('visible' + '<a '.repeat(100_000)).text, 'visible');
   assert.equal(emailText('<p>start</p><script' + '</script '.repeat(100_000)).text, 'start');
+  assert.equal(emailText('<p>start</p>' + '<head>'.repeat(100_000)).text, 'start');
   assert.equal(emailText('<p>x</p><a title=\'' + '<b '.repeat(100_000)).text, 'x');
 });
 

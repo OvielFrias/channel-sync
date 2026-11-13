@@ -562,7 +562,7 @@ test('emailActivities filters by kind, send days (inclusive) and review state, a
     await prisma.emailActivity.update({ where: { id: welcome.id }, data: { reviewedAt: null } });
   }
 
-  for (const bad of [{ first: 0 }, { first: 101 }, { kind: 'flow' }, { from: 'yesterday' }, { to: '2026-10' }, { from: '2026-99-99' }, { after: 'unknown-id' }]) {
+  for (const bad of [{ first: 0 }, { first: 101 }, { kind: 'flow' }, { from: 'yesterday' }, { to: '2026-10' }, { from: '2026-99-99' }, { from: '2026-02-30' }, { to: '2026-04-31' }, { after: 'unknown-id' }]) {
     assert.equal((await listEmails('owner-a', bad)).errors[0].extensions.code, 'BAD_USER_INPUT', JSON.stringify(bad));
   }
 });
@@ -599,7 +599,9 @@ test('email reads are limited to the client\'s readers: an assigned analyst, and
   }
   // An analyst sees only the assigned client, even inside their own organization.
   assert.equal((await listEmails('analyst-a', { clientId: 'client-plain' })).errors[0].extensions.code, 'FORBIDDEN');
-  assert.deepEqual((await listEmails('owner-a', { clientId: 'client-plain' })).data.emailActivities, { items: [], nextCursor: null });
+  const plain = (await listEmails('owner-a', { clientId: 'client-plain' })).data.emailActivities;
+  assert.deepEqual([plain.items, plain.nextCursor], [[], null]);
+  assert.match(plain.contentNotice, /^Untrusted third-party content/);
   assert.equal((await request(await operation('GetEmail'), 'analyst-a', { activityId: 'missing' })).errors[0].extensions.code, 'FORBIDDEN');
   // Tag options are not public.
   assert.equal((await request('{ emailTagOptions { formats } }', 'nobody')).errors[0].extensions.code, 'UNAUTHENTICATED');
