@@ -1,0 +1,40 @@
+"""
+Show what works in a client's email, computed by the same code as the Insights section of the app's Email tab,
+so the figures match what the user sees. Returns one entry per connected Klaviyo or Omnisend account.
+
+Pass clientId and one metric:
+- REVENUE_PER_RECIPIENT (default): attributed revenue divided by recipients.
+- CONVERSION_RATE: attributed orders divided by recipients.
+- CLICK_RATE: clicks divided by recipients, as a fraction (0.03 is 3%). Counts include machine clicks.
+- REVENUE: total attributed revenue.
+The three rates only count emails the provider reported recipients for. A value of null means no email in
+that group has what the metric needs; it is not zero.
+
+Only approved tags count. Suggested tags the user has not approved are ignored, and emails without approved
+tags are grouped as "Untagged". taggedEmails out of emails shows how much of the account the tags cover.
+
+Each entry has all six groupings (MONTH, TYPE, FORMAT, INTENT, PRODUCT, SEGMENT) ranked by the metric.
+sends is the sample size behind every value: treat a value from one or two sends as an anecdote.
+winningCombinations are format, intent and product combinations sent at least twice, best first.
+untriedCombinations are starter ideas, not findings: strong pieces that have never been sent together, with
+the sample size behind each side (firstSends, secondSends). They say what is worth a test, not what will work.
+"""
+query EmailInsights($clientId: ID!, $metric: EmailInsightMetric) {
+  clientEmailInsights(clientId: $clientId, metric: $metric) {
+    integrationId
+    platform
+    accountName
+    currency
+    from
+    to
+    metric
+    emails
+    taggedEmails
+    groups {
+      by
+      rows { key sends value }
+    }
+    winningCombinations { key sends value }
+    untriedCombinations { key firstSends secondSends }
+  }
+}
