@@ -1,6 +1,7 @@
 name: mcp
 
-# Checks the Apollo MCP Server setup: compose and Caddy configs, the image, and a live smoke test.
+# Checks the Apollo MCP Server setup: compose and Caddy configs (tests/self-host-config.sh), the image,
+# a live smoke test, and that compose down still stops a profiled mcp container.
 on:
   pull_request:
 
@@ -15,19 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compose files are valid
-        env:
-          CHANNELSYNC_PRODUCTION_ENV_FILE: .env.production.example
-        run: |
-          docker compose -f compose.dev.yml config -q
-          docker compose -f compose.prod.yml config -q
+      - name: Dev compose file is valid
+        run: docker compose -f compose.dev.yml config -q
 
-      - name: Caddyfiles are valid
-        run: |
-          for mode in api single split; do
-            docker run --rm -e CHANNELSYNC_DOMAIN=api.example.test -e CHANNELSYNC_APP_DOMAIN=app.example.test \
-              -v "$PWD/caddy:/caddy:ro" caddy:2-alpine caddy validate --adapter caddyfile --config "/caddy/Caddyfile.$mode"
-          done
+      - name: Production compose and Caddy files are valid
+        run: sh tests/self-host-config.sh
 
       - name: Build the MCP image
         run: docker build -t channelsync-mcp:ci MCP
@@ -67,6 +60,19 @@ jobs:
 
       - name: Smoke test
         run: node scripts/mcp-smoke.mjs http://127.0.0.1:8000/mcp
+
+      # restore and rollback-volume run a bare `compose down` before switching the data volume.
+      - name: compose down without the mcp profile removes a running mcp container
+        env:
+          CHANNELSYNC_PRODUCTION_ENV_FILE: .env.production.example
+          CHANNELSYNC_MCP_IMAGE: channelsync-mcp:ci
+        run: |
+          compose() { docker compose -p mcp-down-check -f compose.prod.yml "$@"; }
+          compose --profile mcp up -d --no-build --no-deps mcp
+          test -n "$(docker ps -aq --filter label=com.docker.compose.project=mcp-down-check)"
+          compose down
+          left=$(docker ps -a --filter label=com.docker.compose.project=mcp-down-check --format '{{.Names}} {{.Status}}')
+          if [ -n "$left" ]; then echo "compose down left: $left"; exit 1; fi
 
       - name: Logs
         if: failure()

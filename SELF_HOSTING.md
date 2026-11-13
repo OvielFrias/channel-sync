@@ -159,7 +159,7 @@ Copy backups off the server. Take a backup before every upgrade. The maintenance
 
 ## Already run your own proxy?
 
-Remove `COMPOSE_PROFILES=caddy` from `.env` so Caddy is not started. The frontend then listens only on `127.0.0.1:${CHANNELSYNC_HTTP_PORT}`; point your proxy there and give `/graphql` read and send timeouts of at least 900 seconds. The backend ports are not published, so `/shopify/*` and `/meta/*` must also reach the backend through the frontend container's nginx.
+Remove `COMPOSE_PROFILES=caddy` from `.env` so Caddy is not started. The frontend then listens only on `127.0.0.1:${CHANNELSYNC_HTTP_PORT}`; point your proxy there and give `/graphql` read and send timeouts of at least 900 seconds. The backend ports are not published, so `/shopify/*` and `/meta/*` must also reach the backend through the frontend container's nginx. The MCP server for Claude publishes no port, so your own proxy cannot reach it as shipped; see the "MCP server for Claude" section in [RUN.md](RUN.md).
 
 ## Troubleshooting
 

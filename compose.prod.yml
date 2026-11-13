@@ -32,8 +32,10 @@ services:
     restart: unless-stopped
 
   # Apollo MCP Server for Claude. Reachable only through Caddy on /mcp: no published ports, and
-  # no env_file, so it never sees the app's secrets. scripts/deploy-api.sh starts it after the app.
+  # no env_file, so it never sees the app's secrets. The mcp profile keeps it out of a bare `up`, so
+  # install, restore and rollback never depend on it. scripts/deploy-api.sh starts it by name after the app.
   mcp:
+    profiles: [mcp]
     image: ${CHANNELSYNC_MCP_IMAGE:-ghcr.io/tonesdev/channel-sync-mcp:${CHANNELSYNC_VERSION:-latest}}
     build: ./MCP
     environment:

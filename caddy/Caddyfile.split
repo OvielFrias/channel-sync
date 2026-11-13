@@ -29,12 +29,6 @@
 		reverse_proxy mcp:8000
 	}
 
-	# OAuth endpoints for the MCP connector, served by the backend.
-	@oauth path /oauth/* /.well-known/oauth-authorization-server*
-	handle @oauth {
-		reverse_proxy backend:4000
-	}
-
 	handle /healthz {
 		# Apollo Server 4 has no health route; a GET {__typename} needs the preflight header.
 		rewrite * /?query=%7B__typename%7D

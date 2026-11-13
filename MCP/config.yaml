@@ -1,5 +1,6 @@
 # Apollo MCP Server config. ${env.NAME:-default} values come from the container environment.
-# There are no static headers: each call must carry the caller's own token.
+# No token is sent or forwarded yet, so /mcp is unauthenticated: there are no static headers and no
+# forward_headers. US-002 adds auth under `transport`. feature/mcp must not reach main before it does.
 endpoint: ${env.MCP_GRAPHQL_ENDPOINT:-http://backend:4000/}
 
 schema:
@@ -30,7 +31,8 @@ transport:
   address: ${env.MCP_BIND_ADDRESS:-127.0.0.1}
   port: 8000
   host_validation:
-    allowed_hosts: [${env.MCP_PUBLIC_HOST:-localhost}]
+    allowed_hosts:
+      - ${env.MCP_PUBLIC_HOST:-localhost}
     allowed_origins:
       - https://claude.ai
       - https://claude.com
