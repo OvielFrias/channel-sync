@@ -452,7 +452,9 @@ One-time setup:
 
 The `mcp` service in `compose.prod.yml` runs the Apollo MCP Server from `MCP/`. It is
 behind the `mcp` Compose profile, so a bare `up` (install, `restore`,
-`rollback-volume`) does not start it and does not depend on it. `deploy-api.sh`
+`rollback-volume`) does not start it and does not depend on it. A bare `down` also
+leaves it running, so `restore` and `rollback-volume` stop it before switching the
+data volume and start it again, warn-only, once the app is up. `deploy-api.sh`
 builds and starts it by name after the app is healthy, then checks from the backend
 container that it answers on `http://mcp:8000/mcp`. A failure there prints a warning
 and leaves the app release in place. Caddy routes `/mcp` on `CHANNELSYNC_DOMAIN` to it.

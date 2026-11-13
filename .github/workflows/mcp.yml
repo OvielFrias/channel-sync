@@ -1,7 +1,7 @@
 name: mcp
 
 # Checks the Apollo MCP Server setup: compose and Caddy configs (tests/self-host-config.sh), the image,
-# a live smoke test, and that compose down still stops a profiled mcp container.
+# a live smoke test, and the commands restore and rollback-volume use to stop a profiled mcp container.
 on:
   pull_request:
 
@@ -61,15 +61,17 @@ jobs:
       - name: Smoke test
         run: node scripts/mcp-smoke.mjs http://127.0.0.1:8000/mcp
 
-      # restore and rollback-volume run a bare `compose down` before switching the data volume.
-      - name: compose down without the mcp profile removes a running mcp container
+      # A bare `compose down` leaves a profiled mcp container running, so restore and rollback-volume
+      # stop it first (stop_mcp in scripts/production.sh). This runs the same commands.
+      - name: Restore and rollback stop a running mcp container before compose down
         env:
           CHANNELSYNC_PRODUCTION_ENV_FILE: .env.production.example
           CHANNELSYNC_MCP_IMAGE: channelsync-mcp:ci
         run: |
           compose() { docker compose -p mcp-down-check -f compose.prod.yml "$@"; }
           compose --profile mcp up -d --no-build --no-deps mcp
-          test -n "$(docker ps -aq --filter label=com.docker.compose.project=mcp-down-check)"
+          test -n "$(compose --profile mcp ps -q mcp)"
+          compose --profile mcp rm -sf mcp
           compose down
           left=$(docker ps -a --filter label=com.docker.compose.project=mcp-down-check --format '{{.Names}} {{.Status}}')
           if [ -n "$left" ]; then echo "compose down left: $left"; exit 1; fi
