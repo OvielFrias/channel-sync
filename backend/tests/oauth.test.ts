@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { createHash, createHmac, createPublicKey, generateKeyPairSync, randomBytes, type JsonWebKey } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { ApolloServer } from '@apollo/server';
@@ -197,6 +198,21 @@ test('metadata and JWKS describe an RS256, PKCE-only authorization server', asyn
   });
 });
 
+test('a request target that is not a URL gets 400, and the server keeps running', async () => {
+  // fetch cannot send these, so they go over a raw socket. Each one used to end the process.
+  const send = (target: string) => new Promise<string>((resolve, reject) => {
+    let reply = '';
+    const socket = net.connect(Number(new URL(base).port), new URL(base).hostname);
+    socket.setTimeout(5000, () => socket.destroy(new Error('no reply to ' + target)));
+    socket.on('data', chunk => { reply += chunk; }).on('end', () => resolve(reply)).on('error', reject)
+      .write(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`);
+  });
+  for (const target of ['//', '///', '//:/../oauth/token', 'http://[/oauth/token']) {
+    assert.match(await send(target), /^HTTP\/1\.1 400 /, target);
+  }
+  assert.equal((await call('/oauth/jwks')).status, 200);
+});
+
 test('Claude signs in with PKCE and consent, and its token passes Apollo and reaches GraphQL as the user', async () => {
   const clientId = await newClient();
   const { verifier, challenge } = pkce();
@@ -335,6 +351,8 @@ test('registration takes only the Claude callbacks and loopback addresses, for p
     ['https://evil.example/callback'], [CLAUDE_CALLBACK + '/extra'], [CLAUDE_CALLBACK + '?next=x'], ['http://claude.ai/api/mcp/auth_callback'],
     ['http://localhost/callback'], ['http://127.0.0.1.evil.example:8080/cb'], ['http://localhost:8080/cb#x'], ['https://localhost:8080/cb'],
     [CLAUDE_CALLBACK, 'https://evil.example/callback'], [], 'not-a-list',
+    // Dot segments would give one loopback redirect two spellings.
+    ['http://127.0.0.1:5000/cb/../x'], ['http://localhost:5000/./cb'], ['http://localhost:5000/cb/..'],
     // Loopback in any spelling other than the plain one, even where URL parsing would normalize it.
     ['http://127.0.0.1:3000\\@evil.example/cb'], ['http://0x7f.1:3000/cb'], ['http://2130706433:3000/cb'], ['http://localhost:3000/cb\n'],
   ]) {
@@ -354,6 +372,33 @@ test('registration takes only the Claude callbacks and loopback addresses, for p
   for (const redirect_uri of ['http://127.0.0.1:51000/other', 'http://localhost:51000/callback']) {
     assert.equal((await call(authorizeUrl(loopbackClient, challenge, { redirect_uri }))).status, 400, redirect_uri);
   }
+  // A path with dots in names is still fine.
+  assert.equal((await register(['http://localhost:5000/.well-known/cb.v2'])).status, 201);
+});
+
+test('unused clients and unapproved requests are deleted, while connected clients and used codes stay', async () => {
+  const unused = await newClient();
+  const { clientId: connected, grantId } = await signIn();
+  const waiting = await newClient();
+  const { challenge } = pkce();
+  const pendingId = await requestId(waiting, challenge);
+  const ids = [unused, connected, waiting];
+  await prisma.oAuthClient.updateMany({ where: { id: { in: ids } }, data: { createdAt: new Date(Date.now() - 2 * 86_400_000) } });
+  const remaining = async () => (await prisma.oAuthClient.findMany({ where: { id: { in: ids } }, select: { id: true } })).map(row => row.id).sort();
+  await newClient();
+  // A client mid-consent is kept with its request.
+  assert.deepEqual(await remaining(), [connected, waiting].sort());
+  const usedCode = await prisma.oAuthCode.findFirstOrThrow({ where: { grantId } });
+  const expired = new Date(Date.now() - 1000);
+  await prisma.oAuthCode.updateMany({ where: { id: { in: [pendingId, usedCode.id] } }, data: { expiresAt: expired } });
+  await newClient();
+  // The request nobody approved goes at its expiry, and its client with it. A used code stays a
+  // day so a second use can still revoke, and a client that connected once stays for reconnects.
+  assert.equal(await prisma.oAuthCode.count({ where: { id: pendingId } }), 0);
+  assert.equal(await prisma.oAuthCode.count({ where: { id: usedCode.id } }), 1);
+  assert.deepEqual(await remaining(), [connected]);
+  const gone = await call(authorizeUrl(unused, challenge));
+  assert.deepEqual([gone.status, (await gone.json()).error], [400, 'invalid_client']);
 });
 
 test('GraphQL refuses Claude tokens with the wrong audience, issuer, algorithm, key, type, grant or times', async () => {
@@ -542,6 +587,16 @@ test('rate limits answer 429 on register, authorize, token and revoke, and slow 
     assert.equal(seen.at(-1), 429);
   };
   limited(await statuses(11, () => register([CLAUDE_CALLBACK], {}, '203.0.113.1')));
+  // Claude.ai registers and refreshes from shared addresses, so an operator can raise those two limits.
+  process.env.MCP_OAUTH_REGISTER_PER_MINUTE = '12';
+  process.env.MCP_OAUTH_TOKEN_PER_MINUTE = '62';
+  try {
+    limited(await statuses(13, () => register([CLAUDE_CALLBACK], {}, '203.0.113.11')));
+    limited(await statuses(63, () => call('/oauth/token', form({ grant_type: 'refresh_token', client_id: 'x' }, '203.0.113.12'))));
+  } finally {
+    delete process.env.MCP_OAUTH_REGISTER_PER_MINUTE;
+    delete process.env.MCP_OAUTH_TOKEN_PER_MINUTE;
+  }
   const clientId = await newClient();
   const { challenge } = pkce();
   limited(await statuses(31, () => call(authorizeUrl(clientId, challenge), { ip: '203.0.113.2' })));

@@ -47,6 +47,7 @@ describe('OAuthConsentView', () => {
     expect(screen.getByText('Claude')).toBeInTheDocument();
     expect(screen.getByText('Unverified')).toBeInTheDocument();
     expect(screen.getByText(/has not checked who runs it/)).toBeInTheDocument();
+    expect(screen.getByText(/If someone sent you this link, choose Deny/)).toBeInTheDocument();
     expect(screen.getByText('claude.ai')).toBeInTheDocument();
     expect(screen.getByText(/See and work with the clients and data you can open/)).toBeInTheDocument();
     expect(screen.getByText(/Signed in as alice@example.test/)).toBeInTheDocument();

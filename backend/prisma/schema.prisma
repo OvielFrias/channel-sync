@@ -47,9 +47,13 @@ model OAuthClient {
   name         String
   // JSON array of the exact redirect URIs it registered.
   redirectUris String
+  // Its first connection. A client never connected is deleted a day after it registered.
+  connectedAt  DateTime?
   createdAt    DateTime     @default(now())
   codes        OAuthCode[]
   grants       OAuthGrant[]
+
+  @@index([connectedAt, createdAt])
 }
 
 // One /oauth/authorize request. While codeHash is null it is the request the consent page
@@ -74,6 +78,7 @@ model OAuthCode {
   createdAt     DateTime    @default(now())
 
   @@index([expiresAt])
+  @@index([clientId])
 }
 
 // One approved connection: a user let one client act as them. Deleting it revokes every
@@ -92,6 +97,7 @@ model OAuthGrant {
   codes         OAuthCode[]
 
   @@index([userId])
+  @@index([clientId])
 }
 
 // Only the SHA-256 of each refresh token is stored. A token works once: using it again

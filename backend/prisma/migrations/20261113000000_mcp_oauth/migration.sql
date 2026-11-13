@@ -4,6 +4,7 @@ CREATE TABLE "OAuthClient" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "name" TEXT NOT NULL,
     "redirectUris" TEXT NOT NULL,
+    "connectedAt" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -52,13 +53,22 @@ CREATE TABLE "OAuthRefreshToken" (
 );
 
 -- CreateIndex
+CREATE INDEX "OAuthClient_connectedAt_createdAt_idx" ON "OAuthClient"("connectedAt", "createdAt");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "OAuthCode_codeHash_key" ON "OAuthCode"("codeHash");
 
 -- CreateIndex
 CREATE INDEX "OAuthCode_expiresAt_idx" ON "OAuthCode"("expiresAt");
 
 -- CreateIndex
+CREATE INDEX "OAuthCode_clientId_idx" ON "OAuthCode"("clientId");
+
+-- CreateIndex
 CREATE INDEX "OAuthGrant_userId_idx" ON "OAuthGrant"("userId");
+
+-- CreateIndex
+CREATE INDEX "OAuthGrant_clientId_idx" ON "OAuthGrant"("clientId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "OAuthRefreshToken_tokenHash_key" ON "OAuthRefreshToken"("tokenHash");

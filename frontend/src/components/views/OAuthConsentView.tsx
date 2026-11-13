@@ -78,7 +78,8 @@ export function OAuthConsentView() {
           </p>
           <p className="text-xs text-muted-foreground">
             The app chose this name itself. ChannelSync has not checked who runs it, so continue only if you
-            just started connecting from Claude.
+            just started connecting from Claude in this browser. If someone sent you this link, choose Deny:
+            allowing it could connect your account to their Claude.
           </p>
         </div>
         <div className="space-y-1">

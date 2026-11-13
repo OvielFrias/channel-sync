@@ -1,6 +1,7 @@
 #!/bin/sh
 # Validates compose.prod.yml in every mode and profile and the Caddyfiles, then runs Caddy and the
-# frontend's nginx in front of a stub backend to check what they forward; requires Docker.
+# frontend's nginx in front of a stub backend to check what they forward and the consent page's
+# headers; requires Docker.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TMP=$(mktemp -d)
@@ -80,6 +81,13 @@ expect 'nginx /shopify/' "$(fetch --header 'X-Forwarded-For: 203.0.113.8' http:/
 expect 'nginx /meta/' "$(fetch --header 'X-Forwarded-For: 203.0.113.9' http://frontend/meta/callback)" '/meta/callback 203.0.113.9'
 echo 'PASS: nginx forwards one client address from its proxy to the backend.'
 
+# The MCP consent page is never framed and never passes its URL on as a referrer.
+consent=$(docker exec "cs-backend-$$" wget -S -T 5 -O /dev/null http://frontend/consent 2>&1 || :)
+for header in "Content-Security-Policy: frame-ancestors 'none'" 'X-Frame-Options: DENY' 'Referrer-Policy: no-referrer'; do
+  printf '%s\n' "$consent" | grep -qiF "$header" || { echo "FAIL: nginx /consent does not send $header" >&2; exit 1; }
+done
+echo 'PASS: nginx sends frame-ancestors none, X-Frame-Options DENY and no-referrer on /consent.'
+
 # Every Caddy mode sends Claude's sign-in paths to the backend. In split mode the app domain goes
 # Caddy, then nginx, then the backend, which must still see the caller's own address alone.
 for mode in single api split; do
@@ -90,8 +98,15 @@ for mode in single api split; do
   for path in /oauth/jwks /oauth/authorize /.well-known/oauth-authorization-server; do
     expect "$mode mode $path" "$(fetch "http://api.test$path")" "$path $CLIENT"
   done
-  if [ "$mode" = split ]; then expect 'split mode app domain /graphql' "$(fetch http://web.test/graphql)" "/ $CLIENT"; fi
+  # A caller cannot pick its own address: Caddy replaces the X-Forwarded-For it sent.
+  expect "$mode mode spoofed X-Forwarded-For" "$(fetch --header 'X-Forwarded-For: 198.51.100.9' http://api.test/oauth/token)" "/oauth/token $CLIENT"
+  expect "$mode mode spoofed X-Forwarded-For on /graphql" "$(fetch --header 'X-Forwarded-For: 198.51.100.9' http://api.test/graphql)" "/ $CLIENT"
+  if [ "$mode" = split ]; then
+    expect 'split mode app domain /graphql' "$(fetch http://web.test/graphql)" "/ $CLIENT"
+    expect 'split mode app domain spoofed X-Forwarded-For' "$(fetch --header 'X-Forwarded-For: 198.51.100.9' http://web.test/graphql)" "/ $CLIENT"
+  fi
   docker rm -f "cs-caddy-$$" >/dev/null
 done
 echo 'PASS: Caddy routes /oauth/* and the authorization server metadata to the backend in every mode.'
 echo 'PASS: in split mode the backend sees the caller, not Caddy, behind nginx.'
+echo 'PASS: Caddy replaces a client-written X-Forwarded-For in every mode.'

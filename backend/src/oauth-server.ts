@@ -15,6 +15,8 @@ export const CODE_TTL_MS = 60_000;
 const REQUEST_TTL_MS = 10 * 60_000;
 // Used codes stay a day so a late second use still revokes what the first one issued.
 const CODE_RETENTION_MS = 86_400_000;
+// Registration is open, so a client nobody has connected is deleted a day after it registered.
+const UNUSED_CLIENT_TTL_MS = 86_400_000;
 const REFRESH_IDLE_MS = 14 * 86_400_000;
 const GRANT_TTL_MS = 30 * 86_400_000;
 const MAX_BODY_BYTES = 16 * 1024;
@@ -35,6 +37,24 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown, heade
 function throttle(req: http.IncomingMessage, endpoint: string, perMinute: number) {
   const wait = retryAfter(`${endpoint}:ip:${clientIp(req)}`, perMinute, 60_000);
   if (wait) throw new OAuthError('too_many_requests', 'Too many requests. Try again shortly.', 429, wait);
+}
+
+// Claude.ai registers and refreshes from Anthropic's shared addresses, so these two can be raised.
+function limitFromEnv(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+/** Deletes rows the unauthenticated endpoints created once nothing can use them. */
+async function prune(now: number) {
+  await prisma.oAuthCode.deleteMany({ where: { OR: [
+    { expiresAt: { lt: new Date(now - CODE_RETENTION_MS) } },
+    // A request nobody approved has nothing to revoke later.
+    { codeHash: null, expiresAt: { lt: new Date(now) } },
+  ] } });
+  await prisma.oAuthClient.deleteMany({
+    where: { connectedAt: null, createdAt: { lt: new Date(now - UNUSED_CLIENT_TTL_MS) }, codes: { none: {} } },
+  });
 }
 
 async function readBody(req: http.IncomingMessage): Promise<string> {
@@ -58,8 +78,9 @@ export function withParams(uri: string, params: Record<string, string | null | u
 }
 
 // Checked on the raw string, so no other spelling of a loopback host (0x7f.1, 2130706433, a
-// backslash before @, trailing whitespace) gets through URL normalization.
-const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}(\/[A-Za-z0-9._~\/-]*)?$/;
+// backslash before @, trailing whitespace) gets through URL normalization. No `.` or `..` path
+// segments either, so the raw string and the normalized path are one spelling.
+const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}(?!.*\/\.\.?(\/|$))(\/[A-Za-z0-9._~\/-]*)?$/;
 
 /** A loopback redirect for native apps such as Claude Code (RFC 8252 7.3), or null. */
 function loopback(uri: string): URL | null {
@@ -116,7 +137,7 @@ function metadata(issuer: string) {
 
 // RFC 7591. Registering only records the name and redirect URIs; the user still approves every sign-in.
 async function register(req: http.IncomingMessage, res: http.ServerResponse) {
-  throttle(req, 'register', 10);
+  throttle(req, 'register', limitFromEnv('MCP_OAUTH_REGISTER_PER_MINUTE', 10));
   let body: Record<string, unknown>;
   try { body = JSON.parse(await readBody(req)); } catch { throw new OAuthError('invalid_client_metadata', 'Body must be JSON'); }
   const uris = body?.redirect_uris;
@@ -131,6 +152,7 @@ async function register(req: http.IncomingMessage, res: http.ServerResponse) {
   }
   const name = typeof body.client_name === 'string' && body.client_name.trim() ? body.client_name.trim().slice(0, 100) : 'Unnamed app';
   const client = await prisma.oAuthClient.create({ data: { name, redirectUris: JSON.stringify(uris) } });
+  await prune(Date.now());
   sendJson(res, 201, {
     client_id: client.id, client_name: name, redirect_uris: uris,
     grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none',
@@ -145,7 +167,7 @@ async function authorize(req: http.IncomingMessage, res: http.ServerResponse, ur
   const client = clientId ? await prisma.oAuthClient.findUnique({ where: { id: clientId } }) : null;
   const redirectUri = params.get('redirect_uri') ?? '';
   // Problems with the client or redirect are answered here: nothing goes to an address it did not register.
-  if (!client) throw new OAuthError('invalid_client', 'Unknown client_id');
+  if (!client) throw new OAuthError('invalid_client', 'Unknown client_id. Remove the connector in Claude and add it again.');
   if (!(JSON.parse(client.redirectUris) as string[]).some(registered => redirectMatches(registered, redirectUri))) {
     throw new OAuthError('invalid_request', 'redirect_uri is not registered for this client');
   }
@@ -163,13 +185,14 @@ async function authorize(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (params.get('resource') !== audience) return fail('invalid_target', 'resource must be ' + audience);
   if (scope && scope.split(' ').some(item => item !== MCP_SCOPE)) return fail('invalid_scope', 'The only scope is ' + MCP_SCOPE);
   const now = Date.now();
-  await prisma.oAuthCode.deleteMany({ where: { expiresAt: { lt: new Date(now - CODE_RETENTION_MS) } } });
   const request = await prisma.oAuthCode.create({
     data: {
       id: randomBytes(18).toString('base64url'), clientId, redirectUri, codeChallenge: challenge, state,
       resource: audience, scope: MCP_SCOPE, expiresAt: new Date(now + REQUEST_TTL_MS),
     },
   });
+  // After the insert, so the new request keeps an old, unused client from being pruned under it.
+  await prune(now);
   // The user signs in, if needed, and decides on the app's own consent page.
   res.writeHead(302, { Location: `${frontendPublicUrl() ?? issuer}/consent?request=${request.id}` }).end();
 }
@@ -209,6 +232,7 @@ function exchangeCode(form: URLSearchParams, clientId: string, audience: string)
       data: { userId: row.userId, clientId, scope: row.scope, expiresAt: new Date(now.getTime() + GRANT_TTL_MS), lastUsedAt: now },
     });
     await db.oAuthCode.update({ where: { id: row.id }, data: { grantId: grant.id } });
+    await db.oAuthClient.updateMany({ where: { id: clientId, connectedAt: null }, data: { connectedAt: now } });
     return issueTokens(db, grant, now);
   });
 }
@@ -238,7 +262,7 @@ const NO_STORE = { 'Cache-Control': 'no-store', Pragma: 'no-cache' };
 
 async function token(req: http.IncomingMessage, res: http.ServerResponse, audience: string) {
   const form = await readForm(req);
-  throttle(req, 'token', 60);
+  throttle(req, 'token', limitFromEnv('MCP_OAUTH_TOKEN_PER_MINUTE', 60));
   const clientId = form.get('client_id') ?? '';
   const resource = form.get('resource');
   const scope = form.get('scope');

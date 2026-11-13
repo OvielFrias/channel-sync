@@ -35,7 +35,11 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
 }
 
 export async function startGraphQLServer(server: ApolloServer<Context>, port: number): Promise<{ url: string; httpServer: http.Server }> {
-  const httpServer = http.createServer(async (req, res) => {
+  const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    // A target such as `//` or `http://[` is not a URL, and every handler below parses it as one.
+    if (!URL.canParse(req.url ?? '/', 'http://localhost')) {
+      return void res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Bad request');
+    }
     // MCP sign-in endpoints (/.well-known/oauth-authorization-server and /oauth/*) answer first.
     if (await handleOAuthRequest(req, res)) return;
     const cors = corsHeaders(req.headers.origin);
@@ -71,7 +75,13 @@ export async function startGraphQLServer(server: ApolloServer<Context>, port: nu
       if (status === 500) console.error('GraphQL request failed:', error);
       res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(status === 500 ? 'Internal server error' : (error as Error).message);
     }
-  });
+  };
+  // Node exits on an unhandled rejection, so nothing one request does may escape the listener.
+  const httpServer = http.createServer((req, res) => void handle(req, res).catch(error => {
+    console.error('Request failed:', error instanceof Error ? error.message : 'unknown error');
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  }));
   server.addPlugin(ApolloServerPluginDrainHttpServer({ httpServer }));
   server.addPlugin(mcpAllowlist);
   await server.start();

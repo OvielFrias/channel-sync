@@ -21,6 +21,7 @@ marks the request as MCP. This key is separate from `JWT_SECRET`, which signs th
 | `MCP_OAUTH_PREVIOUS_PUBLIC_KEY` | Optional. The retiring key's public half, base64 of SPKI DER. Published in the JWKS and accepted on verify, so a rotation logs no one out. |
 | `MCP_ISSUER_URL` | The issuer, an HTTPS origin with no path or trailing slash. Apollo's `transport.auth.servers` and `issuers` must be the same string, byte for byte. `compose.prod.yml` gives the backend and Apollo the same value, `https://${CHANNELSYNC_DOMAIN}` unless the Compose `.env` sets `MCP_ISSUER_URL`. Outside Compose it defaults to `API_PUBLIC_URL`. |
 | `MCP_PUBLIC_URL` | The MCP server's URL: the tokens' audience and the only accepted `resource`. Apollo's `audiences` and `resource` use the same value. `compose.prod.yml` sets `https://${CHANNELSYNC_DOMAIN}/mcp` for both unless the Compose `.env` overrides it. Outside Compose it defaults to the issuer plus `/mcp`. |
+| `MCP_OAUTH_REGISTER_PER_MINUTE`, `MCP_OAUTH_TOKEN_PER_MINUTE` | Optional. The per-address limits on `/oauth/register` and `/oauth/token`, default 10 and 60. See Rate limits. |
 
 Apollo starts only when both are set, and it fetches `${MCP_ISSUER_URL}/.well-known/oauth-authorization-server`
 and the JWKS over that URL. The MCP container must be able to reach the server's own public domain.
@@ -34,12 +35,13 @@ the file straight away.
 
 ## Make the first key
 
-On the server, next to `.env.production`:
+On the server, next to `.env.production`. The leading `\n` keeps the new line separate if the file
+does not end with a newline; a blank line is harmless.
 
 ```sh
 umask 077
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out mcp-oauth-key.der
-printf 'MCP_OAUTH_SIGNING_KEY=%s\n' "$(base64 < mcp-oauth-key.der | tr -d '\n')" >> .env.production
+printf '\nMCP_OAUTH_SIGNING_KEY=%s\n' "$(base64 < mcp-oauth-key.der | tr -d '\n')" >> .env.production
 rm mcp-oauth-key.der
 chmod 600 .env.production
 ```
@@ -52,7 +54,7 @@ Restart the backend and the MCP service. Never print the key to the terminal or 
 
    ```sh
    current=$(grep '^MCP_OAUTH_SIGNING_KEY=' .env.production | cut -d= -f2-)
-   printf 'MCP_OAUTH_PREVIOUS_PUBLIC_KEY=%s\n' \
+   printf '\nMCP_OAUTH_PREVIOUS_PUBLIC_KEY=%s\n' \
      "$(printf '%s' "$current" | base64 -d | openssl pkey -inform DER -pubout -outform DER | base64 | tr -d '\n')" >> .env.production
    unset current
    ```
@@ -75,6 +77,10 @@ carries on. To make everyone connect again as well, delete every row in `OAuthGr
 | Access token | 15 minutes |
 | Refresh token | Rotates on every use and lasts 14 days unused. Using an old one again revokes the connection. |
 | Connection (grant) | 30 days from approval, then Claude asks the user to sign in again |
+| Registered client that never connected | A day. After that, authorize answers `invalid_client` and the user removes and re-adds the connector in Claude. A client that connected once is kept, so Claude can sign in again after a revoke. |
+
+Expired consent requests nobody approved are deleted at once. Registration and authorize are open
+to anyone, so these two rules keep what they write from piling up.
 
 A connection ends when the user revokes it in Settings > Connected apps, when Claude calls
 `/oauth/revoke`, when an owner or admin removes the user from an organization, or when the user is
@@ -108,16 +114,22 @@ revoke 30. Sign-in through `login` allows 30 attempts per address and 10 per ema
 - **Claude.ai's servers share addresses.** Claude.ai calls `/oauth/register` and `/oauth/token`
   from Anthropic's egress addresses, so every Claude.ai user of one deployment shares those two
   limits. At one refresh per user every 15 minutes, 60 a minute covers several hundred active
-  users. Raise the token limit if a larger team hits it. `/oauth/authorize` comes from each
-  user's own browser.
+  users. If users see sign-in or refresh errors, raise `MCP_OAUTH_REGISTER_PER_MINUTE` or
+  `MCP_OAUTH_TOKEN_PER_MINUTE` in `.env.production` and restart the backend. `/oauth/authorize`
+  comes from each user's own browser.
 - **The per-email limit is kept on purpose.** Someone who knows a user's email address can make
   that user wait up to 15 minutes to sign in to the app. Signed-in sessions are not affected,
   because refresh is not throttled. The 8 character minimum password needs a guess limit per
   account, so this is the accepted trade-off (tech lead decision, US-002 review).
-- **Memory is bounded.** The map holds at most 50,000 keys. Expired windows are swept once a
-  minute; if the map is still full, it starts over, which loosens the limits for a moment rather
-  than letting a flood of distinct keys use up memory. A blocked address adds no email keys.
+- **Memory is bounded.** The counts per address and the sign-in counts per email address are kept
+  in two maps of at most 50,000 keys each. Expired windows are swept once a minute; if a map is
+  still full, it starts over, which loosens its limits for a moment rather than letting a flood
+  of distinct keys use up memory. A flood of address keys, for example from rotating IPv6
+  addresses, never clears the email counts. Clearing those takes 50,000 failed sign-ins with
+  distinct email addresses, and a blocked address adds no email keys.
 
 The backend never logs tokens, codes, PKCE verifiers or the `Authorization` header. A failed
 OAuth request logs only the error message. `tests/oauth.test.ts` captures everything the server
-prints during a full sign-in and checks that none of those values appears in it.
+prints during a full sign-in and checks that none of those values appears in it. The `mcp`
+workflow runs a real sign-in through Apollo MCP and fails if the backend's or Apollo's log holds
+a JWT, a bearer token or an `Authorization` header.
