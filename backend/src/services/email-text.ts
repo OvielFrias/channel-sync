@@ -5,9 +5,11 @@ import { productHandles } from './email-style.js';
 
 const MAX_TEXT = 20_000;
 const MAX_LINKS = 100;
-// A tag with quoted attribute values, which may contain ">".
-const TAG = /<(\/?)([a-z][a-z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
-const HIDDEN = /<(head|style|script)\b[\s\S]*?(?:<\/\1[^>]*>|$)|<!--[\s\S]*?(?:-->|$)/gi;
+// A tag with quoted attribute values, which may contain ">". Anything left unterminated (tag, quote, closer)
+// runs to the end of the input, so each start position matches once and stored content cannot make matching slow.
+const TAG = /<(\/?)([a-z][a-z0-9]*)\b((?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*)(?:>|$)/gi;
+// head, style and script with their content, comments, and declarations such as DOCTYPE, <![if !mso]> and <?xml ?>.
+const HIDDEN = /<(head|style|script)\b[\s\S]*?(?:<\/\1[^>]*(?:>|$)|$)|<!--[\s\S]*?(?:-->|$)|<[!?][^>]*(?:>|$)/gi;
 const BLOCKS = new Set(['p', 'div', 'br', 'tr', 'td', 'th', 'table', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'hr', 'blockquote', 'section', 'article', 'header', 'footer', 'center']);
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', shy: '', zwnj: '', zwj: '', ndash: '\u2013', mdash: '\u2014',
@@ -23,7 +25,7 @@ function decode(text: string): string {
 
 const attribute = (attributes: string, name: string) => {
   const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attributes);
-  return match ? decode(match[1] ?? match[2]).trim() : '';
+  return match ? decode(match[1] ?? match[2]).replace(/\s+/g, ' ').trim() : '';
 };
 
 /** Readable text, the distinct http and https links, and the Shopify product handles linked from an email's HTML. */
@@ -35,7 +37,8 @@ export function emailText(html: string): { text: string; links: string[]; produc
     const tag = name.toLowerCase();
     if (tag === 'img' && !closing) {
       const alt = attribute(attributes, 'alt');
-      return alt ? `[image: ${alt}]` : '[image]';
+      // The whole string is decoded once more below, so escape the already decoded alt.
+      return alt ? `[image: ${alt.replace(/&/g, '&amp;')}]` : '[image]';
     }
     if (tag === 'a' && !closing) {
       const href = attribute(attributes, 'href');

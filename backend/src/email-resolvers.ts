@@ -122,21 +122,24 @@ export const emailQueries = {
   emailActivities: async (_: unknown, args: { clientId: string; kind?: string | null; needsTags?: boolean | null;
     from?: string | null; to?: string | null; first?: number | null; after?: string | null }, ctx: Context) => {
     const first = args.first ?? 25;
-    if (!Number.isInteger(first) || first < 1 || first > 100) return badInput('first must be 1..100');
+    if (first < 1 || first > 100) return badInput('first must be 1..100');
     if (args.kind != null && args.kind !== 'campaign' && args.kind !== 'automation') return badInput('kind must be campaign or automation');
-    for (const day of [args.from, args.to]) if (day != null && !DAY.test(day)) return badInput('from and to must be YYYY-MM-DD dates');
+    for (const day of [args.from, args.to]) {
+      if (day != null && (!DAY.test(day) || Number.isNaN(Date.parse(day)))) return badInput('from and to must be YYYY-MM-DD dates');
+    }
     const performance = await emailQueries.clientEmailPerformance(_, { clientId: args.clientId }, ctx);
     const all = performance.flatMap(({ integrationId, platform, campaigns, automations }) => [
       ...campaigns.map(row => ({ ...row, kind: 'campaign' })), ...automations.map(row => ({ ...row, kind: 'automation' })),
     ].flatMap(({ activityId, ...row }) => activityId ? [{ ...row, id: activityId, integrationId, platform }] : []));
-    const matches = all.filter(row => (!args.kind || row.kind === args.kind) && (!args.needsTags || !row.reviewed)
+    all.sort((a, b) => (b.sentAt ?? '').localeCompare(a.sentAt ?? '') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    // The cursor is found in the unfiltered order, so it still works after tagging makes its row stop matching needsTags.
+    const at = args.after ? all.findIndex(row => row.id === args.after) : -1;
+    if (args.after && at < 0) return badInput('Unknown cursor');
+    const matches = all.slice(at + 1).filter(row => (!args.kind || row.kind === args.kind) && (!args.needsTags || !row.reviewed)
       && (!args.from || (row.sentAt != null && row.sentAt.slice(0, 10) >= args.from))
-      && (!args.to || (row.sentAt != null && row.sentAt.slice(0, 10) <= args.to)))
-      .sort((a, b) => (b.sentAt ?? '').localeCompare(a.sentAt ?? '') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const start = args.after ? matches.findIndex(row => row.id === args.after) + 1 : 0;
-    if (args.after && !start) return badInput('Unknown cursor');
-    const items = matches.slice(start, start + first);
-    return { items, nextCursor: start + first < matches.length ? items[items.length - 1].id : null };
+      && (!args.to || (row.sentAt != null && row.sentAt.slice(0, 10) <= args.to)));
+    const items = matches.slice(0, first);
+    return { items, nextCursor: matches.length > first ? items[items.length - 1].id : null };
   },
   // Same access rule as emailActivityContent.
   emailActivityText: async (_: unknown, args: { activityId: string }, ctx: Context) => {
@@ -145,8 +148,11 @@ export const emailQueries = {
       where: { id: args.activityId, integration: { client: clientScope(user) } }, select: { name: true, contentHtml: true },
     });
     if (!activity) return forbidden();
-    const { text, links, productHandles } = activity.contentHtml == null ? { text: null, links: [], productHandles: [] } : emailText(activity.contentHtml);
-    return { activityId: args.activityId, name: activity.name, contentNotice: CONTENT_NOTICE, text, links, productHandles };
+    // graphql-js calls function values, so a query that selects only contentNotice never parses the HTML.
+    let parsed: ReturnType<typeof emailText> | undefined;
+    const parse = () => parsed ??= activity.contentHtml == null ? { text: null, links: [], productHandles: [] } : emailText(activity.contentHtml);
+    return { activityId: args.activityId, name: activity.name, contentNotice: CONTENT_NOTICE,
+      text: () => parse().text, links: () => parse().links, productHandles: () => parse().productHandles };
   },
   emailTagOptions: async (_: unknown, __: unknown, ctx: Context) => {
     await actor(ctx);

@@ -562,8 +562,28 @@ test('emailActivities filters by kind, send days (inclusive) and review state, a
     await prisma.emailActivity.update({ where: { id: welcome.id }, data: { reviewedAt: null } });
   }
 
-  for (const bad of [{ first: 0 }, { first: 101 }, { kind: 'flow' }, { from: 'yesterday' }, { to: '2026-10' }, { after: 'unknown-id' }]) {
+  for (const bad of [{ first: 0 }, { first: 101 }, { kind: 'flow' }, { from: 'yesterday' }, { to: '2026-10' }, { from: '2026-99-99' }, { after: 'unknown-id' }]) {
     assert.equal((await listEmails('owner-a', bad)).errors[0].extensions.code, 'BAD_USER_INPUT', JSON.stringify(bad));
+  }
+});
+
+test('emailActivities keeps paging with needsTags after the tagged page stops matching', async () => {
+  const first = await listEmails('owner-a', { needsTags: true, first: 2 });
+  assert.equal(emailIds(first).length, 2);
+  const cursor = first.data.emailActivities.nextCursor;
+  assert.equal(cursor, emailIds(first)[1]);
+  // Approving a page (what tagEmailActivity does) takes its rows out of the needsTags list, including the cursor row.
+  await prisma.emailActivity.updateMany({ where: { id: { in: emailIds(first) } }, data: { reviewedAt: new Date() } });
+  try {
+    const second = await listEmails('owner-a', { needsTags: true, first: 2, after: cursor });
+    assert.equal(second.errors, undefined);
+    assert.equal(emailIds(second).length, 2);
+    assert.ok(emailIds(second).every((id: string) => !emailIds(first).includes(id)));
+    const rest = await listEmails('owner-a', { needsTags: true, first: 5, after: cursor });
+    assert.equal(emailIds(rest).length, 4);
+    assert.equal(rest.data.emailActivities.nextCursor, null);
+  } finally {
+    await prisma.emailActivity.updateMany({ where: { id: { in: emailIds(first) } }, data: { reviewedAt: null } });
   }
 });
 

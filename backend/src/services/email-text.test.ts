@@ -55,3 +55,21 @@ test('empty and tag-free input is safe', () => {
   assert.deepEqual(emailText(''), { text: '', links: [], productHandles: [] });
   assert.equal(emailText('a < b and c > d').text, 'a < b and c > d');
 });
+
+test('unterminated markup is read in linear time, so one stored email cannot stall the server', { timeout: 10_000 }, () => {
+  assert.equal(emailText('<p>before</p>' + '<a href="'.repeat(100_000)).text, 'before');
+  assert.equal(emailText('visible' + '<a '.repeat(100_000)).text, 'visible');
+  assert.equal(emailText('<p>start</p><script' + '</script '.repeat(100_000)).text, 'start');
+  assert.equal(emailText('<p>x</p><a title=\'' + '<b '.repeat(100_000)).text, 'x');
+});
+
+test('doctype, conditional comment and xml declarations are not text', () => {
+  const html = '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" '
+    + '"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><html><!--[if mso]><v:rect></v:rect><![endif]-->'
+    + '<![if !mso]><p>Hi</p><![endif]></html>';
+  assert.equal(emailText(html).text, 'Hi');
+});
+
+test('image alt text is decoded once and stays on one line', () => {
+  assert.equal(emailText('<img alt="&amp;lt;b&amp;gt; &amp; Tom&#10;&#13;Jerry">').text, '[image: &lt;b&gt; & Tom Jerry]');
+});

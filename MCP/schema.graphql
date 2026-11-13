@@ -650,7 +650,7 @@ type Query {
 
   """
   One page of a client's stored emails, newest send first, without content. kind is campaign or automation,
-  needsTags keeps emails nobody has reviewed, from and to are inclusive YYYY-MM-DD days on sentAt, first is 1 to 100
+  needsTags keeps emails nobody has reviewed, from and to are inclusive YYYY-MM-DD UTC days on sentAt, first is 1 to 100
   (default 25) and after is the previous page's nextCursor.
   """
   emailActivities(clientId: ID!, kind: String, needsTags: Boolean, from: String, to: String, first: Int, after: String): EmailActivityPage!
