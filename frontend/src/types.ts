@@ -191,6 +191,19 @@ export interface EmailPerformance {
   automations: EmailActivityStats[];
 }
 
+export type EmailInsightMetric = 'REVENUE_PER_RECIPIENT' | 'CONVERSION_RATE' | 'CLICK_RATE' | 'REVENUE';
+export type EmailInsightGrouping = 'MONTH' | 'TYPE' | 'FORMAT' | 'INTENT' | 'PRODUCT' | 'SEGMENT';
+
+export interface EmailInsightRow { key: string; sends: number; value: number | null }
+
+/** One email account's insights, computed on the server so the tab and Claude show the same numbers. */
+export interface EmailInsights {
+  integrationId: string;
+  groups: { by: EmailInsightGrouping; rows: EmailInsightRow[] }[];
+  winningCombinations: EmailInsightRow[];
+  untriedCombinations: { key: string; firstSends: number; secondSends: number }[];
+}
+
 export interface MetaAdsInsight {
   date: string;
   spend: number;

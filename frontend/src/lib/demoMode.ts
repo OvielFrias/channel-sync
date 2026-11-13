@@ -39,6 +39,7 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   allIntegrations: ['Integration', () => demoAllIntegrations()],
   // The sample brands have no Klaviyo or Omnisend account, so the Email tab shows its not-connected note.
   clientEmailPerformance: ['EmailPerformance', () => []],
+  clientEmailInsights: ['EmailInsights', () => []],
   clientShopifyProducts: ['ShopifyProduct', () => []],
   emailActivityContent: ['String', () => null],
   shopifySetup: ['ShopifySetup', () => demoShopifySetup],

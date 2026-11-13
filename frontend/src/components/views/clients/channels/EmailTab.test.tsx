@@ -1,8 +1,10 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET_CLIENT_EMAIL_PERFORMANCE, GET_CLIENT_SHOPIFY_PRODUCTS, GET_EMAIL_ACTIVITY_CONTENT } from '@/lib/graphql';
-import type { EmailActivityStats, EmailPerformance, ShopifyProduct } from '@/types';
+import {
+  GET_CLIENT_EMAIL_INSIGHTS, GET_CLIENT_EMAIL_PERFORMANCE, GET_CLIENT_SHOPIFY_PRODUCTS, GET_EMAIL_ACTIVITY_CONTENT,
+} from '@/lib/graphql';
+import type { EmailActivityStats, EmailInsights, EmailPerformance, ShopifyProduct } from '@/types';
 import { EmailTab } from './EmailTab';
 
 const mockUseQuery = vi.fn();
@@ -56,12 +58,29 @@ function performance(overrides: Partial<EmailPerformance> = {}): EmailPerformanc
   };
 }
 
+// What the server returns for performance(): only Welcome is approved (story, 500.5 over 400 recipients); the rest is untagged.
+function insights(overrides: Partial<EmailInsights> = {}): EmailInsights {
+  return {
+    integrationId: 'int-klaviyo',
+    groups: [
+      { by: 'INTENT', rows: [{ key: 'Story', sends: 1, value: 1.25 }, { key: 'Untagged', sends: 3, value: 0.9 }] },
+      { by: 'FORMAT', rows: [{ key: 'Plain text', sends: 1, value: 1.25 }, { key: 'Untagged', sends: 3, value: 0.9 }] },
+    ],
+    winningCombinations: [],
+    untriedCombinations: [],
+    ...overrides,
+  };
+}
+
 let accounts: EmailPerformance[] = [];
+let insightAccounts: EmailInsights[] = [];
 beforeEach(() => {
   vi.clearAllMocks();
   accounts = [performance()];
+  insightAccounts = [insights()];
   mockUseQuery.mockImplementation((query: unknown) => {
     if (query === GET_CLIENT_EMAIL_PERFORMANCE) return { data: { clientEmailPerformance: accounts }, loading: false, error: undefined };
+    if (query === GET_CLIENT_EMAIL_INSIGHTS) return { data: { clientEmailInsights: insightAccounts }, loading: false, error: undefined };
     if (query === GET_CLIENT_SHOPIFY_PRODUCTS) return { data: { clientShopifyProducts: products }, loading: false, error: undefined };
     if (query === GET_EMAIL_ACTIVITY_CONTENT) return { data: { emailActivityContent: '<p>20% off the blue mug</p>' }, loading: false, error: undefined };
     throw new Error('Unexpected query');
@@ -130,6 +149,32 @@ describe('EmailTab', () => {
     expect(within(insights).getByText('Story')).toBeInTheDocument();
     expect(within(insights).getByText('$1.25')).toBeInTheDocument();
     expect(within(insights).getByText('Untagged')).toBeInTheDocument();
+    expect(mockUseQuery).toHaveBeenCalledWith(GET_CLIENT_EMAIL_INSIGHTS,
+      { variables: { clientId: 'client-1', metric: 'REVENUE_PER_RECIPIENT' } });
+  });
+
+  it('asks the server again for the chosen metric, and shows the chosen grouping, winners and ideas', async () => {
+    insightAccounts = [insights({
+      winningCombinations: [{ key: 'Plain text · Story · Tea Set', sends: 2, value: 0.04 }],
+      untriedCombinations: [{ key: 'Story · Blue Mug', firstSends: 1, secondSends: 2 }],
+    })];
+    render(<EmailTab clientId="client-1" />);
+    const section = screen.getByRole('heading', { name: 'Insights' }).closest('section')!;
+    expect(within(section).getByText('Plain text · Story · Tea Set')).toBeInTheDocument();
+    expect(within(section).getByText('Story · Blue Mug')).toBeInTheDocument();
+    await userEvent.selectOptions(within(section).getByLabelText('Group by'), 'FORMAT');
+    expect(within(section).getByText('Plain text')).toBeInTheDocument();
+    await userEvent.selectOptions(within(section).getByLabelText('Metric'), 'CLICK_RATE');
+    expect(mockUseQuery).toHaveBeenCalledWith(GET_CLIENT_EMAIL_INSIGHTS, { variables: { clientId: 'client-1', metric: 'CLICK_RATE' } });
+  });
+
+  it('shows an empty value as a dash and the empty-state notes when the server has nothing to suggest', () => {
+    insightAccounts = [insights({ groups: [{ by: 'INTENT', rows: [{ key: 'Untagged', sends: 4, value: null }] }] })];
+    render(<EmailTab clientId="client-1" />);
+    const section = screen.getByRole('heading', { name: 'Insights' }).closest('section')!;
+    expect(within(section).getByText('—')).toBeInTheDocument();
+    expect(within(section).getByText(/A combination needs two sends to show/)).toBeInTheDocument();
+    expect(within(section).getByText(/Ideas pair the strongest intents/)).toBeInTheDocument();
   });
 
   it('shows a load error', () => {
