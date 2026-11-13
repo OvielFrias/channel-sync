@@ -2,13 +2,14 @@ import { prisma } from './prisma.js';
 import type { Context } from './context.js';
 import { actor, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope } from './access.js';
 import { safeIntegration } from './client-resolvers.js';
-import { decimalText } from './shopify-resolvers.js';
+import { decimalText, shopifyQueries } from './shopify-resolvers.js';
 import { emailPlatform, emailPlatforms, fetchEmailAccount, saveEmailAccount } from './services/email-platforms.js';
 import { EMAIL_FORMATS, EMAIL_INTENTS } from './services/email-style.js';
 import { emailText } from './services/email-text.js';
 import { addDays, closedDayRange, storeDate } from './services/shopify-daily.js';
 import { startFirstSync } from './sync-scheduler.js';
 import { shopifyGraphql } from './services/shopify-orders.js';
+import { emailInsights, type InsightMetric } from './services/email-insights.js';
 
 const EMAIL_METRICS = ['email_revenue', 'email_orders'];
 const WINDOW_METRICS = [...EMAIL_METRICS, 'email_recipients', 'email_clicks'];
@@ -95,6 +96,24 @@ async function storedEmailPerformance(integration: {
 }
 
 export const emailQueries = {
+  // Built from clientEmailPerformance, so access and numbers match the Email tab.
+  clientEmailInsights: async (_: unknown, args: { clientId: string; metric?: InsightMetric | null }, ctx: Context) => {
+    const accounts = await emailQueries.clientEmailPerformance(_, args, ctx);
+    const titles = new Map<string, string>();
+    if (accounts.some(a => [...a.campaigns, ...a.automations].some(row => row.productIds.length))) {
+      try {
+        for (const product of await shopifyQueries.clientShopifyProducts(_, args, ctx)) titles.set(product.id, product.title);
+      } catch (error) {
+        // Product IDs stand in for titles, as the Email tab does when a store cannot be read.
+        console.error('Email insights: could not read Shopify products:', error instanceof Error ? error.message : 'unknown error');
+      }
+    }
+    return accounts.map(account => ({
+      integrationId: account.integrationId, platform: account.platform, accountName: account.accountName,
+      currency: account.currency, from: account.from, to: account.to,
+      ...emailInsights(account, titles, args.metric ?? 'REVENUE_PER_RECIPIENT'),
+    }));
+  },
   // Readable by anyone who can read the client, like its other stored metrics.
   clientEmailPerformance: async (_: unknown, args: { clientId: string }, ctx: Context) => {
     const user = await actor(ctx);

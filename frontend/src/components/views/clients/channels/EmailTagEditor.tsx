@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
-import { GET_CLIENT_EMAIL_PERFORMANCE, GET_EMAIL_ACTIVITY_CONTENT, TAG_EMAIL_ACTIVITY } from '@/lib/graphql';
+import { GET_CLIENT_EMAIL_INSIGHTS, GET_CLIENT_EMAIL_PERFORMANCE, GET_EMAIL_ACTIVITY_CONTENT, TAG_EMAIL_ACTIVITY } from '@/lib/graphql';
 import type { EmailActivityStats, ShopifyProduct } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -59,7 +59,7 @@ export function EmailTagEditor({ row, products }: { row: EmailActivityStats; pro
   const [productIds, setProductIds] = useState(tags.productIds);
   const [search, setSearch] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [tagEmail, { loading: saving }] = useMutation(TAG_EMAIL_ACTIVITY, { refetchQueries: [GET_CLIENT_EMAIL_PERFORMANCE] });
+  const [tagEmail, { loading: saving }] = useMutation(TAG_EMAIL_ACTIVITY, { refetchQueries: [GET_CLIENT_EMAIL_PERFORMANCE, GET_CLIENT_EMAIL_INSIGHTS] });
 
   const shown = products.filter((product) => product.title.toLowerCase().includes(search.trim().toLowerCase()));
 

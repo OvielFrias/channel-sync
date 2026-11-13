@@ -248,6 +248,42 @@ export const typeDefs = /* GraphQL */ `
     costPerAddToCart: Float
     costPerCheckout: Float
   }
+  """What an Email Insights ranking measures. The three rates only count emails the provider reported recipients for."""
+  enum EmailInsightMetric {
+    """Revenue divided by recipients."""
+    REVENUE_PER_RECIPIENT
+    """Orders divided by recipients."""
+    CONVERSION_RATE
+    """Clicks divided by recipients, as a fraction. Counts include machine clicks."""
+    CLICK_RATE
+    """Total attributed revenue."""
+    REVENUE
+  }
+  """How emails are grouped. An email with two products counts in both product groups."""
+  enum EmailInsightGrouping { MONTH TYPE FORMAT INTENT PRODUCT SEGMENT }
+  """One group or combination. sends is the number of emails behind value; value is null when none of them has what the metric needs."""
+  type EmailInsightRow { key: String! sends: Int! value: Float }
+  """One grouping's rows: months in date order, every other grouping ranked by the metric."""
+  type EmailInsightGroup { by: EmailInsightGrouping! rows: [EmailInsightRow!]! }
+  """A pair of strong pieces never sent together, with how many tagged emails each side rests on."""
+  type EmailUntriedCombination { key: String! firstSends: Int! secondSends: Int! }
+  """One email account's insights. Only approved tags count; taggedEmails is how many emails have both a format and an intent."""
+  type EmailInsights {
+    integrationId: ID!
+    platform: String!
+    accountName: String
+    currency: String
+    from: String!
+    to: String!
+    metric: EmailInsightMetric!
+    emails: Int!
+    taggedEmails: Int!
+    groups: [EmailInsightGroup!]!
+    """Format, intent and product combinations sent at least twice, best first."""
+    winningCombinations: [EmailInsightRow!]!
+    """Starter ideas: strong intent and product, or format and intent, pairs not yet sent together."""
+    untriedCombinations: [EmailUntriedCombination!]!
+  }
   # Email-attributed revenue and orders, as decimal text in the account currency.
   # recipients and clicks are null when the provider did not report them.
   type EmailActivityStats {
@@ -528,6 +564,8 @@ export const typeDefs = /* GraphQL */ `
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
     metaTodayInsights(integrationId: ID!): MetaDayStats!
     clientEmailPerformance(clientId: ID!): [EmailPerformance!]!
+    """One entry per connected email account, with all six groupings, ranked by metric."""
+    clientEmailInsights(clientId: ID!, metric: EmailInsightMetric = REVENUE_PER_RECIPIENT): [EmailInsights!]!
     # Live from every Shopify store the client has connected, never stored.
     clientShopifyProducts(clientId: ID!): [ShopifyProduct!]!
     # One email's stored content for its preview, or null when it has not been read.

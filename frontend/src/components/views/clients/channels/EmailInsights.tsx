@@ -1,48 +1,49 @@
 import { useState } from 'react';
-import type { EmailPerformance, ShopifyProduct } from '@/types';
+import { useQuery } from '@apollo/client/react';
+import { GET_CLIENT_EMAIL_INSIGHTS } from '@/lib/graphql';
+import type { EmailInsightGrouping, EmailInsightMetric, EmailInsights as Insights } from '@/types';
 import { BarList } from '@/components/ui/bar-list';
 import { Section } from '@/components/ui/section';
 import { Select } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
 import { formatMoney } from './channel-utils';
-import {
-  groupEmails, toInsightEmail, untriedCombinations, winningCombinations, type InsightGroup, type InsightMetric,
-} from './email-insights';
+import { StatusNote } from './shared';
 
-const METRICS: Record<InsightMetric, string> = {
-  revenuePerRecipient: 'Revenue per recipient', conversionRate: 'Conversion rate', clickRate: 'Click rate', revenue: 'Revenue',
+const METRICS: Record<EmailInsightMetric, string> = {
+  REVENUE_PER_RECIPIENT: 'Revenue per recipient', CONVERSION_RATE: 'Conversion rate', CLICK_RATE: 'Click rate', REVENUE: 'Revenue',
 };
-const GROUPS: Record<InsightGroup, string> = {
-  month: 'Month sent', type: 'Campaign or flow', format: 'Format', intent: 'Intent', product: 'Product', segment: 'Segment',
+const GROUPS: Record<EmailInsightGrouping, string> = {
+  MONTH: 'Month sent', TYPE: 'Campaign or flow', FORMAT: 'Format', INTENT: 'Intent', PRODUCT: 'Product', SEGMENT: 'Segment',
 };
 
-/** One account's emails grouped by approved tags, plus the best and untried combinations. */
-export function EmailInsights({ performance, products }: { performance: EmailPerformance; products: ShopifyProduct[] }) {
-  const [metric, setMetric] = useState<InsightMetric>('revenuePerRecipient');
-  const [by, setBy] = useState<InsightGroup>('intent');
-  const currency = performance.currency ?? 'USD';
-  const titles = new Map(products.map((product) => [product.id, product.title]));
-  const emails = [
-    ...performance.campaigns.map((row) => toInsightEmail(row, 'Campaign', titles)),
-    ...performance.automations.map((row) => toInsightEmail(row, 'Flow', titles)),
-  ];
+/** One account's emails grouped by approved tags, plus the best and untried combinations, as the server computes them. */
+export function EmailInsights({ clientId, integrationId, currency }: { clientId: string; integrationId: string; currency: string }) {
+  const [metric, setMetric] = useState<EmailInsightMetric>('REVENUE_PER_RECIPIENT');
+  const [by, setBy] = useState<EmailInsightGrouping>('INTENT');
+  const { data, previousData, error } = useQuery<{ clientEmailInsights: Insights[] }>(
+    GET_CLIENT_EMAIL_INSIGHTS, { variables: { clientId, metric } },
+  );
+  const insights = (data ?? previousData)?.clientEmailInsights.find((account) => account.integrationId === integrationId);
   const show = (value: number | null) => value == null ? '—'
-    : metric === 'revenue' || metric === 'revenuePerRecipient' ? formatMoney(String(value), currency) : `${(value * 100).toFixed(2)}%`;
+    : metric === 'REVENUE' || metric === 'REVENUE_PER_RECIPIENT' ? formatMoney(String(value), currency) : `${(value * 100).toFixed(2)}%`;
   const sends = (n: number) => `${n} email${n === 1 ? '' : 's'}`;
 
-  const groups = groupEmails(emails, by, metric);
-  const winners = winningCombinations(emails, metric);
-  const ideas = untriedCombinations(emails, metric);
+  const groups = insights?.groups.find((group) => group.by === by)?.rows ?? [];
+  const winners = insights?.winningCombinations ?? [];
+  const ideas = insights?.untriedCombinations ?? [];
   return (
     <Section title="Insights"
       description="Uses approved tags only. Rates count emails the provider reported recipients for; click counts include machine clicks.">
       <div className="mb-4 grid max-w-md grid-cols-2 gap-2">
-        <Select aria-label="Metric" value={metric} onChange={(e) => setMetric(e.target.value as InsightMetric)}>
+        <Select aria-label="Metric" value={metric} onChange={(e) => setMetric(e.target.value as EmailInsightMetric)}>
           {Object.entries(METRICS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </Select>
-        <Select aria-label="Group by" value={by} onChange={(e) => setBy(e.target.value as InsightGroup)}>
+        <Select aria-label="Group by" value={by} onChange={(e) => setBy(e.target.value as EmailInsightGrouping)}>
           {Object.entries(GROUPS).map(([value, label]) => <option key={value} value={value}>By {label.toLowerCase()}</option>)}
         </Select>
       </div>
+      {error ? <StatusNote tone="error">Could not load insights: {error.message}</StatusNote>
+        : !insights ? <Skeleton className="h-24 w-full" /> : null}
       <BarList items={groups.map((row) => ({
         key: row.key, label: row.key, value: row.value ?? 0, display: show(row.value), hint: sends(row.sends),
       }))} />
@@ -62,7 +63,7 @@ export function EmailInsights({ performance, products }: { performance: EmailPer
           {ideas.length === 0 ? (
             <p className="text-xs text-muted-foreground">Nothing yet. Ideas pair the strongest intents, products and formats that have not been sent together.</p>
           ) : (
-            <ul className="space-y-1 text-sm">{ideas.map((idea) => <li key={idea}>{idea}</li>)}</ul>
+            <ul className="space-y-1 text-sm">{ideas.map((idea) => <li key={idea.key}>{idea.key}</li>)}</ul>
           )}
         </div>
       </div>
