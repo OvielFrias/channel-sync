@@ -60,6 +60,10 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   shopifyInventory: ['ShopifyInventoryPage', args => demoInventory(args.integrationId)],
   stockAlerts: ['Notification', args => demoStockAlerts(args.clientId ?? null)],
   stockAlertRules: ['StockAlertRule', args => demoStockAlertRules(args.clientId)],
+  // Claude connections belong to the presenter, so none are shown and none can be approved here.
+  oauthAuthorizationRequest: ['OAuthAuthorizationRequest', () => null],
+  connectedApps: ['ConnectedApp', () => []],
+  mcpConnectorUrl: ['String', () => null],
 };
 const TOTALS = { totals: 'ClientOverviewTotals', previousTotals: 'ClientOverviewTotals' };
 const NESTED: Record<string, Record<string, string>> = {

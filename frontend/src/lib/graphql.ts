@@ -895,3 +895,35 @@ export const RUN_STOCK_ALERT_CHECK = gql`
     runStockAlertCheck { clientsChecked opened refreshed resolved failed }
   }
 `;
+
+/** The consent page for MCP sign-in (Claude). The backend refuses all of these to MCP tokens. */
+export const GET_OAUTH_AUTHORIZATION_REQUEST = gql`
+  query GetOAuthAuthorizationRequest($id: ID!) {
+    oauthAuthorizationRequest(id: $id) { clientName redirectHost scopes expiresAt consentToken }
+  }
+`;
+
+export const APPROVE_OAUTH_AUTHORIZATION = gql`
+  mutation ApproveOAuthAuthorization($id: ID!, $consentToken: String!) {
+    approveOAuthAuthorization(id: $id, consentToken: $consentToken)
+  }
+`;
+
+export const DENY_OAUTH_AUTHORIZATION = gql`
+  mutation DenyOAuthAuthorization($id: ID!, $consentToken: String!) {
+    denyOAuthAuthorization(id: $id, consentToken: $consentToken)
+  }
+`;
+
+export const GET_CONNECTED_APPS = gql`
+  query GetConnectedApps {
+    connectedApps { id clientName redirectHost createdAt lastUsedAt }
+    mcpConnectorUrl
+  }
+`;
+
+export const REVOKE_CONNECTED_APP = gql`
+  mutation RevokeConnectedApp($id: ID!) {
+    revokeConnectedApp(id: $id)
+  }
+`;

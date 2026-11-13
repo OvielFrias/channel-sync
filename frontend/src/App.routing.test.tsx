@@ -32,6 +32,10 @@ vi.mock('@/components/views/DeveloperView', () => ({
   DeveloperView: () => <div data-testid="developer-view">Developer</div>,
 }));
 
+vi.mock('@/components/views/OAuthConsentView', () => ({
+  OAuthConsentView: () => <div data-testid="consent-view">Consent</div>,
+}));
+
 vi.mock('@/components/LoginPage', () => ({
   LoginPage: () => <div data-testid="login-page">Login</div>,
 }));
@@ -166,6 +170,31 @@ describe('ApplicationRouter', () => {
     renderRouter();
     expect(screen.getByTestId('app-shell')).toBeInTheDocument();
     expect(screen.getByTestId('trends-view')).toBeInTheDocument();
+  });
+
+  it('sends a signed-out user from the consent page to log in, then back to the same request', async () => {
+    mockUseAuth.mockReturnValue(authState({ isLoggedIn: false }));
+    setLocation('/consent?request=req-1');
+    renderRouter();
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe('/login');
+      expect(window.location.search).toBe('?next=%2Fconsent%3Frequest%3Dreq-1');
+    });
+    expect(screen.queryByTestId('consent-view')).not.toBeInTheDocument();
+  });
+
+  it('renders the consent page for a signed-in user outside the app shell', () => {
+    mockUseAuth.mockReturnValue(
+      authState({
+        isLoggedIn: true,
+        user: { id: '1', email: 'a@example.com', role: 'USER' },
+      }),
+    );
+    setLocation('/consent?request=req-1');
+    renderRouter();
+    expect(screen.getByTestId('consent-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('app-shell')).not.toBeInTheDocument();
   });
 
   it('renders Settings on both settings routes', () => {

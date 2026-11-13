@@ -7,6 +7,8 @@ import { notificationQueries, notificationMutations } from './notification-resol
 import { stockAlertQueries, stockAlertMutations } from './stock-alert-resolvers.js';
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
 import { businessHealthQueries, businessHealthMutations } from './business-health-resolvers.js';
+import { oauthQueries, oauthMutations } from './oauth-resolvers.js';
+import { throttleLogin } from './rate-limit.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
 import {
@@ -83,6 +85,7 @@ export const resolvers = {
     ...businessHealthQueries,
     ...notificationQueries,
     ...stockAlertQueries,
+    ...oauthQueries,
     me: async (_: unknown, __: unknown, ctx: Context) => {
       if (!ctx.userId) return null;
       const u = await prisma.user.findUnique({ where: { id: ctx.userId } });
@@ -109,6 +112,7 @@ export const resolvers = {
     ...businessHealthMutations,
     ...notificationMutations,
     ...stockAlertMutations,
+    ...oauthMutations,
     signup: async (_: unknown, args: { email: string; password: string }) => {
       if (!emailRe.test(args.email)) throw new GraphQLError('Invalid email');
       if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
@@ -139,7 +143,8 @@ export const resolvers = {
         return issueAuth(user.id, db);
       });
     },
-    login: async (_: unknown, args: { email: string; password: string }) => {
+    login: async (_: unknown, args: { email: string; password: string }, ctx: Context) => {
+      throttleLogin(args.email, ctx.ip);
       const user = await prisma.user.findUnique({ where: { email: args.email } });
       if (!user || !(await verifyPassword(args.password, user.passwordHash))) {
         throw new GraphQLError('Invalid credentials', { extensions: { code: 'UNAUTHENTICATED' } });

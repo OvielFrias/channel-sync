@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { ApolloServer } from '@apollo/server';
@@ -60,6 +60,27 @@ test('production startup validates the public URLs', () => {
   ];
   for (const settings of invalid) assert.notEqual(initialize({ ...settings, DATABASE_URL: databaseUrl }).status, 0, JSON.stringify(settings));
   for (const settings of valid) assert.equal(initialize({ ...settings, DATABASE_URL: databaseUrl }).status, 0, JSON.stringify(settings));
+});
+
+test('production startup rejects malformed MCP sign-in keys and URLs', () => {
+  const databaseUrl = 'file:' + path.join(folder, 'mcp-settings.db').replaceAll('\\', '/');
+  const der = (key: KeyObject, type: 'pkcs8' | 'spki') => key.export({ format: 'der', type }).toString('base64');
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const small = generateKeyPairSync('rsa', { modulusLength: 1024 });
+  const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const invalid: Record<string, string>[] = [
+    { MCP_OAUTH_SIGNING_KEY: 'not-a-key' }, { MCP_OAUTH_SIGNING_KEY: der(small.privateKey, 'pkcs8') },
+    { MCP_OAUTH_SIGNING_KEY: der(ec.privateKey, 'pkcs8') }, { MCP_OAUTH_SIGNING_KEY: der(rsa.publicKey, 'spki') },
+    { MCP_OAUTH_PREVIOUS_PUBLIC_KEY: der(small.publicKey, 'spki') },
+    { MCP_ISSUER_URL: 'http://api.example.test' }, { MCP_ISSUER_URL: 'https://api.example.test/' },
+    { MCP_PUBLIC_URL: 'http://api.example.test/mcp' },
+  ];
+  for (const settings of invalid) assert.notEqual(initialize({ ...settings, DATABASE_URL: databaseUrl }).status, 0, Object.keys(settings)[0]);
+  const valid = initialize({
+    DATABASE_URL: databaseUrl, MCP_OAUTH_SIGNING_KEY: der(rsa.privateKey, 'pkcs8'), MCP_OAUTH_PREVIOUS_PUBLIC_KEY: der(rsa.publicKey, 'spki'),
+    MCP_ISSUER_URL: 'https://api.example.test', MCP_PUBLIC_URL: 'https://api.example.test/mcp',
+  });
+  assert.equal(valid.status, 0, valid.stderr);
 });
 
 test('production blocks anonymous demo seeding on an empty database', async () => {

@@ -17,6 +17,9 @@ target/
 !.env.example
 !**/.env.example
 !**/.env.*.example
+# MCP sign-in signing keys made locally (backend/docs/mcp-oauth-keys.md)
+*.pem
+*.der
 
 # Databases
 *.db

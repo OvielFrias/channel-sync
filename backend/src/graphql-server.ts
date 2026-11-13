@@ -3,7 +3,9 @@ import type { ApolloServer } from '@apollo/server';
 import { HeaderMap } from '@apollo/server';
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { frontendOrigin } from './services/public-url.js';
-import { userIdFromAuthHeader, type Context } from './context.js';
+import { contextFromAuthHeader, type Context } from './context.js';
+import { handleOAuthRequest } from './oauth-server.js';
+import { clientIp } from './rate-limit.js';
 
 // Apollo's standalone server allows every origin and cannot be configured, so this
 // serves GraphQL itself to let FRONTEND_ORIGIN restrict browser access.
@@ -33,6 +35,8 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
 
 export async function startGraphQLServer(server: ApolloServer<Context>, port: number): Promise<{ url: string; httpServer: http.Server }> {
   const httpServer = http.createServer(async (req, res) => {
+    // MCP sign-in endpoints (/.well-known/oauth-authorization-server and /oauth/*) answer first.
+    if (await handleOAuthRequest(req, res)) return;
     const cors = corsHeaders(req.headers.origin);
     for (const [name, value] of Object.entries(cors)) res.setHeader(name, value);
     if (req.method === 'OPTIONS') {
@@ -54,7 +58,7 @@ export async function startGraphQLServer(server: ApolloServer<Context>, port: nu
           search: new URL(req.url ?? '/', 'http://localhost').search,
           body: req.method === 'POST' ? await readBody(req) : undefined,
         },
-        context: async () => ({ userId: userIdFromAuthHeader(req.headers.authorization) }),
+        context: () => contextFromAuthHeader(req.headers.authorization, clientIp(req)),
       });
       for (const [key, value] of response.headers) res.setHeader(key, value);
       res.statusCode = response.status || 200;

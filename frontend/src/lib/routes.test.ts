@@ -76,9 +76,9 @@ describe('isSettingsPath', () => {
 describe('SETTINGS_NAV_ITEMS', () => {
   // Narrowed from "Connections is the sole entry": the redesign-integration port adds
   // Meta app and Presentation after it, and org invites adds Members before Presentation.
-  // Connections stays first and keeps its aliases.
-  it('defines Connections first, then Meta app, Members and Presentation', () => {
-    expect(SETTINGS_NAV_ITEMS.map((item) => item.label)).toEqual(['Connections', 'Meta app', 'Members', 'Presentation']);
+  // Connections stays first and keeps its aliases. MCP sign-in adds Connected apps, for everyone.
+  it('defines Connections first, then Meta app, Members, Connected apps and Presentation', () => {
+    expect(SETTINGS_NAV_ITEMS.map((item) => item.label)).toEqual(['Connections', 'Meta app', 'Members', 'Connected apps', 'Presentation']);
     const [connections] = SETTINGS_NAV_ITEMS;
     expect(connections.label).toBe('Connections');
     expect(connections.href).toBe(ROUTES.connections);
@@ -91,15 +91,17 @@ describe('SETTINGS_NAV_ITEMS', () => {
     expect(settingsNavItems(true).map((item) => item.href)).toEqual([
       ROUTES.connections,
       ROUTES.metaApp,
+      ROUTES.connectedApps,
       ROUTES.presentation,
     ]);
-    expect(settingsNavItems(false).map((item) => item.href)).toEqual([ROUTES.connections, ROUTES.presentation]);
+    expect(settingsNavItems(false).map((item) => item.href)).toEqual([ROUTES.connections, ROUTES.connectedApps, ROUTES.presentation]);
   });
 
   it('shows Members only to owners and admins of the selected organization', () => {
     expect(settingsNavItems(false, true).map((item) => item.href)).toEqual([
       ROUTES.connections,
       ROUTES.members,
+      ROUTES.connectedApps,
       ROUTES.presentation,
     ]);
     expect(settingsNavItems(true, false).map((item) => item.href)).not.toContain(ROUTES.members);

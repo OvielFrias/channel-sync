@@ -20,6 +20,25 @@ export const typeDefs = /* GraphQL */ `
     user: User!
   }
 
+  # A pending MCP sign-in (Claude), for the consent page. The app chose its own name, so it is unverified.
+  type OAuthAuthorizationRequest {
+    clientName: String!
+    redirectHost: String!
+    scopes: [String!]!
+    expiresAt: String!
+    # Send back with approve or deny. Bound to this request and the signed-in user.
+    consentToken: String!
+  }
+
+  # An app the user let act as them through MCP sign-in, until it is revoked.
+  type ConnectedApp {
+    id: ID!
+    clientName: String!
+    redirectHost: String!
+    createdAt: String!
+    lastUsedAt: String
+  }
+
   type Dataset {
     id: String!
     name: String!
@@ -469,6 +488,11 @@ export const typeDefs = /* GraphQL */ `
     organizationMembers(organizationId: ID): [OrganizationMember!]!
     organizationInvites(organizationId: ID): [OrganizationInvite!]!
     invitation(token: String!): InvitationPreview
+    # Null once the request expired or was decided. Not available to MCP tokens, nor are the two below.
+    oauthAuthorizationRequest(id: ID!): OAuthAuthorizationRequest
+    connectedApps: [ConnectedApp!]!
+    # The URL to add as a custom connector in Claude, or null while MCP sign-in is off.
+    mcpConnectorUrl: String
     datasets: [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
@@ -518,6 +542,10 @@ export const typeDefs = /* GraphQL */ `
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!
     logout(refreshToken: String): Boolean!
+    # Both return where to send the browser: back to the app with a code, or with access_denied.
+    approveOAuthAuthorization(id: ID!, consentToken: String!): String!
+    denyOAuthAuthorization(id: ID!, consentToken: String!): String!
+    revokeConnectedApp(id: ID!): Boolean!
     createOrganization(name: String!): Organization!
     setOrganizationMember(email: String!, role: OrganizationRole!, organizationId: ID): OrganizationMember!
     removeOrganizationMember(userId: ID!, organizationId: ID): Boolean!

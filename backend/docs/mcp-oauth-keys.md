@@ -1,0 +1,86 @@
+# MCP sign-in for Claude: keys, settings and rotation
+
+The backend is the OAuth 2.1 authorization server for the Apollo MCP server. Claude (Claude.ai,
+Claude Desktop or Claude Code) registers itself, sends the user to the app's consent page, and gets
+an access token signed with an RSA key (RS256, 2048 bits). Apollo MCP checks that token against the
+public keys at `/oauth/jwks` and forwards it to GraphQL, where `context.ts` checks it again and
+marks the request as MCP. This key is separate from `JWT_SECRET`, which signs the app's own logins.
+
+    GET  /.well-known/oauth-authorization-server   RFC 8414 metadata
+    POST /oauth/register                           RFC 7591, public clients, Claude callback or loopback redirects only
+    GET  /oauth/authorize                          code + PKCE S256, state, resource = MCP_PUBLIC_URL -> /consent?request=<id>
+    POST /oauth/token                              authorization_code and refresh_token grants
+    POST /oauth/revoke                             RFC 7009, refresh or access token
+    GET  /oauth/jwks                               current key, plus the previous one during a rotation
+
+## Settings
+
+| Variable | What it is |
+|---|---|
+| `MCP_OAUTH_SIGNING_KEY` | The private key, base64 of PKCS8 DER. Unset in production turns MCP sign-in off: the endpoints answer 404 and the backend logs one line. Unset in development, the backend makes a key in memory, so Claude has to sign in again after each restart. A malformed key stops `production-init`. |
+| `MCP_OAUTH_PREVIOUS_PUBLIC_KEY` | Optional. The retiring key's public half, base64 of SPKI DER. Published in the JWKS and accepted on verify, so a rotation logs no one out. |
+| `MCP_ISSUER_URL` | The issuer, an HTTPS origin with no path or trailing slash. Defaults to `API_PUBLIC_URL`. Apollo's `transport.auth.servers` must be the same string, byte for byte. |
+| `MCP_PUBLIC_URL` | The MCP server's URL: the tokens' audience and the only accepted `resource`. Defaults to the issuer plus `/mcp`. Apollo's `audiences` and `resource` use the same value. |
+
+Keep the key in the server's env file (`.env.production`, mode 600) and nowhere else. `*.pem` and
+`*.der` are in `.gitignore` in case a key file is made inside the repo, but the steps below delete
+the file straight away.
+
+## Make the first key
+
+On the server, next to `.env.production`:
+
+```sh
+umask 077
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out mcp-oauth-key.der
+printf 'MCP_OAUTH_SIGNING_KEY=%s\n' "$(base64 < mcp-oauth-key.der | tr -d '\n')" >> .env.production
+rm mcp-oauth-key.der
+chmod 600 .env.production
+```
+
+Restart the backend and the MCP service. Never print the key to the terminal or paste it in chat.
+
+## Rotate the key
+
+1. Publish the current key's public half as the previous key:
+
+   ```sh
+   current=$(grep '^MCP_OAUTH_SIGNING_KEY=' .env.production | cut -d= -f2-)
+   printf 'MCP_OAUTH_PREVIOUS_PUBLIC_KEY=%s\n' \
+     "$(printf '%s' "$current" | base64 -d | openssl pkey -inform DER -pubout -outform DER | base64 | tr -d '\n')" >> .env.production
+   unset current
+   ```
+
+2. Make a new key as above and replace the old `MCP_OAUTH_SIGNING_KEY` line with it.
+3. Restart the backend and the MCP service. The JWKS now lists both keys. Access tokens signed with
+   the old key keep working until they expire, at most 15 minutes later. Refresh tokens are opaque
+   and are not affected by the key.
+4. After at least an hour, remove `MCP_OAUTH_PREVIOUS_PUBLIC_KEY` and restart again.
+
+If the key may have leaked, skip step 1 so old tokens stop working at once. Claude refreshes and
+carries on. To make everyone connect again as well, delete every row in `OAuthGrant`.
+
+## Lifetimes and revocation
+
+| Thing | Lifetime |
+|---|---|
+| Consent request (`/consent?request=`) | 10 minutes |
+| Authorization code | 60 seconds, one use. A second use revokes what the first one issued. |
+| Access token | 15 minutes |
+| Refresh token | Rotates on every use and lasts 14 days unused. Using an old one again revokes the connection. |
+| Connection (grant) | 30 days from approval, then Claude asks the user to sign in again |
+
+A connection ends when the user revokes it in Settings > Connected apps, when Claude calls
+`/oauth/revoke`, when an owner or admin removes the user from an organization, or when the user is
+deleted. Access tokens are checked against a live connection on every request, so each of these
+takes effect at once. The app has no password change yet. When one is added, it must call
+`revokeUserGrants` from `src/oauth-server.ts` as well.
+
+Rate limits are kept in memory per caller address (the last `X-Forwarded-For` entry, which Caddy or
+nginx sets) and per `client_id`, per minute: register 10, authorize 30, token 60, revoke 30, and 30
+per client on authorize, token and revoke. Sign-in through `login` allows 30 attempts per address
+and 10 per email address every 15 minutes.
+
+The backend never logs tokens, codes, PKCE verifiers or the `Authorization` header. A failed
+OAuth request logs only the error message. `tests/oauth.test.ts` captures everything the server
+prints during a full sign-in and checks that none of those values appears in it.
