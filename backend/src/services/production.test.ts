@@ -48,6 +48,15 @@ test('production startup rejects invalid secrets before creating a database', ()
   assert.notEqual(initialize({ DATABASE_URL: 'file:relative.db' }).status, 0);
 });
 
+test('production startup refuses the MCP dev token bypass', () => {
+  const databaseUrl = 'file:' + path.join(folder, 'mcp-dev-token.db').replaceAll('\\', '/');
+  const result = initialize({ MCP_DEV_TOKEN: 'local-only-placeholder', DATABASE_URL: databaseUrl });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /MCP_DEV_TOKEN is a local development bypass/);
+  assert.doesNotMatch(result.stderr, /local-only-placeholder/);
+  assert.equal(existsSync(path.join(folder, 'mcp-dev-token.db')), false);
+});
+
 test('production startup validates the public URLs', () => {
   const databaseUrl = 'file:' + path.join(folder, 'invalid-urls.db').replaceAll('\\', '/');
   const invalid: Record<string, string>[] = [

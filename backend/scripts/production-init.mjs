@@ -4,6 +4,8 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { createClient } from '@libsql/client';
 
 if (process.env.NODE_ENV !== 'production') throw new Error('Production startup requires NODE_ENV=production');
+// MCP/run.sh sends MCP_DEV_TOKEN as a fixed bearer token; that bypass must never reach production.
+if (process.env.MCP_DEV_TOKEN) throw new Error('MCP_DEV_TOKEN is a local development bypass and must not be set in production');
 if (Buffer.byteLength(process.env.JWT_SECRET ?? '') < 32) throw new Error('JWT_SECRET must be at least 32 random bytes');
 if (Buffer.from(process.env.CREDENTIAL_ENCRYPTION_KEY ?? '', 'base64').length !== 32) {
   throw new Error('CREDENTIAL_ENCRYPTION_KEY must be 32 random bytes, base64-encoded');

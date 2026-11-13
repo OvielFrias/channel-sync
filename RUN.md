@@ -447,3 +447,38 @@ One-time setup:
 3. In the server's `.env`, set `CHANNELSYNC_MODE=split` and
    `CHANNELSYNC_APP_DOMAIN=channelsync.movefwd.co`. Then point the app domain's DNS
    at the server. Caddy gets the certificate once DNS resolves.
+
+### MCP server for Claude
+
+The `mcp` service in `compose.prod.yml` runs the Apollo MCP Server from `MCP/`. It is
+behind the `mcp` Compose profile, so a bare `up` (install, `restore`,
+`rollback-volume`) does not start it and does not depend on it. A bare `down` also
+leaves it running, so `restore` and `rollback-volume` stop it before switching the
+data volume and start it again, warn-only, once the app is up. `deploy-api.sh`
+builds and starts it by name after the app is healthy, then checks from the backend
+container that it answers on `http://mcp:8000/mcp`. A failure there prints a warning
+and leaves the app release in place. Caddy routes `/mcp` on `CHANNELSYNC_DOMAIN` to it.
+
+Until US-002 adds authentication, `/mcp` is unauthenticated and its tools can read the
+full GraphQL schema. The `feature/mcp` branch must not merge to `main` before US-002
+and US-003 land.
+
+Manual steps after the first deploy that includes the MCP server:
+
+1. The deploy runs the copy of `deploy-api.sh` already on the server, so that first
+   deploy does not start MCP. Start it by hand, or let the next deploy do it:
+
+   ```bash
+   sh scripts/production.sh --profile mcp up -d --build --wait mcp
+   ```
+
+2. Caddy mounts its Caddyfile as a single file, and the deploy replaces that file, so
+   the running container keeps the old routes. Recreate Caddy to load `/mcp`:
+
+   ```bash
+   sh scripts/production.sh up -d --force-recreate caddy
+   ```
+
+With your own proxy instead of the `caddy` profile, MCP is not reachable from outside:
+the `mcp` service publishes no port. Proxying `/mcp` to it means joining your proxy to
+the Compose network or adding a loopback port mapping yourself.

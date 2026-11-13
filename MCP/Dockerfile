@@ -1,17 +1,10 @@
-# Use the official production-ready Apollo MCP server image
-FROM ghcr.io/apollographql/apollo-mcp-server:latest
+# Apollo MCP Server v2.1.0, pinned to its multi-arch index digest. The image has no shell.
+FROM ghcr.io/apollographql/apollo-mcp-server:v2.1.0@sha256:73603b76a9937c71eec6229947a0b76f91b6ba82c411845ec4590d2347f0bc08
 
-# Create a data directory for the GraphQL assets
 WORKDIR /data
-
-# Copy the local configuration, schema, and MCP operation files into the image
-COPY config.yaml /data/config.yaml
-COPY schema.graphql /data/schema.graphql
+COPY config.yaml schema.graphql /data/
 COPY operations /data/operations
 
-# Expose the default Streamable HTTP port used by the server
 EXPOSE 8000
-
-# Tell the binary to launch using the bundled configuration file
 ENTRYPOINT ["apollo-mcp-server"]
 CMD ["/data/config.yaml"]
