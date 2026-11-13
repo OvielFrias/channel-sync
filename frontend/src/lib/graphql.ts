@@ -424,6 +424,17 @@ export const GET_CLIENT_EMAIL_PERFORMANCE = gql`
   }
 `;
 
+export const GET_CLIENT_EMAIL_INSIGHTS = gql`
+  query GetClientEmailInsights($clientId: ID!, $metric: EmailInsightMetric) {
+    clientEmailInsights(clientId: $clientId, metric: $metric) {
+      integrationId
+      groups { by rows { key sends value } }
+      winningCombinations { key sends value }
+      untriedCombinations { key firstSends secondSends }
+    }
+  }
+`;
+
 export const GET_CLIENT_SHOPIFY_PRODUCTS = gql`
   query GetClientShopifyProducts($clientId: ID!) {
     clientShopifyProducts(clientId: $clientId) { id title handle }

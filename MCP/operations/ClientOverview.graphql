@@ -1,0 +1,63 @@
+"""
+Performance for one client over a date range: totals and previousTotals (the period of equal length
+just before it), a daily series in days, and the connected channels. Use it after InvestigationQueue
+flags a client, to see what moved and on which day.
+
+Get clientId from InvestigationQueue or Clients. Dates are YYYY-MM-DD, inclusive. Fails with
+FORBIDDEN if the user cannot see the client.
+
+channels lists each connected source with integrationId, platform (for example shopify or meta),
+sourceAccountId, lastDataAt, spend, revenue and orders. The integrationId of the shopify channel is
+the one InventoryStatus needs; a client with no shopify channel has no store to read stock from.
+"""
+query ClientOverview($clientId: ID!, $from: String!, $to: String!) {
+  clientOverview(clientId: $clientId, from: $from, to: $to) {
+    clientId
+    from
+    to
+    currency
+    mixedCurrency
+    isMock
+    hasShopify
+    hasMeta
+    totals {
+      spend
+      revenue
+      orders
+      mer
+      blendedCpa
+      aov
+      metaRoas
+      ctr
+      cpm
+      conversionRate
+    }
+    previousTotals {
+      spend
+      revenue
+      orders
+      mer
+      blendedCpa
+      aov
+      metaRoas
+      ctr
+      cpm
+      conversionRate
+    }
+    days {
+      date
+      spend
+      revenue
+      orders
+    }
+    channels {
+      integrationId
+      platform
+      sourceAccountId
+      lastDataAt
+      spend
+      revenue
+      orders
+    }
+  }
+}
