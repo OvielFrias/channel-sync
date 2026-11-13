@@ -1,0 +1,52 @@
+"""
+Start here to find which clients need attention. Returns every client the user can see (id, name,
+openAlertCount) plus one clientsOverview row per client with totals and previousTotals for the date
+range, lastDataAt, hasShopify, hasMeta, isMock and currency. Match rows by clientsOverview.clientId
+= clients.id. Take a client's id to ClientOverview, InventoryStatus and the other client tools.
+
+Dates are YYYY-MM-DD, inclusive. previousTotals covers the period of equal length just before
+from..to. organizationId is required when the user belongs to several organizations (the call fails
+without it); with one organization it can be left out. clients returns up to 100 clients;
+clientsOverview covers up to 500.
+
+How the app decides a client needs attention, so you can apply the same checks to this data:
+- MER (revenue / spend) is below the floor, or blended CPA (spend / orders) is above the ceiling.
+  Either one is the strongest signal.
+- MER fell by more than a set percentage against previousTotals.
+- Data problems: no spend or revenue in the range, hasShopify or hasMeta false, lastDataAt missing or
+  more than 48 hours old, mixed or unknown currency, or isMock true (sample data, not live).
+- The client has open low-stock alerts (openAlertCount; InventoryStatus lists them).
+The app lists breaches first, then data problems, then stock-only clients, then by spend within a
+currency. The thresholds are per-user alert rules that this connector cannot read. Do not quote or
+assume numbers for them; compare MER, CPA and the change from the previous period, and say what moved.
+"""
+query InvestigationQueue($organizationId: ID, $from: String!, $to: String!) {
+  clients(organizationId: $organizationId, limit: 100) {
+    id
+    name
+    openAlertCount
+  }
+  clientsOverview(organizationId: $organizationId, from: $from, to: $to) {
+    clientId
+    currency
+    mixedCurrency
+    isMock
+    hasShopify
+    hasMeta
+    lastDataAt
+    totals {
+      spend
+      revenue
+      orders
+      mer
+      blendedCpa
+    }
+    previousTotals {
+      spend
+      revenue
+      orders
+      mer
+      blendedCpa
+    }
+  }
+}
