@@ -5,6 +5,13 @@ type User {
   createdAt: String!
 }
 
+type UserSummary {
+  id: ID!
+  email: String!
+  role: UserRole!
+  clientIds: [ID!]!
+}
+
 type AuthPayload {
   accessToken: String!
   refreshToken: String!
@@ -54,10 +61,140 @@ enum UserRole {
   ADMIN
 }
 
-type Client {
+enum OrganizationRole {
+  OWNER
+  ADMIN
+  ANALYST
+}
+
+enum ClientNoteType {
+  PROMO
+  SITE_TEST
+  OTHER
+}
+
+enum ExpenseType {
+  FIXED_MONTHLY
+  PER_ORDER_FLAT
+  PER_ORDER_PERCENT
+}
+
+enum NotificationSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+type Organization {
   id: ID!
   name: String!
+  createdAt: String!
+  myRole: OrganizationRole
+  memberCount: Int!
+  clientCount: Int!
+}
+
+type OrganizationMember {
+  userId: ID!
+  email: String!
+  role: OrganizationRole!
+  createdAt: String!
+}
+
+type OrganizationInvite {
+  id: ID!
+  email: String!
+  role: OrganizationRole!
+  expiresAt: String!
+  createdAt: String!
+}
+
+type CreatedOrganizationInvite {
+  invite: OrganizationInvite!
+  token: String!
+}
+
+type InvitationPreview {
+  organizationName: String!
+  email: String!
+  role: OrganizationRole!
+  expiresAt: String!
+  accountExists: Boolean!
+}
+
+type Client {
+  id: ID!
+  organizationId: ID!
+  name: String!
   reportingTimezone: String!
+  openAlertCount: Int!
+}
+
+type ClientNote {
+  id: ID!
+  clientId: ID!
+  type: ClientNoteType!
+  title: String!
+  body: String!
+  startDate: String!
+  endDate: String
+  url: String
+  status: String
+  result: String
+  createdBy: ID!
+  createdAt: String!
+  updatedAt: String!
+}
+
+type ClientExpense {
+  id: ID!
+  clientId: ID!
+  name: String!
+  type: ExpenseType!
+  amount: String!
+  startDate: String!
+  endDate: String
+  createdAt: String!
+  updatedAt: String!
+}
+
+type ProductSetting {
+  id: ID!
+  clientId: ID!
+  productKey: String!
+  leadTimeDays: Int
+  fallbackUnitCost: String
+  createdAt: String!
+  updatedAt: String!
+}
+
+type ClientBusinessDefaults {
+  clientId: ID!
+  defaultLeadTimeDays: Int
+  paybackWindowDays: Int
+  currency: String
+  createdAt: String!
+  updatedAt: String!
+}
+
+input ClientExpenseInput {
+  name: String!
+  type: ExpenseType!
+  amount: String!
+  startDate: String!
+  endDate: String
+}
+
+input ProductSettingInput {
+  productKey: String!
+  leadTimeDays: Int
+  fallbackUnitCost: String
+}
+
+input ClientBusinessDefaultsInput {
+  defaultLeadTimeDays: Int
+  paybackWindowDays: Int
+  currency: String
 }
 
 type Integration {
@@ -67,6 +204,9 @@ type Integration {
   sourceAccountId: String!
   sourceTimezone: String!
   enabled: Boolean!
+  connectionStatus: String!
+  installUrl: String
+  accountName: String
 }
 
 type Metric {
@@ -98,6 +238,135 @@ type MetaAdsInsight {
   isMock: Boolean!
 }
 
+type MetaConnection {
+  connected: Boolean!
+  name: String
+  updatedAt: String
+  expiresAt: String
+}
+
+type AppSettings {
+  metaAppId: String
+  hasMetaAppSecret: Boolean!
+  metaRedirectUri: String
+}
+
+type AlertRules {
+  roasDrop: Float!
+  merFloor: Float!
+  cpaCeiling: Float!
+  stockDays: Int!
+}
+
+input AlertRulesInput {
+  roasDrop: Float!
+  merFloor: Float!
+  cpaCeiling: Float!
+  stockDays: Int!
+}
+
+type StockAlertRule {
+  id: ID!
+  clientId: ID!
+  productKey: String!
+  thresholdUnits: Int!
+  enabled: Boolean!
+  createdAt: String!
+  updatedAt: String!
+}
+
+input StockAlertRuleInput {
+  productKey: String
+  thresholdUnits: Int!
+  enabled: Boolean
+}
+
+type ShopifySetup {
+  platformAppConfigured: Boolean!
+  oauthPublicUrl: String
+  appUrl: String
+  redirectUrl: String
+  webhookUrl: String
+}
+
+type MetaAdAccount {
+  id: ID!
+  name: String!
+  currency: String!
+  timezone: String!
+  linkedClientId: ID
+}
+
+type MetaDayStats {
+  day: String!
+  currency: String
+  isPartial: Boolean!
+  spend: String
+  impressions: String
+  clicks: String
+  linkClicks: String
+  reach: String
+  landingPageViews: String
+  contentViews: String
+  addsToCart: String
+  checkoutsInitiated: String
+  conversions: String
+  conversionValue: String
+  roas: Float
+  cpa: Float
+  ctr: Float
+  cpc: Float
+  cpm: Float
+  frequency: Float
+  costPerAddToCart: Float
+  costPerCheckout: Float
+}
+
+type EmailActivityStats {
+  id: String!
+  name: String
+  revenue: String!
+  orders: String!
+  recipients: String
+  clicks: String
+  activityId: ID
+  sentAt: String
+  audiences: [String!]!
+  linkHandles: [String!]!
+  suggestedFormat: String
+  suggestedIntent: String
+  format: String
+  intent: String
+  productIds: [String!]!
+  reviewed: Boolean!
+}
+
+input EmailTagInput {
+  format: String
+  intent: String
+  productIds: [String!]!
+}
+
+type ShopifyProduct {
+  id: ID!
+  title: String!
+  handle: String!
+}
+
+type EmailPerformance {
+  integrationId: ID!
+  platform: String!
+  accountName: String
+  currency: String
+  from: String!
+  to: String!
+  revenue: String
+  orders: String
+  campaigns: [EmailActivityStats!]!
+  automations: [EmailActivityStats!]!
+  lastSyncedAt: String
+}
+
 type ShopifyOrder {
   id: ID!
   name: String!
@@ -108,47 +377,261 @@ type ShopifyOrder {
   currency: String!
 }
 
+type ShopifyInventoryItem {
+  productId: ID!
+  productTitle: String!
+  variantId: ID!
+  variantTitle: String!
+  sku: String
+  tracked: Boolean!
+  quantity: Int
+}
+
+type ShopifyInventoryPage {
+  items: [ShopifyInventoryItem!]!
+  nextCursor: String
+}
+
 type ShopifyOrderSync {
   ordersSynced: Int!
   metricsImported: Int!
 }
 
+type StockAlertCheckResult {
+  clientsChecked: Int!
+  opened: Int!
+  refreshed: Int!
+  resolved: Int!
+  failed: Int!
+}
+
+type ShopifyDailySync {
+  daysSynced: Int!
+  metricsImported: Int!
+  refundsImported: Int!
+}
+
+type ShopifyDayStats {
+  day: String!
+  currency: String
+  grossSales: String
+  discounts: String
+  returns: String
+  netSales: String
+  orders: Int
+  unitsSold: Int
+  sessions: Int
+  aov: Float
+  cvr: Float
+}
+
+type ClientOverviewDay {
+  date: String!
+  spend: Float!
+  metaRevenue: Float!
+  metaConversions: Float!
+  impressions: Float!
+  clicks: Float!
+  revenue: Float!
+  orders: Float!
+  sessions: Float
+}
+
+type ClientOverviewTotals {
+  spend: Float!
+  revenue: Float!
+  orders: Float!
+  metaRevenue: Float!
+  metaConversions: Float!
+  impressions: Float!
+  clicks: Float!
+  sessions: Float
+  mer: Float
+  blendedCpa: Float
+  aov: Float
+  metaRoas: Float
+  ctr: Float
+  cpm: Float
+  conversionRate: Float
+}
+
+type ClientChannelSummary {
+  integrationId: ID!
+  platform: String!
+  sourceAccountId: String!
+  spend: Float!
+  revenue: Float!
+  orders: Float!
+  lastDataAt: String
+}
+
+type ClientOverview {
+  clientId: ID!
+  from: String!
+  to: String!
+  currency: String
+  mixedCurrency: Boolean!
+  isMock: Boolean!
+  hasShopify: Boolean!
+  hasMeta: Boolean!
+  days: [ClientOverviewDay!]!
+  totals: ClientOverviewTotals!
+  previousTotals: ClientOverviewTotals!
+  channels: [ClientChannelSummary!]!
+}
+
+type ClientOverviewSummary {
+  clientId: ID!
+  currency: String
+  mixedCurrency: Boolean!
+  isMock: Boolean!
+  hasShopify: Boolean!
+  hasMeta: Boolean!
+  totals: ClientOverviewTotals!
+  previousTotals: ClientOverviewTotals!
+  lastDataAt: String
+}
+
+type NotificationDestination {
+  clientId: ID!
+  path: String!
+}
+
+type Notification {
+  id: ID!
+  clientId: ID!
+  clientName: String!
+  severity: NotificationSeverity!
+  title: String!
+  message: String!
+  metricType: String!
+  metricKey: String!
+  subjectKey: String
+  currentValue: String
+  previousValue: String
+  thresholdValue: String
+  valueScale: Int!
+  currency: String
+  thresholdOperator: String
+  sourceAt: String!
+  createdAt: String!
+  resolvedAt: String
+  read: Boolean!
+  readAt: String
+  dismissed: Boolean!
+  destination: NotificationDestination!
+}
+
+type NotificationEdge {
+  cursor: String!
+  node: Notification!
+}
+
+type NotificationPageInfo {
+  hasNextPage: Boolean!
+  endCursor: String
+}
+
+type NotificationPage {
+  edges: [NotificationEdge!]!
+  pageInfo: NotificationPageInfo!
+}
+
+input NotificationFilter {
+  severity: [NotificationSeverity!]
+  clientId: ID
+  read: Boolean
+  includeDismissed: Boolean
+  resolved: Boolean
+}
+
 type Query {
-  clients(limit: Int, after: ID): [Client!]!
+  clients(organizationId: ID, limit: Int, after: ID): [Client!]!
+  clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
+  clientsOverview(organizationId: ID, from: String!, to: String!): [ClientOverviewSummary!]!
+  clientNotes(clientId: ID!, from: String!, to: String!): [ClientNote!]!
   integrations(clientId: ID!): [Integration!]!
-  metrics(
-    integrationId: ID!
-    metricKey: String!
-    granularity: String!
-    attributionKey: String!
-    currency: String!
-    from: String!
-    to: String!
-    isMock: Boolean
-    limit: Int
-    after: ID
-  ): [Metric!]!
+  allIntegrations(organizationId: ID): [Integration!]!
+  shopifySetup: ShopifySetup!
+  metrics(integrationId: ID!, metricKey: String!, granularity: String!, attributionKey: String!, currency: String!, from: String!, to: String!, isMock: Boolean, limit: Int, after: ID): [Metric!]!
   me: User
+  users: [UserSummary!]!
+  alertRules: AlertRules!
+  organizations: [Organization!]!
+  organizationMembers(organizationId: ID): [OrganizationMember!]!
+  organizationInvites(organizationId: ID): [OrganizationInvite!]!
+  invitation(token: String!): InvitationPreview
   datasets: [Dataset!]!
   jobs: [AnalysisJob!]!
-  metaAdsInsights: [MetaAdsInsight!]!
+  metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
+  appSettings: AppSettings!
+  metaConnection(organizationId: ID): MetaConnection!
+  metaAdAccounts(organizationId: ID): [MetaAdAccount!]!
+  metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
+  metaTodayInsights(integrationId: ID!): MetaDayStats!
+  clientEmailPerformance(clientId: ID!): [EmailPerformance!]!
+  clientShopifyProducts(clientId: ID!): [ShopifyProduct!]!
+  emailActivityContent(activityId: ID!): String
   shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
+  shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
+  shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
+  clientExpenses(clientId: ID!, asOf: String): [ClientExpense!]!
+  clientProductSettings(clientId: ID!): [ProductSetting!]!
+  clientBusinessDefaults(clientId: ID!): ClientBusinessDefaults
+  notifications(first: Int, after: String, filter: NotificationFilter): NotificationPage!
+  notificationUnreadCount(filter: NotificationFilter): Int!
+  stockAlertRules(clientId: ID!): [StockAlertRule!]!
+  stockAlerts(clientId: ID): [Notification!]!
 }
 
 type Mutation {
-  createClient(name: String!, reportingTimezone: String!): Client!
+  createClient(name: String!, reportingTimezone: String!, organizationId: ID): Client!
   updateClient(id: ID!, name: String!, reportingTimezone: String!): Client!
   setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
   createIntegration(clientId: ID!, platform: String!, sourceAccountId: String!, sourceTimezone: String!): Integration!
+  connectShopifyStore(clientId: ID!, shop: String!, sourceTimezone: String!, appClientId: String, appClientSecret: String): Integration!
   setIntegrationEnabled(id: ID!, enabled: Boolean!): Integration!
+  deleteIntegration(id: ID!): Boolean!
+  deleteClient(id: ID!, confirmName: String!): Boolean!
+  createClientNote(clientId: ID!, type: ClientNoteType!, title: String!, body: String!, startDate: String!, endDate: String, url: String, status: String, result: String): ClientNote!
+  updateClientNote(id: ID!, type: ClientNoteType!, title: String!, body: String!, startDate: String!, endDate: String, url: String, status: String, result: String): ClientNote!
+  deleteClientNote(id: ID!): Boolean!
   syncShopifyOrders(integrationId: ID!, days: Int): ShopifyOrderSync!
+  syncShopifyDailyMetrics(integrationId: ID!, days: Int): ShopifyDailySync!
   signup(email: String!, password: String!): AuthPayload!
+  signupWithInvite(token: String!, password: String!): AuthPayload!
   login(email: String!, password: String!): AuthPayload!
   refresh(refreshToken: String!): AuthPayload!
+  logout(refreshToken: String): Boolean!
+  createOrganization(name: String!): Organization!
+  setOrganizationMember(email: String!, role: OrganizationRole!, organizationId: ID): OrganizationMember!
+  removeOrganizationMember(userId: ID!, organizationId: ID): Boolean!
+  createOrganizationInvite(email: String!, role: OrganizationRole!, organizationId: ID): CreatedOrganizationInvite!
+  revokeOrganizationInvite(id: ID!): Boolean!
+  acceptOrganizationInvite(token: String!): Organization!
   createDataset(name: String!, dataJson: String!): Dataset!
   runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
   runStats(values: [Float!]!): StatsResult!
   runMarkov(sequence: [String!]!): MarkovResult!
-  syncMetaInsights(integrationId: ID!, isMock: Boolean): Int!
+  updateMetaAppSettings(appId: String!, appSecret: String): AppSettings!
+  updateAlertRules(input: AlertRulesInput!): AlertRules!
+  upsertStockAlertRule(clientId: ID!, input: StockAlertRuleInput!): StockAlertRule!
+  deleteStockAlertRule(id: ID!): Boolean!
+  runStockAlertCheck: StockAlertCheckResult!
+  startMetaOAuth(organizationId: ID): String!
+  connectMeta(accessToken: String!, organizationId: ID): MetaConnection!
+  disconnectMeta(organizationId: ID): Boolean!
+  linkMetaAdAccount(clientId: ID!, adAccountId: String!): Integration!
+  connectEmailPlatform(clientId: ID!, platform: String!, apiKey: String!): Integration!
+  tagEmailActivity(activityId: ID!, input: EmailTagInput!): Boolean!
+  syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
+  markNotificationRead(id: ID!, read: Boolean!): Notification!
+  markAllNotificationsRead(filter: NotificationFilter): Int!
+  dismissNotification(id: ID!): Notification!
   seedDemoData: Boolean!
+  addClientExpense(clientId: ID!, input: ClientExpenseInput!): ClientExpense!
+  endClientExpense(id: ID!, endDate: String!): ClientExpense!
+  replaceClientExpense(id: ID!, input: ClientExpenseInput!): ClientExpense!
+  upsertProductSetting(clientId: ID!, input: ProductSettingInput!): ProductSetting!
+  setClientBusinessDefaults(clientId: ID!, input: ClientBusinessDefaultsInput!): ClientBusinessDefaults!
 }

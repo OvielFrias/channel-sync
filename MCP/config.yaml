@@ -1,4 +1,7 @@
-endpoint: http://host.docker.internal:4000/
+# Apollo MCP Server config. ${env.NAME:-default} values come from the container environment.
+# No token is sent or forwarded yet, so /mcp is unauthenticated: there are no static headers and no
+# forward_headers. US-002 adds auth under `transport`. feature/mcp must not reach main before it does.
+endpoint: ${env.MCP_GRAPHQL_ENDPOINT:-http://backend:4000/}
 
 schema:
   source: local
@@ -12,16 +15,24 @@ operations:
 introspection:
   introspect:
     enabled: true
+  search:
+    enabled: true
+  validate:
+    enabled: true
   execute:
     enabled: true
 
 overrides:
+  # Mutations become tools only when written as operation files; execute rejects ad hoc mutations.
   mutation_mode: explicit
-
-headers:
-  Authorization: "Bearer ${env.MCP_TOKEN:-}"
 
 transport:
   type: streamable_http
-  address: 0.0.0.0
+  address: ${env.MCP_BIND_ADDRESS:-127.0.0.1}
   port: 8000
+  host_validation:
+    allowed_hosts:
+      - ${env.MCP_PUBLIC_HOST:-localhost}
+    allowed_origins:
+      - https://claude.ai
+      - https://claude.com

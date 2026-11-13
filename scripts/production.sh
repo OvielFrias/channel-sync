@@ -57,7 +57,19 @@ restore_old() {
   else echo "Incomplete selection journal ($2); inspect $PENDING before changing selectors" >&2; exit 1
   fi
 }
+# mcp sits behind its Compose profile, so a bare down leaves it running and keeps the network in use.
+# Stop it before the switch and start it again afterwards; MCP failing never fails the operation.
+stop_mcp() {
+  mcp_running=$(compose --profile mcp ps -q mcp)
+  if [ -n "$mcp_running" ]; then compose --profile mcp rm -sf mcp; fi
+}
+start_mcp() {
+  if [ -n "$mcp_running" ] && ! compose --profile mcp up -d --no-build --no-deps mcp; then
+    echo 'Warning: the MCP server did not restart; the app is unaffected' >&2
+  fi
+}
 switch_selection() {
+  stop_mcp
   # Journal both old selectors before stopping; ready is written last. Recovery is repeatable.
   mkdir "$PENDING"
   journal_old "$ACTIVE" active
@@ -134,6 +146,7 @@ case "${1:-}" in
     switch_selection
     echo "Validated restore selected: $volume (previous selection retained)."
     compose up -d --no-build --wait
+    start_mcp
     ;;
   rollback-volume)
     [ "$#" -eq 1 ] && [ -f "$PREVIOUS" ] || { echo 'No previous volume selection is recorded' >&2; exit 1; }
@@ -142,6 +155,7 @@ case "${1:-}" in
     cp "$ACTIVE" "$previous"
     switch_selection
     compose up -d --no-build --wait
+    start_mcp
     ;;
   *)
     [ "$#" -gt 0 ] || { echo 'Usage: production.sh <compose arguments> | restore <snapshot.db> | rollback-volume | recover-selection' >&2; exit 1; }
