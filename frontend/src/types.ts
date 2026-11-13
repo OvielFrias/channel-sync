@@ -315,6 +315,10 @@ export interface Notification {
   createdAt: string;
   /** Set once the condition no longer holds; null while the alert is open. */
   resolvedAt: string | null;
+  read?: boolean;
+  readAt?: string | null;
+  dismissed?: boolean;
+  destination?: { clientId: string; path: string };
 }
 
 export interface ThresholdRules {

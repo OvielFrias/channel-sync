@@ -191,6 +191,63 @@ export const GET_CLIENT_NOTES = gql`
   }
 `;
 
+export const GET_NOTIFICATIONS = gql`
+  query GetNotifications($first: Int, $filter: NotificationFilter) {
+    notifications(first: $first, filter: $filter) {
+      edges {
+        node {
+          id
+          clientId
+          clientName
+          severity
+          title
+          message
+          metricType
+          metricKey
+          subjectKey
+          currentValue
+          previousValue
+          thresholdValue
+          valueScale
+          currency
+          thresholdOperator
+          sourceAt
+          createdAt
+          resolvedAt
+          read
+          readAt
+          dismissed
+          destination {
+            clientId
+            path
+          }
+        }
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+    notificationUnreadCount(filter: $filter)
+  }
+`;
+
+export const MARK_NOTIFICATION_READ = gql`
+  mutation MarkNotificationRead($id: ID!, $read: Boolean!) {
+    markNotificationRead(id: $id, read: $read) {
+      id
+      read
+      readAt
+    }
+  }
+`;
+
+export const MARK_ALL_NOTIFICATIONS_READ = gql`
+  mutation MarkAllNotificationsRead($filter: NotificationFilter) {
+    markAllNotificationsRead(filter: $filter)
+  }
+`;
+
 export const CREATE_CLIENT_NOTE = gql`
   mutation CreateClientNote(
     $clientId: ID!, $type: ClientNoteType!, $title: String!, $body: String!,
