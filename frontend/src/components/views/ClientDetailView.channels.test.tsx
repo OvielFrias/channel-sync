@@ -30,7 +30,7 @@ const insightsCalls: QueryOptions[] = [];
 // Email row fields beyond name and totals, for a synced email nobody has tagged.
 const UNTAGGED_EMAIL = {
   recipients: null, clicks: null, activityId: null, sentAt: null, audiences: [], linkHandles: [],
-  suggestedFormat: null, suggestedIntent: null, format: null, intent: null, productIds: [], reviewed: false,
+  suggestedFormat: null, suggestedIntent: null, suggestedBy: null, suggestedProductIds: [], format: null, intent: null, productIds: [], reviewed: false,
 };
 let mockIntegrations: Integration[] = [];
 let mockNotes: ClientNote[] = [];

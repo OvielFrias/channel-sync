@@ -4,8 +4,9 @@
 // The MCP URL must be the backend's MCP_PUBLIC_URL. Checks that /mcp refuses no token and an app
 // login token, signs in the way Claude does (register, PKCE, consent, token), then checks initialize,
 // the tool list, execute calls through to the backend (including `me`, which proves the token
-// reached it), the ListClients tool, that a field off the backend's allowlist is refused, that
-// execute refuses a mutation written by hand, and the Origin allowlist. Prints no tokens.
+// reached it), the ListClients and TagEmails tools, that a field off the backend's allowlist is refused,
+// that execute refuses a mutation written by hand, even tagEmailActivities, which the backend allows,
+// and the Origin allowlist. Prints no tokens.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -108,7 +109,7 @@ assert.ok((await post({ method: 'notifications/initialized' })).ok);
 
 const tools = (await call('tools/list', {})).tools.map(tool => tool.name);
 for (const name of ['ListClients', 'InvestigationQueue', 'ClientOverview', 'InventoryStatus', 'EmailInsights', 'ListEmails', 'GetEmail', 'GetEmailHtml', 'EmailTagOptions',
-  'introspect', 'search', 'validate', 'execute']) {
+  'TagEmails', 'introspect', 'search', 'validate', 'execute']) {
   assert.ok(tools.includes(name), `tools/list is missing ${name}: ${tools.join(', ')}`);
 }
 
@@ -125,6 +126,12 @@ const listed = await call('tools/call', { name: 'ListClients', arguments: {} });
 assert.notEqual(listed.isError, true, JSON.stringify(listed));
 assert.match(JSON.stringify(listed.content), /clients/, 'ListClients did not answer');
 
+// The one write tool reaches the backend: the smoke user has no emails, so the email is rejected.
+const TAG = { items: [{ activityId: 'smoke-missing', productIds: [] }], mode: 'SUGGEST' };
+const tagged = await call('tools/call', { name: 'TagEmails', arguments: TAG });
+assert.notEqual(tagged.isError, true, JSON.stringify(tagged));
+assert.match(JSON.stringify(tagged.content), /REJECTED/, 'TagEmails did not reach the backend');
+
 // A field off the backend's allowlist is refused by the backend, and Claude is told which field.
 const offList = await call('tools/call', { name: 'execute', arguments: { query: '{ connectedApps { id } }' } });
 assert.match(JSON.stringify(offList), /Not available to Claude: connectedApps/, 'execute reached a field off the allowlist');
@@ -140,6 +147,13 @@ assert.doesNotMatch(refusal, /Not available to Claude/, 'Apollo passed an ad hoc
 const after = await graphql(ORGANIZATIONS, {}, appToken);
 assert.deepEqual(after, before, 'the refused mutation changed the organizations');
 assert.ok(!after.organizations.some(organization => organization.name === 'smoke'), 'the refused mutation created an organization');
+
+// The backend allows tagEmailActivities for Claude, so a REJECTED status here would mean Apollo ran a hand-written mutation.
+const adHocTag = await send('tools/call', { name: 'execute', arguments: {
+  query: 'mutation { tagEmailActivities(items: [{ activityId: "smoke-missing", productIds: [] }], mode: SUGGEST) { status } }' } });
+const adHocRefusal = JSON.stringify(adHocTag.error ?? adHocTag.result);
+assert.ok(adHocTag.error || adHocTag.result.isError === true, `execute ran tagEmailActivities: ${adHocRefusal}`);
+assert.doesNotMatch(adHocRefusal, /REJECTED/, 'Apollo passed an ad hoc tagEmailActivities on to the backend');
 
 session = undefined;
 const foreign = await post(initializeRequest(), { origin: 'https://attacker.example' });

@@ -530,7 +530,7 @@ test('emailActivities pages in a stable order: newest send first, unknown send t
     id: all.find(row => row.sourceId === 'oc1')!.id, integrationId: omnisend.id, platform: 'omnisend', kind: 'campaign',
     name: 'Black Friday', sentAt: '2026-10-03T10:00:00.000Z', audiences: ['Engaged 90 days'], linkHandles: ['gift-box'],
     revenue: '12.34', orders: '1', recipients: '1000', clicks: '40', suggestedFormat: 'designed', suggestedIntent: 'offer',
-    format: null, intent: null, productIds: [], reviewed: false,
+    suggestedBy: 'rules', suggestedProductIds: [], format: null, intent: null, productIds: [], reviewed: false,
   });
   assert.deepEqual([october.platform, october.kind, october.revenue, october.orders, october.recipients, october.clicks, october.linkHandles],
     ['klaviyo', 'campaign', '150.25', '3', '1500', '70', ['blue-mug']]);
@@ -813,6 +813,189 @@ test('reject another store’s product without changing the email or contacting 
   };
   assert.match((await tag([own.id])).errors[0].message, /Connected stores changed/);
   assert.equal((await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } })).productIds, null);
+});
+
+// Claude's batch tagging (TagEmails). client-tag's store has products 1 and 2; product 3 is in no store of the client.
+// client-hidden is in org-a but not assigned to analyst-a.
+const MUG = 'gid://shopify/Product/1', KETTLE = 'gid://shopify/Product/2', FOREIGN_PRODUCT = 'gid://shopify/Product/3';
+let taggingReady: Promise<void> | undefined;
+const taggingSetup = () => taggingReady ??= (async () => {
+  await prisma.client.createMany({ data: [
+    { id: 'client-tag', organizationId: 'org-a', name: 'Tagging', reportingTimezone: 'UTC' },
+    { id: 'client-hidden', organizationId: 'org-a', name: 'Hidden', reportingTimezone: 'UTC' },
+  ] });
+  await prisma.clientMembership.create({ data: { userId: 'analyst-a', clientId: 'client-tag' } });
+  await prisma.integration.createMany({ data: [
+    { id: 'int-tag-mail', clientId: 'client-tag', platform: 'klaviyo', sourceAccountId: 'KLV_TAG', sourceTimezone: 'UTC' },
+    { id: 'int-hidden-mail', clientId: 'client-hidden', platform: 'klaviyo', sourceAccountId: 'KLV_HIDDEN', sourceTimezone: 'UTC' },
+  ] });
+  await prisma.integration.create({ data: { id: 'int-tag-shop', clientId: 'client-tag', platform: 'shopify',
+    sourceAccountId: 'tag-store.myshopify.com', sourceTimezone: 'UTC', shopifyCredential: { create: { encryptedAccessToken: encryptSecret('test-token') } } } });
+})();
+let tagEmails = 0;
+const newEmail = async (integrationId = 'int-tag-mail') =>
+  (await prisma.emailActivity.create({ data: { integrationId, kind: 'campaign', sourceId: 'tag-' + ++tagEmails } })).id;
+/** Stubs the client's store and returns the product IDs each Shopify request asked about. */
+function tagStore() {
+  const asked: string[][] = [];
+  globalThis.fetch = async (url, init) => {
+    assert.equal(new URL(String(url)).hostname, 'tag-store.myshopify.com');
+    const { variables } = JSON.parse(String(init?.body));
+    asked.push(variables.ids);
+    return Response.json({ data: { nodes: variables.ids.map((id: string) => ([MUG, KETTLE].includes(id) ? { id } : null)) } });
+  };
+  return asked;
+}
+const tagMany = async (user: string, mode: string, items: Record<string, unknown>[], via: 'claude' | 'app' = 'claude') =>
+  request(await operation('TagEmails'), user, { items, mode }, via === 'claude' ? MCP : undefined);
+const TAG_COLUMNS = { suggestedFormat: true, suggestedIntent: true, suggestedProductIds: true, suggestedBy: true,
+  format: true, intent: true, productIds: true, reviewedAt: true, taggedByUserId: true, taggedVia: true } as const;
+const tagsOf = (id: string) => prisma.emailActivity.findUniqueOrThrow({ where: { id }, select: TAG_COLUMNS });
+const saved = (activityId: string) => ({ activityId, status: 'SAVED', reason: null });
+
+test('Claude suggests for anyone who can read the client, approves for owners and admins only, and reaches no other organization', async t => {
+  await taggingSetup();
+  const asked = tagStore();
+  const log = t.mock.method(console, 'log', () => {});
+  const [a, b] = [await newEmail(), await newEmail()];
+  const suggested = await tagMany('analyst-a', 'SUGGEST', [
+    { activityId: a, format: 'designed', intent: 'offer', productIds: [MUG, MUG] }, { activityId: b, intent: 'story', productIds: [KETTLE] },
+  ]);
+  assert.deepEqual([suggested.errors, suggested.data.tagEmailActivities], [undefined, [saved(a), saved(b)]]);
+  // Both emails' products were checked with one Shopify request.
+  assert.deepEqual(asked, [[MUG, KETTLE]]);
+  assert.deepEqual(await tagsOf(a), { suggestedFormat: 'designed', suggestedIntent: 'offer', suggestedProductIds: JSON.stringify([MUG]),
+    suggestedBy: 'claude', format: null, intent: null, productIds: null, reviewedAt: null, taggedByUserId: 'analyst-a', taggedVia: 'claude' });
+
+  // The analyst may not approve, and another organization's owner may do neither: the same reason as an unknown email.
+  const before = await tagsOf(a);
+  const unavailable = [{ activityId: a, status: 'REJECTED', reason: 'Email unavailable' }];
+  assert.deepEqual((await tagMany('analyst-a', 'APPROVE', [{ activityId: a, format: 'plain-text', productIds: [] }])).data.tagEmailActivities, unavailable);
+  for (const mode of ['SUGGEST', 'APPROVE']) {
+    assert.deepEqual((await tagMany('owner-b', mode, [{ activityId: a, format: 'plain-text', productIds: [] }])).data.tagEmailActivities, unavailable);
+  }
+  assert.deepEqual((await tagMany('owner-a', 'SUGGEST', [{ activityId: 'no-such-email', productIds: [] }])).data.tagEmailActivities,
+    [{ activityId: 'no-such-email', status: 'REJECTED', reason: 'Email unavailable' }]);
+  assert.deepEqual(await tagsOf(a), before);
+
+  // The owner approves: the approved tags and the audit columns change, Claude's suggestion stays as it was.
+  assert.deepEqual((await tagMany('owner-a', 'APPROVE', [{ activityId: a, format: 'plain-text', intent: 'launch', productIds: [KETTLE] }]))
+    .data.tagEmailActivities, [saved(a)]);
+  const approved = await tagsOf(a);
+  assert.ok(approved.reviewedAt);
+  assert.deepEqual({ ...approved, reviewedAt: null }, { ...before, format: 'plain-text', intent: 'launch', productIds: JSON.stringify([KETTLE]),
+    taggedByUserId: 'owner-a' });
+
+  // One line per call: who, the mode and the counts, and nothing from the emails.
+  const lines = log.mock.calls.map(call => String(call.arguments[0]));
+  assert.deepEqual(lines, [
+    'Claude tagged emails: user analyst-a, mode SUGGEST, saved 2, rejected 0, skipped 0',
+    'Claude tagged emails: user analyst-a, mode APPROVE, saved 0, rejected 1, skipped 0',
+    'Claude tagged emails: user owner-b, mode SUGGEST, saved 0, rejected 1, skipped 0',
+    'Claude tagged emails: user owner-b, mode APPROVE, saved 0, rejected 1, skipped 0',
+    'Claude tagged emails: user owner-a, mode SUGGEST, saved 0, rejected 1, skipped 0',
+    'Claude tagged emails: user owner-a, mode APPROVE, saved 1, rejected 0, skipped 0',
+  ]);
+});
+
+test('invalid values, foreign products and emails the caller cannot see reject only those emails', async () => {
+  await taggingSetup();
+  const asked = tagStore();
+  const [ok, format, intent, badId, foreign, hidden] = [await newEmail(), await newEmail(), await newEmail(), await newEmail(),
+    await newEmail(), await newEmail('int-hidden-mail')];
+  const result = await tagMany('analyst-a', 'SUGGEST', [
+    { activityId: ok, format: 'designed', productIds: [MUG] },
+    { activityId: format, format: 'poster', productIds: [] },
+    { activityId: intent, intent: 'hype', productIds: [] },
+    { activityId: badId, productIds: ['7'] },
+    { activityId: foreign, productIds: [MUG, FOREIGN_PRODUCT] },
+    { activityId: hidden, format: 'designed', productIds: [] },
+  ]);
+  assert.equal(result.errors, undefined);
+  assert.deepEqual(result.data.tagEmailActivities, [
+    saved(ok),
+    { activityId: format, status: 'REJECTED', reason: 'Unknown email format' },
+    { activityId: intent, status: 'REJECTED', reason: 'Unknown email intent' },
+    { activityId: badId, status: 'REJECTED', reason: 'productIds must be at most 50 Shopify product IDs' },
+    { activityId: foreign, status: 'REJECTED', reason: 'Select products from this client’s connected stores' },
+    { activityId: hidden, status: 'REJECTED', reason: 'Email unavailable' },
+  ]);
+  assert.deepEqual(asked, [[MUG, FOREIGN_PRODUCT]]);
+  assert.equal((await tagsOf(ok)).suggestedBy, 'claude');
+  for (const id of [format, intent, badId, foreign, hidden]) {
+    assert.deepEqual(Object.values(await tagsOf(id)).filter(value => value != null), [], id);
+  }
+});
+
+test('a call takes 1 to 50 distinct emails, and SUGGEST only from a Claude token', async () => {
+  await taggingSetup();
+  tagStore();
+  const unknown = (count: number) => Array.from({ length: count }, (_, i) => ({ activityId: 'unknown-' + i, productIds: [] }));
+  const fifty = await tagMany('owner-a', 'SUGGEST', unknown(50));
+  assert.equal(fifty.data.tagEmailActivities.length, 50);
+  assert.ok(fifty.data.tagEmailActivities.every((row: { status: string }) => row.status === 'REJECTED'));
+  const email = await newEmail();
+  for (const items of [unknown(51), [], [{ activityId: email, productIds: [] }, { activityId: email, productIds: [] }]]) {
+    const refused = await tagMany('owner-a', 'SUGGEST', items);
+    assert.deepEqual([refused.errors[0].extensions.code, refused.data], ['BAD_USER_INPUT', null], `${items.length} items`);
+  }
+  // suggestedBy claude would not be true for a suggestion from an app login.
+  const fromApp = await tagMany('owner-a', 'SUGGEST', [{ activityId: email, format: 'designed', productIds: [] }], 'app');
+  assert.match(fromApp.errors[0].message, /SUGGEST is for Claude/);
+  assert.deepEqual(Object.values(await tagsOf(email)).filter(value => value != null), []);
+
+  // Approving from the app, in a batch or one email at a time, records the app.
+  assert.deepEqual((await tagMany('owner-a', 'APPROVE', [{ activityId: email, intent: 'story', productIds: [MUG] }], 'app'))
+    .data.tagEmailActivities, [saved(email)]);
+  assert.deepEqual([(await tagsOf(email)).taggedVia, (await tagsOf(email)).taggedByUserId], ['app', 'owner-a']);
+  const single = await newEmail();
+  assert.equal((await request(TAG, 'owner-a', { id: single, input: { format: 'designed', productIds: [] } })).data.tagEmailActivity, true);
+  assert.deepEqual([(await tagsOf(single)).taggedVia, (await tagsOf(single)).taggedByUserId], ['app', 'owner-a']);
+});
+
+test('emails a person approved are skipped in both modes, so Claude never overwrites their tags', async () => {
+  await taggingSetup();
+  const asked = tagStore();
+  const email = await newEmail();
+  assert.equal((await request(TAG, 'owner-a', { id: email, input: { format: 'designed', intent: 'offer', productIds: [MUG] } })).data.tagEmailActivity, true);
+  const approved = await tagsOf(email);
+  asked.length = 0;
+  for (const mode of ['SUGGEST', 'APPROVE']) {
+    assert.deepEqual((await tagMany('owner-a', mode, [{ activityId: email, format: 'plain-text', intent: 'story', productIds: [KETTLE] }]))
+      .data.tagEmailActivities, [{ activityId: email, status: 'SKIPPED', reason: 'Already approved by a user' }]);
+  }
+  assert.deepEqual(await tagsOf(email), approved);
+  assert.deepEqual(asked, []);
+  // The app's editor still changes approved tags.
+  assert.equal((await request(TAG, 'owner-a', { id: email, input: { format: 'plain-text', productIds: [] } })).data.tagEmailActivity, true);
+  assert.equal((await tagsOf(email)).format, 'plain-text');
+});
+
+test('the nightly rule guess never overwrites a Claude suggestion, and still replaces its own', async () => {
+  const where = (sourceId: string) => ({ integrationId_kind_sourceId: { integrationId: klaviyo.id, kind: sourceId.startsWith('C') ? 'campaign' : 'automation', sourceId } });
+  const claude = { suggestedFormat: 'plain-text', suggestedIntent: 'story', suggestedProductIds: JSON.stringify([MUG]), suggestedBy: 'claude' };
+  await prisma.emailActivity.update({ where: where('C1'), data: claude });
+  await prisma.emailActivity.update({ where: where('F2'), data: { suggestedFormat: 'stale', suggestedIntent: 'stale', suggestedBy: 'rules' } });
+  await prisma.emailActivity.update({ where: where('F1'), data: { suggestedFormat: null, suggestedIntent: null, suggestedBy: null } });
+  // Read every email's content again, which is when the rule guess runs.
+  await prisma.emailActivity.updateMany({ where: { integrationId: klaviyo.id }, data: { contentCheckedAt: null } });
+  await syncEmailReportsFor(klaviyo, 30);
+  const c1 = await prisma.emailActivity.findUniqueOrThrow({ where: where('C1') });
+  assert.ok(c1.contentCheckedAt);
+  assert.deepEqual({ suggestedFormat: c1.suggestedFormat, suggestedIntent: c1.suggestedIntent, suggestedProductIds: c1.suggestedProductIds,
+    suggestedBy: c1.suggestedBy }, claude);
+  // The Email tab and ListEmails show Claude's suggestion as Claude's.
+  const tab = (await request(`query($c: ID!) { clientEmailPerformance(clientId: $c) { campaigns { id suggestedBy suggestedProductIds } } }`,
+    'analyst-a', { c: 'client-a' })).data.clientEmailPerformance[0].campaigns;
+  assert.deepEqual(tab.find((row: { id: string }) => row.id === 'C1'), { id: 'C1', suggestedBy: 'claude', suggestedProductIds: [MUG] });
+  const listed = (await listEmails('analyst-a', {})).data.emailActivities.items.find((row: { id: string }) => row.id === c1.id);
+  assert.deepEqual([listed.suggestedBy, listed.suggestedProductIds, listed.suggestedFormat], ['claude', [MUG], 'plain-text']);
+  for (const sourceId of ['F1', 'F2']) {
+    const row = await prisma.emailActivity.findUniqueOrThrow({ where: where(sourceId) });
+    assert.equal(row.suggestedBy, 'rules', sourceId);
+    assert.ok(['plain-text', 'designed'].includes(row.suggestedFormat!), sourceId);
+    assert.notEqual(row.suggestedIntent, 'stale', sourceId);
+  }
 });
 
 test('deleting an email integration removes its metrics and campaign names', async () => {

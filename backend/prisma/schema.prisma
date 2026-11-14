@@ -317,12 +317,19 @@ model EmailActivity {
   // Style guessed from the content, and the tags a user approved (see services/email-style.ts).
   suggestedFormat String?
   suggestedIntent String?
+  // Who made the suggestion: rules (the nightly guess) or claude. The nightly guess never replaces Claude's.
+  suggestedBy   String?
+  // JSON array of Shopify product GIDs Claude suggested.
+  suggestedProductIds String?
   format        String?
   intent        String?
   // JSON array of Shopify product GIDs.
   productIds    String?
   // Set when a user saves the tags; suggestions are shown only before that.
   reviewedAt    DateTime?
+  // The last tag write, suggested or approved: who made it, and through app or claude.
+  taggedByUserId String?
+  taggedVia     String?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)

@@ -9,11 +9,14 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { EMAIL_FORMATS, EMAIL_INTENTS } from './email-insights';
 
-/** Approved tags, or the guesses from the email content until someone has reviewed it. */
+/** Approved tags. Before someone reviews the email: Claude's suggestions, or the guesses from its content. */
 function currentTags(row: EmailActivityStats, products: ShopifyProduct[]) {
-  if (row.reviewed) return { format: row.format, intent: row.intent, productIds: row.productIds, suggested: false };
-  const linked = products.filter((product) => row.linkHandles.includes(product.handle.toLowerCase())).map((product) => product.id);
-  return { format: row.suggestedFormat, intent: row.suggestedIntent, productIds: linked, suggested: true };
+  if (row.reviewed) return { format: row.format, intent: row.intent, productIds: row.productIds, suggested: false, byClaude: false };
+  const byClaude = row.suggestedBy === 'claude';
+  // Claude picks products; the content guess has only the product pages the email links to.
+  const productIds = byClaude ? row.suggestedProductIds
+    : products.filter((product) => row.linkHandles.includes(product.handle.toLowerCase())).map((product) => product.id);
+  return { format: row.suggestedFormat, intent: row.suggestedIntent, productIds, suggested: true, byClaude };
 }
 
 /** The email as it was read during the sync. The frame is sandboxed, so nothing in the email can run. */
@@ -45,7 +48,9 @@ export function EmailTags({ row, products }: { row: EmailActivityStats; products
           {label}
         </Badge>
       ))}
-      {tags.suggested && badges.length > 0 && <span className="text-xs text-muted-foreground">suggested</span>}
+      {tags.suggested && badges.length > 0 && (
+        <span className="text-xs text-muted-foreground">{tags.byClaude ? 'Suggested by Claude' : 'suggested'}</span>
+      )}
     </div>
   );
 }
@@ -98,6 +103,7 @@ export function EmailTagEditor({ row, products }: { row: EmailActivityStats; pro
           <DialogHeader>
             <DialogTitle>{name}</DialogTitle>
             <DialogDescription>
+              {tags.byClaude && 'Suggested by Claude. '}
               {tags.suggested ? 'Check the suggested tags against the email, then approve or change them.' : 'Change this email\'s tags.'}
             </DialogDescription>
           </DialogHeader>

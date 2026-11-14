@@ -179,6 +179,10 @@ export interface EmailActivityStats {
   linkHandles: string[];
   suggestedFormat: string | null;
   suggestedIntent: string | null;
+  /** rules (guessed from the content) or claude; null when nothing is suggested. */
+  suggestedBy: string | null;
+  /** Products Claude suggested. */
+  suggestedProductIds: string[];
   /** Approved tags. productIds are Shopify product GIDs. */
   format: string | null;
   intent: string | null;
