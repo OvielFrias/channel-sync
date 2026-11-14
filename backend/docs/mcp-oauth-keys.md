@@ -92,8 +92,20 @@ added, it must call `revokeUserGrants` from `src/oauth-server.ts` as well.
 A code is bound to the resource it was approved for. If `MCP_PUBLIC_URL` changes between approval
 and exchange, the exchange fails and Claude starts the sign-in again.
 
-Until US-003 adds the real allowlist, `src/mcp-allowlist.ts` lets a Claude token reach only `me`
-(and `__typename`). Every other root field answers `FORBIDDEN` before any resolver runs.
+## What a Claude token can reach
+
+`src/mcp-allowlist.ts` lists the root fields a Claude token may select, by operation type. The query
+list is the fields the tools in `MCP/operations` select, plus `__typename`, `me` and `organizations`.
+The mutation list is empty. Every other root field answers `FORBIDDEN` (HTTP 403) before any resolver
+runs, and the message names the field. A field added to the schema later is refused until it is added
+to the list. `__schema` and `__type` are refused too: Apollo's introspect and search tools read
+`MCP/schema.graphql`, not the backend.
+
+For Claude tokens only, a request may select at most 10 root fields (aliases count) and go at most 6
+levels deep; more answers `BAD_USER_INPUT` (HTTP 400). An answer over 1 MB is replaced with a
+`RESPONSE_TOO_LARGE` error. App logins are not affected by the list or the limits.
+
+Org and role access still applies to every allowed field, through `actor()`, exactly as for an app login.
 
 ## Rate limits
 

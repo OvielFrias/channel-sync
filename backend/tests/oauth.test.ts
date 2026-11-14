@@ -556,24 +556,44 @@ test('a code only turns into tokens for the resource it was approved for', async
   assert.equal(await prisma.oAuthGrant.count({ where: { clientId } }), 0);
 });
 
-test('until US-003 adds the real allowlist, a Claude token reaches only me', async () => {
+test('over HTTP a Claude token reaches the allowlisted fields and gets 403 for every other field', async () => {
   const { tokens } = await signIn();
-  const ok = await graphql('{ __typename me { id } }', {}, tokens.access_token);
-  assert.deepEqual([ok.errors, ok.data!.me.id], [undefined, 'alice']);
+  const asClaude = async (query: string) => {
+    const response = await call('/', {
+      method: 'POST', body: JSON.stringify({ query }),
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + tokens.access_token },
+    });
+    return { status: response.status, body: await response.json() as Result };
+  };
+  // An earlier test removed alice from her organization, so both lists are empty.
+  const ok = await asClaude('{ __typename me { id } organizations { id } clients { id } }');
+  assert.deepEqual([ok.status, ok.body.errors, ok.body.data], [200, undefined, {
+    __typename: 'Query', me: { id: 'alice' }, organizations: [], clients: [],
+  }]);
   const organizations = await prisma.organization.count();
-  for (const query of [
-    'mutation { createOrganization(name: "Made by Claude") { id } }',
-    '{ me { id } clients { id } }',
-    'query { ...Hidden } fragment Hidden on Query { clients { id } }',
-    '{ ... on Query { connectedApps { id } } }',
-    '{ __schema { queryType { name } } }',
+  for (const [query, field] of [
+    ['mutation { createOrganization(name: "Made by Claude") { id } }', 'createOrganization'],
+    ['mutation { logout }', 'logout'],
+    ['{ me { id } connectedApps { id } }', 'connectedApps'],
+    ['query { ...Hidden } fragment Hidden on Query { users { id } }', 'users'],
+    ['{ ... on Query { connectedApps { id } } }', 'connectedApps'],
+    ['{ clients: mcpConnectorUrl }', 'mcpConnectorUrl'],
+    ['{ __schema { queryType { name } } }', '__schema'],
   ]) {
-    const refused = await graphql(query, {}, tokens.access_token);
-    assert.deepEqual([errorCode(refused), refused.data], ['FORBIDDEN', undefined], query);
+    const refused = await asClaude(query);
+    assert.deepEqual([refused.status, errorCode(refused.body), refused.body.data], [403, 'FORBIDDEN', undefined], query);
+    assert.equal(refused.body.errors![0].message, `Not available to Claude: ${field}.`, query);
   }
+  const stats = await asClaude('{ shopifyDailyStats(integrationId: "x", from: "2026-06-01", to: "2026-06-02") { day } }');
+  assert.equal(stats.status, 403);
+  assert.equal(stats.body.errors![0].message,
+    'Not available to Claude: shopifyDailyStats. For Meta and Shopify stats, ask the Meta or Shopify connector.');
+  // The limits answer 400, not 403.
+  const eleven = await asClaude(`{ ${Array.from({ length: 11 }, (_, i) => `a${i}: me { id }`).join(' ')} }`);
+  assert.deepEqual([eleven.status, errorCode(eleven.body), eleven.body.data], [400, 'BAD_USER_INPUT', undefined]);
   assert.equal(await prisma.organization.count(), organizations);
   // The app's own logins are not affected.
-  assert.equal((await graphql('{ clients { id } }', {}, aliceApp)).errors, undefined);
+  assert.equal((await graphql('{ connectedApps { id } }', {}, aliceApp)).errors, undefined);
 });
 
 test('rate limits answer 429 on register, authorize, token and revoke, and slow sign-in attempts', async () => {
