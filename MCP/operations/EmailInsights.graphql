@@ -2,7 +2,7 @@
 Show what works in a client's email, computed by the same code as the Insights section of the app's Email tab,
 so the figures match what the user sees. Returns one entry per connected Klaviyo or Omnisend account.
 
-Pass clientId and one metric:
+Get clientId from ListClients. Pass one metric per call, so call it once for each metric you want to compare:
 - REVENUE_PER_RECIPIENT (default): attributed revenue divided by recipients.
 - CONVERSION_RATE: attributed orders divided by recipients.
 - CLICK_RATE: clicks divided by recipients, as a fraction (0.03 is 3%). Counts include machine clicks.

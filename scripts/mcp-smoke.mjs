@@ -3,7 +3,7 @@
 //   node scripts/mcp-smoke.mjs [http://127.0.0.1:8000/mcp] [http://127.0.0.1:4000]
 // The MCP URL must be the backend's MCP_PUBLIC_URL. Checks that /mcp refuses no token and an app
 // login token, signs in the way Claude does (register, PKCE, consent, token), then checks initialize,
-// the tool list, execute calls through to the backend (including `me`, which proves the token
+// the tool list, the two prompts (prompts/list and prompts/get), execute calls through to the backend (including `me`, which proves the token
 // reached it), the ListClients and TagEmails tools, that a field off the backend's allowlist is refused,
 // that execute refuses a mutation written by hand, even tagEmailActivities, which the backend allows,
 // and the Origin allowlist. Prints no tokens.
@@ -112,6 +112,16 @@ for (const name of ['ListClients', 'InvestigationQueue', 'ClientOverview', 'Inve
   'TagEmails', 'introspect', 'search', 'validate', 'execute']) {
   assert.ok(tools.includes(name), `tools/list is missing ${name}: ${tools.join(', ')}`);
 }
+
+// Apollo loads MCP/prompts/*.md, and the image has them only if the Dockerfile copies them in.
+const prompts = (await call('prompts/list', {})).prompts.map(prompt => prompt.name);
+for (const name of ['review_emails', 'email_test_ideas']) {
+  assert.ok(prompts.includes(name), `prompts/list is missing ${name}: ${prompts.join(', ')}`);
+}
+const rendered = JSON.stringify((await call('prompts/get', { name: 'review_emails', arguments: { client: 'Smoke Client' } })).messages);
+assert.match(rendered, /Smoke Client/, 'prompts/get did not fill in the client argument');
+assert.doesNotMatch(rendered, /\{\{/, 'prompts/get left a placeholder unfilled');
+assert.match(rendered, /TagEmails/, 'prompts/get did not return the review_emails text');
 
 const executed = await call('tools/call', { name: 'execute', arguments: { query: '{ __typename }' } });
 assert.notEqual(executed.isError, true, JSON.stringify(executed));

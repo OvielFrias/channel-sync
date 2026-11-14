@@ -73,6 +73,14 @@ export function ConnectedApps() {
             <p className="text-xs text-muted-foreground">
               In Claude, add a custom connector with this URL, then sign in with your ChannelSync account.
             </p>
+            <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+              <li>Claude.ai and Desktop: Settings, Connectors, Add custom connector, then paste the URL.</li>
+              <li>
+                Claude Code: <code className="rounded bg-muted px-1">claude mcp add --transport http channelsync {url}</code>
+              </li>
+              <li>Claude can read your clients and suggest email tags. Owners and admins can also have it approve tags.</li>
+              <li>To stop access, revoke the app below.</li>
+            </ul>
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">Connecting Claude is not set up on this server yet.</p>

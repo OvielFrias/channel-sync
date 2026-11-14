@@ -450,6 +450,9 @@ One-time setup:
 
 ### MCP server for Claude
 
+How people connect Claude.ai, Claude Desktop and Claude Code, and what Claude may do, is in
+[README.md](README.md#using-channelsync-from-claude).
+
 The `mcp` service in `compose.prod.yml` runs the Apollo MCP Server from `MCP/`. It is
 behind the `mcp` Compose profile, so a bare `up` (install, `restore`,
 `rollback-volume`) does not start it and does not depend on it. A bare `down` also
