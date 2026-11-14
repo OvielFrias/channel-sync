@@ -37,6 +37,13 @@ describe('ConnectedApps', () => {
     expect(screen.getByText(/last\s+used never/)).toBeInTheDocument();
   });
 
+  it('guides the user through connecting Claude.ai, Desktop and Claude Code with the connector URL', () => {
+    render(<ConnectedApps />);
+    expect(screen.getByText(/Settings, Connectors, Add custom connector/)).toBeInTheDocument();
+    expect(screen.getByText('claude mcp add --transport http channelsync https://api.example.test/mcp')).toBeInTheDocument();
+    expect(screen.getByText(/Owners and admins can also have it approve tags/)).toBeInTheDocument();
+  });
+
   it('revokes an app after confirmation', async () => {
     render(<ConnectedApps />);
     await userEvent.click(screen.getByRole('button', { name: 'Revoke' }));

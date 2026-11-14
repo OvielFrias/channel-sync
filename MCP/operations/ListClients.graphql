@@ -1,7 +1,11 @@
 """
 List the clients the signed-in user can see, with their organization, reporting timezone
-and number of open alerts. Pass organizationId to limit the list to one organization.
-Results are paged: pass the id of the last client as `after` to get the next page.
+and number of open alerts. Use it to turn a client name the user gave into the clientId that every other
+client tool needs. To find which clients need attention, use InvestigationQueue instead.
+
+Pass organizationId to limit the list to one organization. limit is 1 to 100. Results are paged: pass the
+id of the last client as `after` to get the next page, and stop when a page comes back short or empty.
+If several clients match the name the user gave, ask which one rather than guessing.
 """
 query ListClients($organizationId: ID, $limit: Int, $after: ID) {
   clients(organizationId: $organizationId, limit: $limit, after: $after) {
