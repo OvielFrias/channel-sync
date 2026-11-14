@@ -323,9 +323,12 @@ export const typeDefs = /* GraphQL */ `
     # List and segment names (campaigns only), and /products/<handle> handles linked from the email.
     audiences: [String!]!
     linkHandles: [String!]!
-    # Guessed from the content; shown as suggestions until reviewed.
+    # Guessed from the content, or suggested by Claude; shown as suggestions until reviewed.
     suggestedFormat: String
     suggestedIntent: String
+    # rules or claude. suggestedProductIds holds Claude's products.
+    suggestedBy: String
+    suggestedProductIds: [String!]!
     # Approved by a user. productIds are Shopify product GIDs.
     format: String
     intent: String
@@ -333,6 +336,16 @@ export const typeDefs = /* GraphQL */ `
     reviewed: Boolean!
   }
   input EmailTagInput { format: String intent: String productIds: [String!]! }
+  "SUGGEST stores suggestions a user approves later. APPROVE saves the tags as approved."
+  enum EmailTagMode { SUGGEST APPROVE }
+  input EmailTagItem { activityId: ID! format: String intent: String productIds: [String!]! }
+  enum EmailTagStatus { SAVED REJECTED SKIPPED }
+  type EmailTagResult {
+    activityId: ID!
+    status: EmailTagStatus!
+    "Why the email was rejected or skipped."
+    reason: String
+  }
   type ShopifyProduct { id: ID! title: String! handle: String! }
   type EmailPerformance {
     integrationId: ID!
@@ -369,9 +382,13 @@ export const typeDefs = /* GraphQL */ `
     orders: String!
     recipients: String
     clicks: String
-    "Guessed from the content; shown as suggestions until reviewed."
+    "Guessed from the content, or suggested by Claude; shown as suggestions until reviewed."
     suggestedFormat: String
     suggestedIntent: String
+    "Who made the suggestions: rules (guessed from the content) or claude. Null when there are none."
+    suggestedBy: String
+    "Shopify product GIDs Claude suggested."
+    suggestedProductIds: [String!]!
     "Approved by a user. productIds are Shopify product GIDs."
     format: String
     intent: String
@@ -676,6 +693,11 @@ export const typeDefs = /* GraphQL */ `
     connectEmailPlatform(clientId: ID!, platform: String!, apiKey: String!): Integration!
     # Approves or changes the products and style of one email. Owners and admins only.
     tagEmailActivity(activityId: ID!, input: EmailTagInput!): Boolean!
+    """
+    Tags 1 to 50 emails. SUGGEST is open to anyone who can read the client and only to Claude; APPROVE is owners and
+    admins only. Emails a user has already approved are skipped. One result per item, in order.
+    """
+    tagEmailActivities(items: [EmailTagItem!]!, mode: EmailTagMode!): [EmailTagResult!]!
     syncMetaInsights(integrationId: ID!, isMock: Boolean, days: Int): Int!
     markNotificationRead(id: ID!, read: Boolean!): Notification!
     markAllNotificationsRead(filter: NotificationFilter): Int!

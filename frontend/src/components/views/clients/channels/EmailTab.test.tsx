@@ -23,7 +23,7 @@ vi.mock('@apollo/client/react', async () => {
 function email(id: string, name: string | null, revenue: string, orders: string, extra: Partial<EmailActivityStats> = {}): EmailActivityStats {
   return {
     id, name, revenue, orders, recipients: null, clicks: null, activityId: null, sentAt: null, audiences: [], linkHandles: [],
-    suggestedFormat: null, suggestedIntent: null, format: null, intent: null, productIds: [], reviewed: false, ...extra,
+    suggestedFormat: null, suggestedIntent: null, suggestedBy: null, suggestedProductIds: [], format: null, intent: null, productIds: [], reviewed: false, ...extra,
   };
 }
 
@@ -139,6 +139,25 @@ describe('EmailTab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
     expect(mockTag).toHaveBeenCalledWith({ variables: { activityId: 'act-1', input: {
       format: 'designed', intent: 'launch', productIds: ['gid://shopify/Product/1', 'gid://shopify/Product/2'],
+    } } });
+  });
+
+  it('marks Claude\'s suggestions and pre-fills Claude\'s products instead of the linked ones', async () => {
+    mockTag.mockResolvedValue({ data: { tagEmailActivity: true } });
+    accounts = [performance({ campaigns: [email('C1', 'October Sale', '900', '18', {
+      activityId: 'act-1', linkHandles: ['blue-mug'], suggestedBy: 'claude', suggestedFormat: 'plain-text', suggestedIntent: 'story',
+      suggestedProductIds: ['gid://shopify/Product/2'],
+    })] })];
+    render(<EmailTab clientId="client-1" />);
+    const [campaigns] = screen.getAllByRole('table');
+    expect(within(campaigns).getAllByRole('row')[1].textContent).toContain('Tea SetPlain textStorySuggested by Claude');
+    await userEvent.click(screen.getByRole('button', { name: 'October Sale' }));
+    expect(within(screen.getByRole('dialog', { name: 'October Sale' })).getByText(/^Suggested by Claude\./)).toBeInTheDocument();
+    expect(screen.getByLabelText('Tea Set')).toBeChecked();
+    expect(screen.getByLabelText('Blue Mug')).not.toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(mockTag).toHaveBeenCalledWith({ variables: { activityId: 'act-1', input: {
+      format: 'plain-text', intent: 'story', productIds: ['gid://shopify/Product/2'],
     } } });
   });
 

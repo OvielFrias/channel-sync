@@ -13,8 +13,8 @@ export const MCP_ROOT_FIELDS: Record<OperationTypeNode, ReadonlySet<string>> = {
     'clientEmailInsights', 'emailActivities', 'emailActivityText', 'emailActivityContent', 'emailTagOptions', 'clientShopifyProducts',
     'stockAlertRules', 'stockAlerts', 'shopifyInventory',
   ]),
-  // Claude has no writes yet.
-  mutation: new Set(),
+  // The only write: MCP/operations/TagEmails.graphql. Apollo's execute tool refuses mutations written by hand.
+  mutation: new Set(['tagEmailActivities']),
   subscription: new Set(),
 };
 

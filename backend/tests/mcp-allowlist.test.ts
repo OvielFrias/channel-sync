@@ -49,6 +49,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (!url.pathname.endsWith('/graphql.json')) throw new Error('Unexpected fetch ' + url);
   shopifyCalls++;
   const pageInfo = { hasNextPage: false, endCursor: null };
+  if (query.includes('query TagProducts')) return Response.json({ data: { nodes: [{ id: 'gid://shopify/Product/10' }] } });
   if (query.includes('query Products')) {
     return Response.json({ data: { products: { nodes: [{ id: 'gid://shopify/Product/10', title: 'Field Jacket', handle: 'field-jacket' }], pageInfo } } });
   }
@@ -118,21 +119,23 @@ const VARIABLES: Record<string, Record<string, unknown>> = {
   InvestigationQueue: { from: DAY, to: DAY },
   ListClients: {},
   ListEmails: { clientId: 'client-a' },
+  TagEmails: { mode: 'SUGGEST', items: [{ activityId: email.id, format: 'designed', intent: 'offer', productIds: ['gid://shopify/Product/10'] }] },
 };
 
-test('every tool in MCP/operations runs for a Claude token, and the query list is their root fields plus __typename, me and organizations', async () => {
+test('every tool in MCP/operations runs for a Claude token, and the lists are their root fields plus __typename, me and organizations', async () => {
   const files = readdirSync(operations).filter(name => name.endsWith('.graphql')).map(name => name.replace(/\.graphql$/, ''));
   assert.deepEqual(files.sort(), Object.keys(VARIABLES).sort(), 'add the new operation file to VARIABLES');
-  const selected = new Set<string>();
+  const selected = { query: new Set<string>(), mutation: new Set<string>() };
   for (const name of files) {
     const text = readFileSync(new URL(name + '.graphql', operations), 'utf8');
     for (const definition of parse(text).definitions) {
       assert.equal(definition.kind, Kind.OPERATION_DEFINITION, name);
       if (definition.kind !== Kind.OPERATION_DEFINITION) continue;
-      assert.equal(definition.operation, 'query', name);
+      // TagEmails is the one write.
+      assert.equal(definition.operation, name === 'TagEmails' ? 'mutation' : 'query', name);
       for (const selection of definition.selectionSet.selections) {
         assert.equal(selection.kind, Kind.FIELD, name);
-        if (selection.kind === Kind.FIELD) selected.add(selection.name.value);
+        if (selection.kind === Kind.FIELD) selected[definition.operation as 'query' | 'mutation'].add(selection.name.value);
       }
     }
     for (const userId of ['owner-a', 'analyst-a']) {
@@ -141,7 +144,8 @@ test('every tool in MCP/operations runs for a Claude token, and the query list i
       assert.ok(Object.values(result.data!).every(value => value !== null), `${name} as ${userId}`);
     }
   }
-  assert.deepEqual([...MCP_ROOT_FIELDS.query].sort(), [...selected, '__typename', 'me', 'organizations'].sort());
+  assert.deepEqual([...MCP_ROOT_FIELDS.query].sort(), [...selected.query, '__typename', 'me', 'organizations'].sort());
+  assert.deepEqual([...MCP_ROOT_FIELDS.mutation], [...selected.mutation]);
 
   const extras = await request('{ __typename me { id email } organizations { id name myRole } }', claude('analyst-a'));
   assert.deepEqual([extras.errors, extras.data], [undefined, {
@@ -149,10 +153,19 @@ test('every tool in MCP/operations runs for a Claude token, and the query list i
   }]);
 });
 
-test('every entry on the list is a real root field, and nothing is listed for mutations or subscriptions', () => {
+test('TagEmails passes the list for a Claude token and records the user and Claude on the email', async () => {
+  const text = readFileSync(new URL('TagEmails.graphql', operations), 'utf8');
+  const result = await request(text, claude('analyst-a'), { variables: VARIABLES.TagEmails });
+  assert.deepEqual([result.errors, result.data], [undefined, { tagEmailActivities: [{ activityId: email.id, status: 'SAVED', reason: null }] }]);
+  const row = await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } });
+  assert.deepEqual([row.suggestedBy, row.suggestedProductIds, row.taggedByUserId, row.taggedVia, row.reviewedAt],
+    ['claude', '["gid://shopify/Product/10"]', 'analyst-a', 'claude', null]);
+});
+
+test('every entry on the list is a real root field, tagEmailActivities is the only mutation, and no subscriptions', () => {
   for (const name of MCP_ROOT_FIELDS.query) assert.ok(name === '__typename' || name in queryFields, `${name} is not a Query field`);
   for (const name of MCP_ROOT_FIELDS.mutation) assert.ok(name in mutationFields, `${name} is not a Mutation field`);
-  assert.equal(MCP_ROOT_FIELDS.mutation.size, 0);
+  assert.deepEqual([...MCP_ROOT_FIELDS.mutation], ['tagEmailActivities']);
   assert.equal(MCP_ROOT_FIELDS.subscription.size, 0);
   assert.equal(schema.getSubscriptionType(), undefined);
 });
@@ -170,6 +183,8 @@ const REFUSED: Record<string, string[]> = {
   expenses: ['clientExpenses', 'addClientExpense', 'endClientExpense', 'replaceClientExpense'],
   'OAuth management': ['oauthAuthorizationRequest', 'connectedApps', 'approveOAuthAuthorization', 'denyOAuthAuthorization', 'revokeConnectedApp'],
   'stock-rule writes': ['upsertStockAlertRule', 'deleteStockAlertRule', 'runStockAlertCheck'],
+  // The app's editor; Claude tags through tagEmailActivities only.
+  'single email tag edits': ['tagEmailActivity'],
 };
 // The refusal points at the Meta or Shopify connector for the stats fields and for every meta* field.
 const HINT = /ask the Meta or Shopify connector/;
@@ -200,8 +215,9 @@ test('every Query and Mutation field off the list is refused before its resolver
       refused++;
     }
   }
-  // Every mutation, and every query that is not on the list.
-  assert.equal(refused, Object.keys(mutationFields).length + Object.keys(queryFields).length - (MCP_ROOT_FIELDS.query.size - 1));
+  // Every field that is not on the list. __typename is listed but is not a Query field.
+  assert.equal(refused, Object.keys(mutationFields).length - MCP_ROOT_FIELDS.mutation.size
+    + Object.keys(queryFields).length - (MCP_ROOT_FIELDS.query.size - 1));
   assertRefused(await request('mutation { __typename }', claude('owner-a')), 'FORBIDDEN', 'mutation __typename');
   assertRefused(await request('mutation { createOrganization(name: "Made by Claude") { id } }', claude('owner-a')), 'FORBIDDEN', 'createOrganization');
   assert.equal(await prisma.organization.count(), organizations);
