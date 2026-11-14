@@ -50,6 +50,8 @@
 
 # The frontend image proxies /graphql, /shopify and /meta to the backend itself.
 {$CHANNELSYNC_APP_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+
 	reverse_proxy frontend:80 {
 		transport http {
 			response_header_timeout 900s

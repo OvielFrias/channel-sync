@@ -50,6 +50,10 @@ services:
       <<: *mcp-urls
       MCP_PUBLIC_HOST: ${CHANNELSYNC_DOMAIN:-localhost}
       MCP_BIND_ADDRESS: 0.0.0.0
+    # It only proxies GraphQL, so these are generous. They stop a runaway from starving the app on the same host.
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
     restart: unless-stopped
 
   # Optional TLS proxy, enabled with COMPOSE_PROFILES=caddy. Skip it if you run your own proxy.
