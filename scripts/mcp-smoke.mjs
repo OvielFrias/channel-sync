@@ -3,7 +3,8 @@
 //   node scripts/mcp-smoke.mjs [http://127.0.0.1:8000/mcp] [http://127.0.0.1:4000]
 // The MCP URL must be the backend's MCP_PUBLIC_URL. Checks that /mcp refuses no token and an app
 // login token, signs in the way Claude does (register, PKCE, consent, token), then checks initialize,
-// the tool list, an execute call through to the backend, and the Origin allowlist. Prints no tokens.
+// the tool list, execute calls through to the backend (including `me`, which proves the token
+// reached it), and the Origin allowlist. Prints no tokens.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -107,6 +108,11 @@ for (const name of ['ListClients', 'InvestigationQueue', 'ClientOverview', 'Inve
 const executed = await call('tools/call', { name: 'execute', arguments: { query: '{ __typename }' } });
 assert.notEqual(executed.isError, true, JSON.stringify(executed));
 assert.match(JSON.stringify(executed.content), /Query/, 'execute did not reach the backend');
+
+// me is null unless the backend resolved a user from the bearer token Apollo forwarded.
+const whoami = await call('tools/call', { name: 'execute', arguments: { query: '{ me { email } }' } });
+assert.notEqual(whoami.isError, true, JSON.stringify(whoami));
+assert.ok(JSON.stringify(whoami.content).includes(email), 'execute { me } did not return the signed-in user');
 
 session = undefined;
 const foreign = await post(initializeRequest(), { origin: 'https://attacker.example' });
