@@ -36,7 +36,8 @@ export const stripInvisible = (text: string): string => text.replace(INVISIBLE, 
 
 const attribute = (attributes: string, name: string) => {
   const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attributes);
-  return match ? decode(match[1] ?? match[2]).replace(/\s+/g, ' ').trim() : '';
+  // Stripped before whitespace is collapsed, so an entity for U+FEFF (which counts as whitespace) is dropped, not turned into a space.
+  return match ? stripInvisible(decode(match[1] ?? match[2])).replace(/\s+/g, ' ').trim() : '';
 };
 
 /** Readable text, the distinct http and https links, and the Shopify product handles linked from an email's HTML. */
@@ -52,7 +53,7 @@ export function emailText(html: string): { text: string; links: string[]; produc
       return alt ? `[image: ${alt.replace(/&/g, '&amp;')}]` : '[image]';
     }
     if (tag === 'a' && !closing) {
-      const href = stripInvisible(attribute(attributes, 'href'));
+      const href = attribute(attributes, 'href');
       if (/^https?:\/\//i.test(href) && href.length <= MAX_HREF && links.size < MAX_LINKS) links.add(href);
     }
     return BLOCKS.has(tag) ? '\n' : '';
