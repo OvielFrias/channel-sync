@@ -5,6 +5,7 @@ import { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
 import { hashToken } from './auth.js';
 import { actor, badInput, boundedText, emailRe, forbidden, managedOrganization } from './access.js';
+import { revokeUserGrants } from './oauth-server.js';
 
 const INVITE_TTL_MS = 7 * 86_400_000;
 
@@ -194,6 +195,8 @@ export const organizationMutations = {
       if (existing.role === 'OWNER') await lastOwnerGuard(db, organization.id);
       await db.organizationMembership.delete({ where: key });
       await clearAssignments(db, args.userId, organization.id);
+      // Claude connections end with the membership; the user can connect again from what remains.
+      await revokeUserGrants(db, args.userId);
       return true;
     }),
 

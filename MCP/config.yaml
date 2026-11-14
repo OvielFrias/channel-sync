@@ -1,6 +1,6 @@
 # Apollo MCP Server config. ${env.NAME:-default} values come from the container environment.
-# No token is sent or forwarded yet, so /mcp is unauthenticated: there are no static headers and no
-# forward_headers. US-002 adds auth under `transport`. feature/mcp must not reach main before it does.
+# /mcp needs an access token from the backend's OAuth server (transport.auth below). Apollo checks it
+# and forwards it unchanged to GraphQL, which checks it again (backend/src/context.ts).
 endpoint: ${env.MCP_GRAPHQL_ENDPOINT:-http://backend:4000/}
 
 schema:
@@ -36,3 +36,15 @@ transport:
     allowed_origins:
       - https://claude.ai
       - https://claude.com
+  # No defaults: Apollo refuses to start without both, rather than accept tokens from a guessed issuer.
+  # MCP_ISSUER_URL must equal the backend's issuer byte for byte; MCP_PUBLIC_URL is the tokens' audience.
+  auth:
+    servers:
+      - ${env.MCP_ISSUER_URL}
+    issuers:
+      - ${env.MCP_ISSUER_URL}
+    audiences:
+      - ${env.MCP_PUBLIC_URL}
+    resource: ${env.MCP_PUBLIC_URL}
+    scopes:
+      - mcp

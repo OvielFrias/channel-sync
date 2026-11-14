@@ -11,6 +11,24 @@ export interface AuthPayload {
   user: User;
 }
 
+/** A pending MCP sign-in shown on the consent page. clientName is self-chosen, so unverified. */
+export interface OAuthAuthorizationRequest {
+  clientName: string;
+  redirectHost: string;
+  scopes: string[];
+  expiresAt: string;
+  consentToken: string;
+}
+
+/** An app (Claude) the user let act as them through MCP sign-in. */
+export interface ConnectedApp {
+  id: string;
+  clientName: string;
+  redirectHost: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
 export interface Client {
   id: string;
   /** Selected by GET_CLIENTS; mutation results leave it out. */

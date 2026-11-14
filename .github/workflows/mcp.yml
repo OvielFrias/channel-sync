@@ -1,7 +1,8 @@
 name: mcp
 
-# Checks the Apollo MCP Server setup: compose and Caddy configs (tests/self-host-config.sh), the image,
-# a live smoke test, and the commands restore and rollback-volume use to stop a profiled mcp container.
+# Checks the Apollo MCP Server setup: compose, Caddy and nginx configs (tests/self-host-config.sh), the
+# image, a live smoke test with Claude's sign-in, and the commands restore and rollback-volume use to
+# stop a profiled mcp container.
 on:
   pull_request:
 
@@ -13,6 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DATABASE_URL: file:/tmp/mcp-ci.db
+      # One issuer and audience for the backend and Apollo, as in the compose files.
+      MCP_ISSUER_URL: http://127.0.0.1:4000
+      MCP_PUBLIC_URL: http://127.0.0.1:8000/mcp
     steps:
       - uses: actions/checkout@v4
 
@@ -50,7 +54,8 @@ jobs:
 
       - name: Run the MCP server
         run: |
-          docker run -d --name mcp --network host -e MCP_GRAPHQL_ENDPOINT=http://127.0.0.1:4000/ channelsync-mcp:ci
+          docker run -d --name mcp --network host -e MCP_GRAPHQL_ENDPOINT=http://127.0.0.1:4000/ \
+            -e MCP_ISSUER_URL -e MCP_PUBLIC_URL channelsync-mcp:ci
           for attempt in $(seq 30); do
             if curl -s -o /dev/null http://127.0.0.1:8000/mcp; then exit 0; fi
             sleep 1
@@ -59,7 +64,19 @@ jobs:
           exit 1
 
       - name: Smoke test
-        run: node scripts/mcp-smoke.mjs http://127.0.0.1:8000/mcp
+        run: node scripts/mcp-smoke.mjs "$MCP_PUBLIC_URL" "$MCP_ISSUER_URL"
+
+      # The smoke test signed in and called a tool, so both logs saw real tokens. Neither may hold one.
+      - name: No tokens or Authorization headers in the backend and MCP server logs
+        run: |
+          docker logs mcp > /tmp/mcp.log 2>&1
+          for log in /tmp/mcp.log /tmp/backend.log; do
+            test -s "$log" || { echo "$log is empty"; exit 1; }
+            if grep -Eq 'eyJ[A-Za-z0-9_-]{20,}\.|[Bb]earer [A-Za-z0-9._~+/-]{20,}|[Aa]uthorization:' "$log"; then
+              echo "$log holds a token or an Authorization header"
+              exit 1
+            fi
+          done
 
       # A bare `compose down` leaves a profiled mcp container running, so restore and rollback-volume
       # stop it first (stop_mcp in scripts/production.sh). This runs the same commands.

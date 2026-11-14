@@ -5,6 +5,7 @@ import { ROUTES, settingsNavItems } from '@/lib/routes';
 import { replaceNavigate, useRoute } from '@/lib/router';
 import { Page } from '@/components/ui/page-layout';
 import { ConnectionsView } from './integrations/ConnectionsView';
+import { ConnectedApps } from './settings/ConnectedApps';
 import { MembersView } from './settings/MembersView';
 import { MetaAppView } from './settings/MetaAppView';
 import { PresentationView } from './settings/PresentationView';
@@ -13,6 +14,7 @@ const SECTION_COMPONENTS: Record<string, () => ReactNode> = {
   [ROUTES.connections]: () => <ConnectionsView />,
   [ROUTES.metaApp]: () => <MetaAppView />,
   [ROUTES.members]: () => <MembersView />,
+  [ROUTES.connectedApps]: () => <ConnectedApps />,
   [ROUTES.presentation]: () => <PresentationView />,
 };
 

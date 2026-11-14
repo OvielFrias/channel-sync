@@ -8,6 +8,7 @@ import { replaceNavigate, useRoute } from '@/lib/router';
 import { AppShell } from '@/components/AppShell';
 import { LoginPage } from '@/components/LoginPage';
 import { InvitePage } from '@/components/InvitePage';
+import { OAuthConsentView } from '@/components/views/OAuthConsentView';
 import { OverviewView } from '@/components/views/OverviewView';
 import { ClientAccountsView } from '@/components/views/ClientAccountsView';
 import { ClientDetailView } from '@/components/views/ClientDetailView';
@@ -119,6 +120,11 @@ export function ApplicationRouter() {
 
   if (status === 'unauthenticated' && isLoginPath(path)) {
     return <LoginPage />;
+  }
+
+  // Signed in only (everyone else was sent to log in first), and outside the app shell.
+  if (path === ROUTES.consent) {
+    return <OAuthConsentView />;
   }
 
   return (

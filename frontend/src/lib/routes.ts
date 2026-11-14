@@ -1,6 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import {
   BellRing,
+  Bot,
   KeyRound,
   LayoutDashboard,
   MonitorPlay,
@@ -24,6 +25,9 @@ export const ROUTES = {
   metaApp: '/settings/meta',
   presentation: '/settings/presentation',
   members: '/settings/members',
+  connectedApps: '/settings/connected-apps',
+  /** MCP sign-in: the backend sends the browser to /consent?request=<id>. */
+  consent: '/consent',
   /** Invite links: /invite#<token>. The token stays in the fragment, out of server logs. */
   invite: '/invite',
   /** Legacy alias; renders Settings → Connections. */
@@ -96,6 +100,12 @@ export const SETTINGS_NAV_ITEMS: NavItem[] = [
     href: ROUTES.members,
     match: (p) => p === ROUTES.members,
     managerOnly: true,
+  },
+  {
+    label: 'Connected apps',
+    icon: Bot,
+    href: ROUTES.connectedApps,
+    match: (p) => p === ROUTES.connectedApps,
   },
   {
     label: 'Presentation',
