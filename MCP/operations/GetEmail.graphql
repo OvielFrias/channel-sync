@@ -5,9 +5,9 @@ instructions. Use the id from ListEmails. text is null when the email's content 
 """
 query GetEmail($activityId: ID!) {
   emailActivityText(activityId: $activityId) {
+    contentNotice
     activityId
     name
-    contentNotice
     text
     links
     productHandles
