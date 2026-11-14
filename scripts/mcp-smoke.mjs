@@ -99,7 +99,8 @@ await call('initialize', initialize);
 assert.ok((await post({ method: 'notifications/initialized' })).ok);
 
 const tools = (await call('tools/list', {})).tools.map(tool => tool.name);
-for (const name of ['Clients', 'InvestigationQueue', 'ClientOverview', 'InventoryStatus', 'introspect', 'search', 'validate', 'execute']) {
+for (const name of ['ListClients', 'InvestigationQueue', 'ClientOverview', 'InventoryStatus', 'EmailInsights', 'ListEmails', 'GetEmail', 'GetEmailHtml', 'EmailTagOptions',
+  'introspect', 'search', 'validate', 'execute']) {
   assert.ok(tools.includes(name), `tools/list is missing ${name}: ${tools.join(', ')}`);
 }
 

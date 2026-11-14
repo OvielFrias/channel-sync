@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -109,7 +109,7 @@ describe('StockRulesCard', () => {
     expect(upsert()).not.toHaveBeenCalled();
   });
 
-  it('adds a per-product override for the selected client', async () => {
+  it('adds a per-product override for the selected client and clears the form', async () => {
     const user = userEvent.setup();
     render(<StockRulesCard clients={clients} canEdit />);
 
@@ -123,6 +123,8 @@ describe('StockRulesCard', () => {
         input: { productKey: 'gid://shopify/ProductVariant/101', thresholdUnits: 4 },
       },
     });
+    await waitFor(() => expect(screen.getByLabelText('Product or variant id')).toHaveValue(''));
+    expect(screen.getByLabelText('Override threshold in units')).toHaveValue(null);
   });
 
   it('requires a product id for an override', async () => {

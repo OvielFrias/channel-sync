@@ -3,7 +3,7 @@ Performance for one client over a date range: totals and previousTotals (the per
 just before it), a daily series in days, and the connected channels. Use it after InvestigationQueue
 flags a client, to see what moved and on which day.
 
-Get clientId from InvestigationQueue or Clients. Dates are YYYY-MM-DD, inclusive. Fails with
+Get clientId from InvestigationQueue or ListClients. Dates are YYYY-MM-DD, inclusive. Fails with
 FORBIDDEN if the user cannot see the client.
 
 channels lists each connected source with integrationId, platform (for example shopify or meta),
