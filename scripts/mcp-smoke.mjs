@@ -4,7 +4,8 @@
 // The MCP URL must be the backend's MCP_PUBLIC_URL. Checks that /mcp refuses no token and an app
 // login token, signs in the way Claude does (register, PKCE, consent, token), then checks initialize,
 // the tool list, execute calls through to the backend (including `me`, which proves the token
-// reached it), and the Origin allowlist. Prints no tokens.
+// reached it), the ListClients tool, that a field off the backend's allowlist is refused, that
+// execute refuses a mutation written by hand, and the Origin allowlist. Prints no tokens.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -25,7 +26,8 @@ function post(body, headers = {}) {
   });
 }
 
-async function call(method, params) {
+/** Sends one request and returns the JSON-RPC reply, whether it is a result or an error. */
+async function send(method, params) {
   const id = ++lastId;
   const response = await post({ id, method, params });
   const text = await response.text();
@@ -38,6 +40,11 @@ async function call(method, params) {
     : [JSON.parse(text)];
   const reply = messages.find(message => message.id === id);
   assert.ok(reply, `${method}: no reply in ${text}`);
+  return reply;
+}
+
+async function call(method, params) {
+  const reply = await send(method, params);
   assert.equal(reply.error, undefined, `${method}: ${JSON.stringify(reply.error)}`);
   return reply.result;
 }
@@ -113,6 +120,26 @@ assert.match(JSON.stringify(executed.content), /Query/, 'execute did not reach t
 const whoami = await call('tools/call', { name: 'execute', arguments: { query: '{ me { email } }' } });
 assert.notEqual(whoami.isError, true, JSON.stringify(whoami));
 assert.ok(JSON.stringify(whoami.content).includes(email), 'execute { me } did not return the signed-in user');
+
+const listed = await call('tools/call', { name: 'ListClients', arguments: {} });
+assert.notEqual(listed.isError, true, JSON.stringify(listed));
+assert.match(JSON.stringify(listed.content), /clients/, 'ListClients did not answer');
+
+// A field off the backend's allowlist is refused by the backend, and Claude is told which field.
+const offList = await call('tools/call', { name: 'execute', arguments: { query: '{ connectedApps { id } }' } });
+assert.match(JSON.stringify(offList), /Not available to Claude: connectedApps/, 'execute reached a field off the allowlist');
+
+// mutation_mode: explicit makes Apollo refuse a mutation written by hand. The backend would refuse it
+// too, with 'Not available to Claude', so that text here would mean Apollo passed the mutation on.
+const ORGANIZATIONS = '{ organizations { id name } }';
+const before = await graphql(ORGANIZATIONS, {}, appToken);
+const mutation = await send('tools/call', { name: 'execute', arguments: { query: 'mutation { createOrganization(name: "smoke") { id } }' } });
+const refusal = JSON.stringify(mutation.error ?? mutation.result);
+assert.ok(mutation.error || mutation.result.isError === true, `execute ran a mutation: ${refusal}`);
+assert.doesNotMatch(refusal, /Not available to Claude/, 'Apollo passed an ad hoc mutation on to the backend');
+const after = await graphql(ORGANIZATIONS, {}, appToken);
+assert.deepEqual(after, before, 'the refused mutation changed the organizations');
+assert.ok(!after.organizations.some(organization => organization.name === 'smoke'), 'the refused mutation created an organization');
 
 session = undefined;
 const foreign = await post(initializeRequest(), { origin: 'https://attacker.example' });
