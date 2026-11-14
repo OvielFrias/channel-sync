@@ -27,6 +27,13 @@ function decode(text: string): string {
   });
 }
 
+// Invisible padding, control characters (tab, line feed and carriage return stay: they are whitespace), bidi controls,
+// word joiners and the Unicode Tags block, which can carry text a reader cannot see. U+200D goes too, so joined
+// emoji (family, flags with a skin tone) fall apart into their parts.
+const INVISIBLE = /[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+/** The text without invisible and control code points. Applied to every piece of third-party text Claude reads. */
+export const stripInvisible = (text: string): string => text.replace(INVISIBLE, '');
+
 const attribute = (attributes: string, name: string) => {
   const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attributes);
   return match ? decode(match[1] ?? match[2]).replace(/\s+/g, ' ').trim() : '';
@@ -45,18 +52,16 @@ export function emailText(html: string): { text: string; links: string[]; produc
       return alt ? `[image: ${alt.replace(/&/g, '&amp;')}]` : '[image]';
     }
     if (tag === 'a' && !closing) {
-      const href = attribute(attributes, 'href');
+      const href = stripInvisible(attribute(attributes, 'href'));
       if (/^https?:\/\//i.test(href) && href.length <= MAX_HREF && links.size < MAX_LINKS) links.add(href);
     }
     return BLOCKS.has(tag) ? '\n' : '';
   });
-  const text = decode(marked)
-    // Invisible padding, control characters (tab and carriage return stay: they are whitespace) and bidi overrides.
-    .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u00ad\u034f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+  const text = stripInvisible(decode(marked))
     .split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
   return {
     // A cut must not leave half of a surrogate pair, which strict JSON parsers reject.
     text: text.length > MAX_TEXT ? text.slice(0, MAX_TEXT).replace(/[\ud800-\udbff]$/, '').trimEnd() + '\n[text cut]' : text,
-    links: [...links], productHandles: productHandles(visible).slice(0, MAX_LINKS),
+    links: [...links], productHandles: [...new Set(productHandles(visible).map(stripInvisible))].slice(0, MAX_LINKS),
   };
 }

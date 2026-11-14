@@ -49,6 +49,13 @@ for setting in 'MCP_ISSUER_URL: "?https://api\.example\.com"?' 'MCP_PUBLIC_URL: 
 done
 echo 'PASS: the backend and the MCP server get the same issuer and audience.'
 
+# The mcp service has memory, CPU and pid limits. Compose normalizes values (256m becomes bytes, numbers get quoted).
+mcp_service=$(printf '%s\n' "$rendered" | awk '/^  mcp:$/ {on = 1; next} /^  [^ ]/ {on = 0} on')
+for limit in 'mem_limit: "?(256m|268435456)"?' 'cpus: "?0?\.5"?' 'pids_limit: "?128"?'; do
+  printf '%s\n' "$mcp_service" | grep -qE "^    $limit\$" || { echo "FAIL: the mcp service does not set $limit" >&2; exit 1; }
+done
+echo 'PASS: the mcp service has memory, CPU and pid limits.'
+
 # The proxies, run for real. A stub backend answers every request with its path and the
 # X-Forwarded-For it received. Requests are sent from inside the stub's own container.
 docker network create "$NET" >/dev/null
@@ -104,6 +111,9 @@ for mode in single api split; do
   if [ "$mode" = split ]; then
     expect 'split mode app domain /graphql' "$(fetch http://web.test/graphql)" "/ $CLIENT"
     expect 'split mode app domain spoofed X-Forwarded-For' "$(fetch --header 'X-Forwarded-For: 198.51.100.9' http://web.test/graphql)" "/ $CLIENT"
+    # The app domain sends HSTS like the API domain does.
+    docker exec "cs-backend-$$" wget -S -T 5 -O /dev/null http://web.test/ 2>&1 | grep -qiF 'Strict-Transport-Security: max-age=31536000' \
+      || { echo 'FAIL: split mode app domain does not send Strict-Transport-Security' >&2; exit 1; }
   fi
   docker rm -f "cs-caddy-$$" >/dev/null
 done
