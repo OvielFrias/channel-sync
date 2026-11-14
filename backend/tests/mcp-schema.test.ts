@@ -28,8 +28,14 @@ test('each MCP operation is one named, documented operation that validates again
   }
 });
 
-test('MCP/config.yaml sends no static headers and sets mutation_mode explicitly', () => {
-  const config = readFileSync(new URL('config.yaml', mcp), 'utf8');
+// The same checks as scripts/mcp-auth-gate.sh, which the workflows run before a build or a deploy.
+test('MCP/config.yaml requires a token on /mcp, sends no static headers and sets mutation_mode explicitly', () => {
+  const config = readFileSync(new URL('config.yaml', mcp), 'utf8').replace(/^[ \t]*#.*\n/gm, '');
   assert.doesNotMatch(config, /^\s*headers\s*:/m);
   assert.match(config, /^overrides:\n(?:[ \t]+.*\n)*?[ \t]+mutation_mode: explicit$/m);
+  const auth = /^transport:\n(?:[ \t]+.*\n)*? {2}auth:\n((?: {4}.*(?:\n|$))+)/m.exec(config)?.[1];
+  assert.ok(auth, 'transport.auth is missing: /mcp would answer without a token');
+  for (const list of ['servers', 'audiences', 'scopes']) {
+    assert.match(auth, new RegExp(`^ {4}${list}:\\n {6}- \\S`, 'm'), `transport.auth.${list} needs at least one entry`);
+  }
 });
