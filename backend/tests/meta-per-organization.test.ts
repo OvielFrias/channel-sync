@@ -66,6 +66,19 @@ await prisma.integration.create({ data: {
 } });
 
 let requests: { path: string; auth: string | null }[] = [];
+test('Meta pagination cannot send a bearer token to another origin', async () => {
+  const { listMetaAdAccounts } = await import('../src/services/meta-insights.js');
+  const hosts: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    hosts.push(new URL(String(input)).hostname);
+    assert.equal(hosts.length, 1);
+    assert.equal(init?.redirect, 'error');
+    return Response.json({ data: [], paging: { next: 'https://example.invalid/page' } });
+  };
+  await assert.rejects(listMetaAdAccounts('org-b'), /Unexpected Meta API URL/);
+  assert.deepEqual(hosts, ['graph.facebook.com']);
+});
+
 beforeEach(() => {
   requests = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -173,6 +186,23 @@ test('an ANALYST cannot connect, reconnect, disconnect or read the connection', 
   assert.equal(await storedToken('org-a'), null);
   assert.equal(await storedToken('org-b'), TOKEN_B);
   assert.deepEqual((await request('{ metaConnection { connected } }', 'admin-a')).data.metaConnection, { connected: false });
+});
+
+test('a manager demoted during Meta verification cannot replace the organization token', async t => {
+  const where = { userId_organizationId: { userId: 'owner-b', organizationId: 'org-b' } };
+  const original = await storedToken('org-b');
+  const verify = t.mock.method(globalThis, 'fetch', async () => {
+    await prisma.organizationMembership.update({ where, data: { role: 'ANALYST' } });
+    return Response.json({ name: 'Test account' });
+  });
+  try {
+    const result = await request('mutation { connectMeta(accessToken:"replacement") { connected } }', 'owner-b');
+    assert.equal(verify.mock.callCount(), 1);
+    assert.equal(code(result), 'FORBIDDEN');
+    assert.equal(await storedToken('org-b'), original);
+  } finally {
+    await prisma.organizationMembership.update({ where, data: { role: 'OWNER' } });
+  }
 });
 
 test('the OAuth state is bound to its organization', async () => {

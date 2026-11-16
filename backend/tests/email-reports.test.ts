@@ -423,6 +423,18 @@ test('an Omnisend 429 is retried once, then fails without the key or a third req
   assert.equal(requests.length, 2);
 });
 
+test('Klaviyo pagination cannot send the key to another origin', async () => {
+  const hosts: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    hosts.push(new URL(String(input)).hostname);
+    assert.equal(hosts.length, 1);
+    assert.equal(init?.redirect, 'error');
+    return Response.json({ data: [], links: { next: 'https://example.invalid/page' } });
+  };
+  await assert.rejects(syncEmailReportsFor(klaviyo, 30), /Unexpected email provider URL/);
+  assert.deepEqual(hosts, ['a.klaviyo.com']);
+});
+
 test('a provider error that repeats the key is redacted', async () => {
   omnisendEchoesKey = true;
   await assert.rejects(syncEmailReportsFor(omnisend, 30), (error: Error) => {

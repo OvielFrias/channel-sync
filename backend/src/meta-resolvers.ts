@@ -188,7 +188,7 @@ export const metaMutations = {
     const organization = await managedOrganization(ctx, args.organizationId);
     const token = args.accessToken.trim();
     if (!token || token.length > 1000) return badInput('Paste the system user token');
-    const connection = await saveMetaToken(organization.id, token);
+    const connection = await saveMetaToken(ctx.userId!, organization.id, token);
     return { connected: true, name: connection.name, updatedAt: connection.updatedAt.toISOString(), expiresAt: null };
   },
 
