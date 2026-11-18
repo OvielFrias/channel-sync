@@ -470,7 +470,9 @@ Both services get the same issuer and audience from `compose.prod.yml`, by defau
 `MCP_OAUTH_SIGNING_KEY` in `.env.production`; without it, sign-in is off. Keys, settings and
 rotation are in [backend/docs/mcp-oauth-keys.md](backend/docs/mcp-oauth-keys.md). A Claude token
 reaches only the root fields listed in `backend/src/mcp-allowlist.ts`: the reads behind the tools in
-`MCP/operations`, plus `me` and `organizations`. It cannot run a mutation. `scripts/mcp-auth-gate.sh`
+`MCP/operations`, plus `me` and `organizations`. The only mutation it can run is `tagEmailActivities`
+(up to 50 emails per call): `SUGGEST` for anyone who can see the client, `APPROVE` for owners and admins
+only. Details are in the backend doc above. `scripts/mcp-auth-gate.sh`
 fails the `mcp`, `deploy` and `images` workflows if `MCP/config.yaml` loses `transport.auth`.
 
 Manual steps after the first deploy that includes the MCP server:
