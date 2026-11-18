@@ -108,6 +108,25 @@ describe('presentation mode', () => {
     expect(clients.data.clients.every((c: { __typename: string }) => c.__typename === 'Client')).toBe(true);
   });
 
+  it('shows the open stock alert in the notification center as one unread notification', async () => {
+    const [alert] = demoStockAlerts();
+    const result = await run(documents.GET_NOTIFICATIONS, { first: 25, filter: { includeDismissed: false } }, true);
+    const page = result.data.notifications;
+    expect(page.__typename).toBe('NotificationPage');
+    expect(page.pageInfo).toEqual({ __typename: 'NotificationPageInfo', hasNextPage: false, endCursor: alert!.id });
+    expect(page.edges).toHaveLength(1);
+    const { node } = page.edges[0];
+    expect(page.edges[0].__typename).toBe('NotificationEdge');
+    expect(node).toMatchObject({ __typename: 'Notification', id: alert!.id, read: false, dismissed: false });
+    expect(node.destination).toEqual({ __typename: 'NotificationDestination', clientId: alert!.clientId, path: `/clients/${alert!.clientId}` });
+    expect(result.data.notificationUnreadCount).toBe(1);
+
+    const other = await run(documents.GET_NOTIFICATIONS, { first: 25, filter: { clientId: demoClients[0].id, read: true } }, true);
+    expect(other.data.notifications.edges).toEqual([]);
+    expect(other.data.notificationUnreadCount).toBe(0);
+    expect(forwarded).toHaveLength(0);
+  });
+
   it('refuses an unknown query rather than forwarding it', async () => {
     const result = await run('query { somethingNew { id } }', {}, true);
     expect(forwarded).toHaveLength(0);

@@ -2,75 +2,29 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NotificationCenter } from './NotificationCenter';
-import { evaluateHealth, type ClientHealthItem } from '@/lib/client-health';
-import type { ClientOverviewTotals } from '@/types';
-
-const rulesState = vi.hoisted(() => ({
-  rules: { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 },
-}));
-
 vi.mock('@/context/AuthContext', () => ({
   useAuth: () => ({ isLoggedIn: true }),
 }));
 
-vi.mock('@/context/RulesContext', () => ({
-  useRules: () => rulesState,
+const apolloState = vi.hoisted(() => ({
+  data: {
+    notifications: { edges: [] },
+    notificationUnreadCount: 0,
+  } as { notifications: { edges: { node: import('@/types').Notification }[] }; notificationUnreadCount: number },
+  markRead: vi.fn(),
+  markAllRead: vi.fn(),
 }));
 
-let mockItems: ClientHealthItem[] = [];
-
-vi.mock('@/lib/use-clients-health', () => ({
-  useClientsHealth: () => ({ items: mockItems, stockAlerts: [] }),
+vi.mock('@apollo/client/react', () => ({
+  useQuery: () => ({ data: apolloState.data, loading: false, error: undefined }),
+  useMutation: (mutation: unknown) => [String(mutation).includes('MarkAll') ? apolloState.markAllRead : apolloState.markRead],
 }));
-
-function makeTotals(overrides: Partial<ClientOverviewTotals> = {}): ClientOverviewTotals {
-  return {
-    spend: 1000,
-    revenue: 3000,
-    orders: 50,
-    metaRevenue: 2500,
-    metaConversions: 40,
-    impressions: 10000,
-    clicks: 500,
-    sessions: 600,
-    mer: 3,
-    blendedCpa: 20,
-    aov: 60,
-    metaRoas: 2.5,
-    ctr: 5,
-    cpm: 100,
-    conversionRate: 0.08,
-    ...overrides,
-  };
-}
-
-function makeItem(
-  id: string,
-  name: string,
-  current: Partial<ClientOverviewTotals> = {},
-  previous: Partial<ClientOverviewTotals> = {},
-): ClientHealthItem {
-  const summary = {
-    clientId: id,
-    currency: 'USD',
-    mixedCurrency: false,
-    isMock: false,
-    hasShopify: true,
-    hasMeta: true,
-    lastDataAt: new Date().toISOString(),
-    totals: makeTotals(current),
-    previousTotals: makeTotals(previous),
-  };
-  return {
-    client: { id, name, reportingTimezone: 'UTC' },
-    summary,
-    health: evaluateHealth(summary, rulesState.rules),
-  };
-}
 
 describe('NotificationCenter', () => {
   beforeEach(() => {
-    mockItems = [];
+    apolloState.data = { notifications: { edges: [] }, notificationUnreadCount: 0 };
+    apolloState.markRead.mockReset();
+    apolloState.markAllRead.mockReset();
   });
 
   it('shows an empty state and links to the Alerts page when nothing is breached', async () => {
@@ -86,15 +40,38 @@ describe('NotificationCenter', () => {
     );
   });
 
-  it('lists the derived breach with the value, threshold and a client link', async () => {
-    mockItems = [
-      makeItem(
-        'c1',
-        'Beta Apparel',
-        { revenue: 1700, mer: 1.7 },
-        { revenue: 1700, mer: 1.7 },
-      ),
-    ];
+  it('lists persisted notifications and marks an unread item read when opened', async () => {
+    apolloState.data = {
+      notifications: {
+        edges: [{
+          node: {
+            id: 'n1',
+            clientId: 'c1',
+            clientName: 'Beta Apparel',
+            severity: 'WARNING',
+            title: 'MER below floor',
+            message: '1.70x vs 2.0x floor',
+            metricType: 'mer',
+            metricKey: 'mer',
+            subjectKey: null,
+            currentValue: null,
+            previousValue: null,
+            thresholdValue: null,
+            valueScale: 1,
+            currency: 'USD',
+            thresholdOperator: 'lt',
+            sourceAt: '2026-11-13T00:00:00Z',
+            createdAt: '2026-11-13T00:00:00Z',
+            resolvedAt: null,
+            read: false,
+            readAt: null,
+            dismissed: false,
+            destination: { clientId: 'c1', path: '/clients/c1' },
+          },
+        }],
+      },
+      notificationUnreadCount: 1,
+    };
     const user = userEvent.setup();
     render(<NotificationCenter />);
 
@@ -106,7 +83,8 @@ describe('NotificationCenter', () => {
     expect(alertLink).toHaveTextContent('1.70x vs 2.0x floor');
     expect(alertLink).toHaveAttribute('href', '/clients/c1');
 
-    await user.click(screen.getByRole('button', { name: /Mark all read/i }));
-    expect(screen.getByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    expect(alertLink).toHaveAttribute('href', '/clients/c1');
+    await user.click(alertLink);
+    expect(apolloState.markRead).toHaveBeenCalledWith({ variables: { id: 'n1', read: true } });
   });
 });
