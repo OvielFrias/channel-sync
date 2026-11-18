@@ -9,7 +9,7 @@ import {
   demoAllIntegrations, demoAlertRules, demoAppSettings, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoDatasets,
   demoIntegrations, demoInventory, demoJobs, demoMetaAdAccounts, demoMetaConnection, demoMetaDailyStats, demoMetaInsights,
   demoMetrics, demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup,
-  demoStockAlertRules, demoStockAlerts, demoUsers,
+  demoNotifications, demoStockAlertRules, demoStockAlerts, demoUsers,
 } from './demoData';
 
 export const DEMO_MODE_KEY = 'channelsync:presentation-mode';
@@ -60,6 +60,11 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   shopifyDailyStats: ['ShopifyDayStats', args => demoShopifyDailyStats(args.integrationId, args.from, args.to)],
   shopifyInventory: ['ShopifyInventoryPage', args => demoInventory(args.integrationId)],
   stockAlerts: ['Notification', args => demoStockAlerts(args.clientId ?? null)],
+  notifications: ['NotificationPage', args => {
+    const nodes = demoNotifications(args.filter).slice(0, args.first ?? 25);
+    return { edges: nodes.map(node => ({ cursor: node.id, node })), pageInfo: { hasNextPage: false, endCursor: nodes.at(-1)?.id ?? null } };
+  }],
+  notificationUnreadCount: ['Int', args => demoNotifications({ ...args.filter, read: false }).length],
   stockAlertRules: ['StockAlertRule', args => demoStockAlertRules(args.clientId)],
   // Claude connections belong to the presenter, so none are shown and none can be approved here.
   oauthAuthorizationRequest: ['OAuthAuthorizationRequest', () => null],
@@ -71,6 +76,9 @@ const NESTED: Record<string, Record<string, string>> = {
   ClientOverview: { ...TOTALS, days: 'ClientOverviewDay', channels: 'ClientChannelSummary' },
   ClientOverviewSummary: TOTALS,
   ShopifyInventoryPage: { items: 'ShopifyInventoryItem' },
+  NotificationPage: { edges: 'NotificationEdge', pageInfo: 'NotificationPageInfo' },
+  NotificationEdge: { node: 'Notification' },
+  Notification: { destination: 'NotificationDestination' },
 };
 
 /** Adds __typename the way a server would, so the Apollo cache stores sample objects like real ones. */
@@ -78,7 +86,9 @@ function withTypename(value: unknown, type: string): unknown {
   if (Array.isArray(value)) return value.map(item => withTypename(item, type));
   if (!value || typeof value !== 'object') return value;
   const tagged: Record<string, unknown> = { ...value, __typename: type };
-  for (const [field, nestedType] of Object.entries(NESTED[type] ?? {})) tagged[field] = withTypename(tagged[field], nestedType);
+  for (const [field, nestedType] of Object.entries(NESTED[type] ?? {})) {
+    if (field in tagged) tagged[field] = withTypename(tagged[field], nestedType);
+  }
   return tagged;
 }
 

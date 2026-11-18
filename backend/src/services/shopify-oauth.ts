@@ -66,12 +66,12 @@ export class ShopifyInstallError extends Error {
 }
 
 interface StoreApp {
-  credentialId: string;
+  registration: StoredCredential;
   clientId: string;
   clientSecret: string;
 }
 
-type StoredCredential = { id: string; clientId: string | null; encryptedClientSecret: string | null };
+type StoredCredential = { id: string; integrationId: string; clientId: string | null; encryptedClientSecret: string | null };
 
 // Per-store custom app when present, otherwise the platform app. A credential row
 // with both app fields null means the store uses the platform app.
@@ -136,7 +136,7 @@ async function resolveStoreApp(query: URLSearchParams): Promise<StoreApp> {
 function storeApp(credential: StoredCredential, shop: string): StoreApp {
   if (credential.clientId && credential.encryptedClientSecret) {
     return {
-      credentialId: credential.id,
+      registration: credential,
       clientId: credential.clientId,
       clientSecret: decryptSecret(credential.encryptedClientSecret),
     };
@@ -148,7 +148,7 @@ function storeApp(credential: StoredCredential, shop: string): StoreApp {
     throw new StoreNotRegisteredError('No platform Shopify app is configured for ' + shop);
   }
   return {
-    credentialId: credential.id,
+    registration: credential,
     clientId: process.env.SHOPIFY_APP_CLIENT_ID!.trim(),
     clientSecret: process.env.SHOPIFY_APP_CLIENT_SECRET!.trim(),
   };
@@ -249,6 +249,7 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
   }
 
   const response = await fetch(`https://${shop}/admin/oauth/access_token`, {
+    redirect: 'error',
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body: new URLSearchParams({ client_id: app.clientId, client_secret: app.clientSecret, code: query.get('code') ?? '' }),
@@ -260,12 +261,17 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
   const granted = new Set(scope.split(','));
   const missing = SHOPIFY_SCOPES.split(',').filter(read => !granted.has(read) && !granted.has(read.replace('read_', 'write_')));
   if (missing.length) throw new ShopifyInstallError('missing_scopes', 'Store did not grant ' + missing.join(', '));
-  const { integrationId } = await prisma.shopifyCredential.update({
-    where: { id: app.credentialId },
+  // An operator may disable the store or replace its app while Shopify responds.
+  const registration = app.registration;
+  const saved = await prisma.shopifyCredential.updateMany({
+    where: {
+      id: registration.id, clientId: registration.clientId, encryptedClientSecret: registration.encryptedClientSecret,
+      integration: { id: registration.integrationId, platform: 'shopify', sourceAccountId: shop, enabled: true },
+    },
     data: { encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope },
-    select: { integrationId: true },
   });
-  void startFirstSync([integrationId]);
+  if (!saved.count) throw new ShopifyInstallError('failed', 'Store registration changed during installation. Restart the connection.');
+  void startFirstSync([registration.integrationId]);
   return shop;
 }
 
