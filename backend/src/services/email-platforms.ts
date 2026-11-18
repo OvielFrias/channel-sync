@@ -26,7 +26,7 @@ function zoneOrUtc(zone: unknown): string {
 async function providerGet(platform: EmailPlatform, url: string, headers: Record<string, string>): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(url, { headers: { Accept: 'application/json', ...headers }, signal: AbortSignal.timeout(10_000) });
+    response = await fetch(url, { redirect: 'error', headers: { Accept: 'application/json', ...headers }, signal: AbortSignal.timeout(10_000) });
   } catch {
     return badInput(`Could not reach ${labels[platform]}. Try again in a moment.`);
   }

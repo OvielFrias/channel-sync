@@ -18,7 +18,7 @@ export async function revokeShopifyTokens(where: Prisma.IntegrationWhereInput) {
       // Only ever call a real store host, whatever the stored account ID says.
       if (!isValidShopDomain(shop)) throw new Error('not a myshopify.com domain');
       const response = await fetch(`https://${shop}/admin/api_permissions/current.json`, {
-        method: 'DELETE',
+        method: 'DELETE', redirect: 'error',
         headers: { 'X-Shopify-Access-Token': decryptSecret(shopifyCredential!.encryptedAccessToken!) },
         signal: AbortSignal.timeout(10_000),
       });

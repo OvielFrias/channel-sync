@@ -28,7 +28,7 @@ export async function createMetaState(userId: string, organizationId: string, no
  * Uses up a state and returns the organization it connects. Null unless it was issued, unexpired,
  * unused, and its user still manages that organization.
  */
-export async function consumeMetaState(state: string | null, now = Date.now()): Promise<string | null> {
+export async function consumeMetaState(state: string | null, now = Date.now()) {
   if (!state) return null;
   const row = await prisma.metaOAuthState.findUnique({ where: { stateHash: hashToken(state) } });
   if (!row) return null;
@@ -38,7 +38,7 @@ export async function consumeMetaState(state: string | null, now = Date.now()): 
   const manager = await prisma.organizationMembership.findFirst({
     where: { userId: row.userId, organizationId: row.organizationId, role: { in: ['OWNER', 'ADMIN'] } },
   });
-  return manager ? row.organizationId : null;
+  return manager ? { userId: row.userId, organizationId: row.organizationId } : null;
 }
 
 /** The Facebook login dialog URL for an organization manager to open. Needs the Meta app saved in Settings. */
@@ -56,12 +56,13 @@ interface TokenResponse { access_token?: string; expires_in?: number; error?: { 
 // Secrets and tokens go in the POST body so they never land in a URL or a log line.
 async function exchangeToken(params: Record<string, string>): Promise<{ token: string; expiresIn: number | null }> {
   const response = await fetch(`https://graph.facebook.com/${META_GRAPH_VERSION}/oauth/access_token`, {
+    redirect: 'error',
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body: new URLSearchParams(params), signal: AbortSignal.timeout(30_000),
   });
   const body = await response.json() as TokenResponse;
   if (!response.ok || body.error || !body.access_token) {
-    throw new Error('Meta token exchange failed: ' + (body.error?.message ?? 'HTTP ' + response.status));
+    throw new Error('Meta token exchange failed with HTTP ' + response.status);
   }
   return { token: body.access_token, expiresIn: body.expires_in ?? null };
 }
@@ -77,8 +78,8 @@ export async function completeMetaOAuth(query: URLSearchParams): Promise<string>
   const settings = `${base}/settings/connections`;
   const fail = (reason: 'state' | 'denied' | 'exchange') => `${settings}?meta=error&reason=${reason}`;
 
-  const organizationId = await consumeMetaState(query.get('state'));
-  if (!organizationId) return fail('state');
+  const initiator = await consumeMetaState(query.get('state'));
+  if (!initiator) return fail('state');
   const code = query.get('code');
   if (query.get('error') || !code) return fail('denied');
   try {
@@ -89,7 +90,7 @@ export async function completeMetaOAuth(query: URLSearchParams): Promise<string>
     const long = await exchangeToken({
       grant_type: 'fb_exchange_token', client_id: appId, client_secret: appSecret, fb_exchange_token: short.token,
     });
-    await saveMetaToken(organizationId, long.token, long.expiresIn ? new Date(Date.now() + long.expiresIn * 1000) : null);
+    await saveMetaToken(initiator.userId, initiator.organizationId, long.token, long.expiresIn ? new Date(Date.now() + long.expiresIn * 1000) : null);
     return `${settings}?meta=connected`;
   } catch (error) {
     console.error('Meta OAuth callback failed:', error);

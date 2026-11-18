@@ -28,6 +28,7 @@ import { useClientsHealth } from '@/lib/use-clients-health';
 import { cn } from '@/lib/utils';
 import { AuthDialog } from '@/components/AuthModal';
 import { NotificationCenter } from '@/components/NotificationCenter';
+import { GettingStartedPrompt } from '@/components/GettingStartedPrompt';
 import { OrganizationPicker } from '@/components/OrganizationPicker';
 import { PresentationBanner } from '@/components/PresentationBanner';
 import { Button } from '@/components/ui/button';
@@ -450,6 +451,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <MobileTopBar />
         <PresentationBanner />
         <main className="min-w-0 flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:flex lg:min-h-0 lg:flex-col lg:overflow-y-auto lg:pb-0">
+          <GettingStartedPrompt />
           {children}
         </main>
       </div>

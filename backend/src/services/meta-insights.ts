@@ -1,5 +1,5 @@
 import { prisma } from '../prisma.js';
-import { badInput, timezone } from '../access.js';
+import { badInput, managedOrganization, timezone } from '../access.js';
 import { startFirstSync } from '../sync-scheduler.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 import type { MetaDayValues } from './meta-metric-mapping.js';
@@ -24,9 +24,12 @@ function graphUrl(path: string, params: Record<string, string>): URL {
 
 // The token travels in a header so it never lands in a URL or a log line.
 async function graphGet<T>(url: URL | string, token: string): Promise<T> {
-  const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(30_000) });
+  const target = new URL(url);
+  if (target.origin !== 'https://graph.facebook.com') throw new Error('Unexpected Meta API URL');
+  target.searchParams.delete('access_token');
+  const response = await fetch(target, { headers: { Authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(30_000) });
   const body = await response.json() as T & { error?: { message: string } };
-  if (!response.ok || body.error) throw new Error('Meta request failed: ' + (body.error?.message ?? 'HTTP ' + response.status));
+  if (!response.ok || body.error) throw new Error('Meta request failed: ' + (body.error?.message?.replaceAll(token, '[redacted]') ?? 'HTTP ' + response.status));
   return body;
 }
 
@@ -79,12 +82,16 @@ export async function fetchDailyInsights(integrationId: string, since: string, u
  * Checks an organization's token with Meta, then stores it encrypted, replacing its earlier one.
  * `expiresAt` is null for system user tokens, which do not expire.
  */
-export async function saveMetaToken(organizationId: string, accessToken: string, expiresAt: Date | null = null) {
+export async function saveMetaToken(userId: string, organizationId: string, accessToken: string, expiresAt: Date | null = null) {
   const { name } = await graphGet<{ name: string }>(graphUrl('me', { fields: 'name' }), accessToken);
   const data = { encryptedAccessToken: encryptSecret(accessToken), name, expiresAt };
-  const connection = await prisma.metaConnection.upsert({
-    where: { organizationId }, create: { organizationId, ...data }, update: data,
-    select: { name: true, updatedAt: true, expiresAt: true },
+  const connection = await prisma.$transaction(async db => {
+    // Membership may have changed while Meta verified the token.
+    await managedOrganization({ userId }, organizationId, db);
+    return db.metaConnection.upsert({
+      where: { organizationId }, create: { organizationId, ...data }, update: data,
+      select: { name: true, updatedAt: true, expiresAt: true },
+    });
   });
   // Ad accounts linked before this token was saved sync now, not at the next daily run.
   const linked = await prisma.integration.findMany({

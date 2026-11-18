@@ -1,5 +1,6 @@
 import { prisma } from '../prisma.js';
 import { decryptSecret } from './secret-box.js';
+import { isValidShopDomain } from './shopify-oauth.js';
 
 // Pin the Admin API version so Shopify schema changes arrive only when we bump it.
 const SHOPIFY_API_VERSION = '2026-10';
@@ -49,8 +50,9 @@ export async function shopifyGraphql<T>(integrationId: string, query: string, va
   const encryptedToken = integration.shopifyCredential?.encryptedAccessToken;
   if (!encryptedToken) throw new Error('Shopify store is not connected yet: finish the app install first');
 
+  if (!isValidShopDomain(integration.sourceAccountId)) throw new Error('Invalid Shopify store domain');
   const response = await fetch(`https://${integration.sourceAccountId}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
-    method: 'POST',
+    method: 'POST', redirect: 'error',
     headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': decryptSecret(encryptedToken) },
     body: JSON.stringify({ query, variables }),
     signal: AbortSignal.timeout(30_000),

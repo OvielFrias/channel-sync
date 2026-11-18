@@ -48,7 +48,7 @@ async function errorDetail(response: Response, apiKey: string): Promise<string> 
   try {
     const body = await response.json() as { errors?: { detail?: string; title?: string }[]; error?: string };
     const text = body.errors?.[0]?.detail ?? body.errors?.[0]?.title ?? body.error;
-    return typeof text === 'string' && text ? ': ' + text.slice(0, 200).replaceAll(apiKey, '[redacted]') : '';
+    return typeof text === 'string' && text ? ': ' + text.replaceAll(apiKey, '[redacted]').slice(0, 200) : '';
   } catch {
     return '';
   }
@@ -58,11 +58,15 @@ async function errorDetail(response: Response, apiKey: string): Promise<string> 
 async function providerRequest<T>(platform: EmailPlatform, apiKey: string, url: string, init: {
   method?: 'GET' | 'POST'; headers: Record<string, string>; body?: unknown; retries: number;
 }): Promise<T> {
-  const where = `${labels[platform]} ${init.method ?? 'GET'} ${new URL(url).pathname}`;
+  const target = new URL(url);
+  const origin = platform === 'klaviyo' ? 'https://a.klaviyo.com' : 'https://api.omnisend.com';
+  if (target.origin !== origin) throw new Error('Unexpected email provider URL');
+  const where = `${labels[platform]} ${init.method ?? 'GET'} ${target.pathname}`;
   for (let attempt = 0; ; attempt++) {
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await fetch(target, {
+        redirect: 'error',
         method: init.method ?? 'GET', headers: init.headers,
         body: init.body === undefined ? undefined : JSON.stringify(init.body), signal: AbortSignal.timeout(30_000),
       });
