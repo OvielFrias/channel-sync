@@ -19,6 +19,13 @@ function currentTags(row: EmailActivityStats, products: ShopifyProduct[]) {
   return { format: row.suggestedFormat, intent: row.suggestedIntent, productIds, suggested: true, byClaude };
 }
 
+/** Who approved a reviewed email's tags, and whether through Claude. Null when the email is unreviewed or it was not recorded. */
+function approvedBy(row: EmailActivityStats) {
+  if (!row.reviewed || !row.taggedVia) return null;
+  const person = row.taggedBy ?? 'a removed user';
+  return row.taggedVia === 'claude' ? `Approved by Claude (on behalf of ${person})` : `Approved by ${person}`;
+}
+
 /** The email as it was read during the sync. The frame is sandboxed, so nothing in the email can run. */
 function EmailPreview({ activityId, name }: { activityId: string; name: string }) {
   const { data, loading, error } = useQuery<{ emailActivityContent: string | null }>(GET_EMAIL_ACTIVITY_CONTENT, {
@@ -58,6 +65,7 @@ export function EmailTags({ row, products }: { row: EmailActivityStats; products
 /** The email's name, which opens the email in a modal next to an editor for its products and style. */
 export function EmailTagEditor({ row, products }: { row: EmailActivityStats; products: ShopifyProduct[] }) {
   const tags = currentTags(row, products);
+  const approval = approvedBy(row);
   const [open, setOpen] = useState(false);
   const [format, setFormat] = useState(tags.format ?? '');
   const [intent, setIntent] = useState(tags.intent ?? '');
@@ -104,6 +112,7 @@ export function EmailTagEditor({ row, products }: { row: EmailActivityStats; pro
             <DialogTitle>{name}</DialogTitle>
             <DialogDescription>
               {tags.byClaude && 'Suggested by Claude. '}
+              {approval && `${approval}. `}
               {tags.suggested ? 'Check the suggested tags against the email, then approve or change them.' : 'Change this email\'s tags.'}
             </DialogDescription>
           </DialogHeader>

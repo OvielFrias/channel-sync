@@ -898,16 +898,86 @@ test('Claude suggests for anyone who can read the client, approves for owners an
   assert.deepEqual({ ...approved, reviewedAt: null }, { ...before, format: 'plain-text', intent: 'launch', productIds: JSON.stringify([KETTLE]),
     taggedByUserId: 'owner-a' });
 
-  // One line per call: who, the mode and the counts, and nothing from the emails.
+  // A line per client: who, the mode, the client and the email ids; emails the caller cannot see are only counted.
   const lines = log.mock.calls.map(call => String(call.arguments[0]));
   assert.deepEqual(lines, [
-    'Claude tagged emails: user analyst-a, mode SUGGEST, saved 2, rejected 0, skipped 0',
-    'Claude tagged emails: user analyst-a, mode APPROVE, saved 0, rejected 1, skipped 0',
-    'Claude tagged emails: user owner-b, mode SUGGEST, saved 0, rejected 1, skipped 0',
-    'Claude tagged emails: user owner-b, mode APPROVE, saved 0, rejected 1, skipped 0',
-    'Claude tagged emails: user owner-a, mode SUGGEST, saved 0, rejected 1, skipped 0',
-    'Claude tagged emails: user owner-a, mode APPROVE, saved 1, rejected 0, skipped 0',
+    `Claude tagged emails: user analyst-a, mode SUGGEST, client client-tag, saved [${a}, ${b}], rejected [], skipped []`,
+    'Claude tagged emails: user analyst-a, mode APPROVE, unavailable emails rejected 1',
+    'Claude tagged emails: user owner-b, mode SUGGEST, unavailable emails rejected 1',
+    'Claude tagged emails: user owner-b, mode APPROVE, unavailable emails rejected 1',
+    'Claude tagged emails: user owner-a, mode SUGGEST, unavailable emails rejected 1',
+    `Claude tagged emails: user owner-a, mode APPROVE, client client-tag, saved [${a}], rejected [], skipped []`,
   ]);
+});
+
+test('the log line for a Claude batch names each client and its email ids, and nothing from the emails or the caller\'s text', async t => {
+  await taggingSetup();
+  tagStore();
+  const log = t.mock.method(console, 'log', () => {});
+  const [saves, empty, approved, hidden] = [await newEmail(), await newEmail(), await newEmail(), await newEmail('int-hidden-mail')];
+  await prisma.emailActivity.updateMany({ where: { id: { in: [saves, empty, approved, hidden] } }, data: { name: 'Secret sale', contentHtml: '<p>Secret text</p>' } });
+  assert.equal((await request(TAG, 'owner-a', { id: approved, input: { format: 'designed', productIds: [] } })).data.tagEmailActivity, true);
+  const result = await tagMany('owner-a', 'SUGGEST', [
+    { activityId: saves, format: 'designed', productIds: [MUG] }, { activityId: empty, productIds: [] },
+    { activityId: hidden, intent: 'story', productIds: [] }, { activityId: approved, intent: 'story', productIds: [] },
+    { activityId: 'made-up\nid', intent: 'story', productIds: [] },
+  ]);
+  assert.equal(result.errors, undefined);
+  assert.deepEqual(log.mock.calls.map(call => String(call.arguments[0])), [
+    `Claude tagged emails: user owner-a, mode SUGGEST, client client-tag, saved [${saves}], rejected [${empty}], skipped [${approved}]`,
+    `Claude tagged emails: user owner-a, mode SUGGEST, client client-hidden, saved [${hidden}], rejected [], skipped []`,
+    'Claude tagged emails: user owner-a, mode SUGGEST, unavailable emails rejected 1',
+  ]);
+});
+
+test('an APPROVE or SUGGEST item with no format, intent or products is rejected and writes nothing', async () => {
+  await taggingSetup();
+  const asked = tagStore();
+  const [approve, suggest, kept] = [await newEmail(), await newEmail(), await newEmail()];
+  // The nightly rule guess on one email, which an empty suggestion must not replace.
+  await prisma.emailActivity.update({ where: { id: suggest }, data: { suggestedFormat: 'designed', suggestedIntent: 'offer', suggestedBy: 'rules' } });
+  const [approveBefore, suggestBefore] = [await tagsOf(approve), await tagsOf(suggest)];
+  const empty = { status: 'REJECTED', reason: 'Give a format, an intent or at least one product' };
+  assert.deepEqual((await tagMany('owner-a', 'APPROVE', [{ activityId: approve, productIds: [] }, { activityId: kept, intent: 'story', productIds: [] }]))
+    .data.tagEmailActivities, [{ activityId: approve, ...empty }, saved(kept)]);
+  assert.deepEqual((await tagMany('analyst-a', 'SUGGEST', [{ activityId: suggest, format: null, intent: null, productIds: [] }]))
+    .data.tagEmailActivities, [{ activityId: suggest, ...empty }]);
+  // The same from an app login's batch: only the app's single-email editor may clear an email's tags.
+  assert.deepEqual((await tagMany('owner-a', 'APPROVE', [{ activityId: approve, productIds: [] }], 'app')).data.tagEmailActivities,
+    [{ activityId: approve, ...empty }]);
+  assert.deepEqual([await tagsOf(approve), await tagsOf(suggest)], [approveBefore, suggestBefore]);
+  assert.deepEqual(asked, []);
+  assert.equal((await request(TAG, 'owner-a', { id: approve, input: { productIds: [] } })).data.tagEmailActivity, true);
+  assert.ok((await tagsOf(approve)).reviewedAt);
+});
+
+test('the Email tab and ListEmails show who approved and whether through Claude; a person\'s later edit shows the person', async () => {
+  await taggingSetup();
+  tagStore();
+  const email = await newEmail();
+  const TAB = `query($c: ID!) { clientEmailPerformance(clientId: $c) { campaigns { activityId reviewed taggedVia taggedBy } } }`;
+  const audit = async (user: string) => {
+    const tab = (await request(TAB, user, { c: 'client-tag' })).data.clientEmailPerformance;
+    const row = tab.flatMap((account: { campaigns: { activityId: string }[] }) => account.campaigns).find((r: { activityId: string }) => r.activityId === email);
+    const listed = (await request('query($c: ID!) { emailActivities(clientId: $c, first: 100) { items { id reviewed taggedVia taggedBy } } }',
+      user, { c: 'client-tag' }, MCP)).data.emailActivities.items.find((r: { id: string }) => r.id === email);
+    const pick = (r: Record<string, unknown>) => ({ reviewed: r.reviewed, taggedVia: r.taggedVia, taggedBy: r.taggedBy });
+    assert.deepEqual(pick(listed), pick(row), user);
+    return pick(row);
+  };
+  // The tab lists only emails with stored metrics, so give this one a window row.
+  await prisma.emailActivity.update({ where: { id: email }, data: { sourceId: 'audit-1' } });
+  await prisma.metric.create({ data: { integrationId: 'int-tag-mail', metricKey: 'email_revenue', granularity: 'window',
+    attributionKey: 'campaign:audit-1', sourceKey: 'window:30d', periodStart: new Date('2026-10-01T00:00:00Z'),
+    periodEnd: new Date('2026-10-31T00:00:00Z'), valueScaled: 10n, scale: 0, unit: 'currency', isMock: false } });
+  assert.deepEqual(await audit('analyst-a'), { reviewed: false, taggedVia: null, taggedBy: null });
+
+  assert.deepEqual((await tagMany('owner-a', 'APPROVE', [{ activityId: email, format: 'designed', productIds: [MUG] }])).data.tagEmailActivities, [saved(email)]);
+  assert.deepEqual(await audit('analyst-a'), { reviewed: true, taggedVia: 'claude', taggedBy: 'owner-a@example.test' });
+  assert.equal((await request(TAG, 'owner-a', { id: email, input: { format: 'plain-text', productIds: [] } })).data.tagEmailActivity, true);
+  assert.deepEqual(await audit('analyst-a'), { reviewed: true, taggedVia: 'app', taggedBy: 'owner-a@example.test' });
+  // Readable only where the email is.
+  assert.equal((await request(TAB, 'owner-b', { c: 'client-tag' })).errors[0].extensions.code, 'FORBIDDEN');
 });
 
 test('invalid values, foreign products and emails the caller cannot see reject only those emails', async () => {
@@ -988,7 +1058,9 @@ test('the nightly rule guess never overwrites a Claude suggestion, and still rep
   const claude = { suggestedFormat: 'plain-text', suggestedIntent: 'story', suggestedProductIds: JSON.stringify([MUG]), suggestedBy: 'claude' };
   await prisma.emailActivity.update({ where: where('C1'), data: claude });
   await prisma.emailActivity.update({ where: where('F2'), data: { suggestedFormat: 'stale', suggestedIntent: 'stale', suggestedBy: 'rules' } });
-  await prisma.emailActivity.update({ where: where('F1'), data: { suggestedFormat: null, suggestedIntent: null, suggestedBy: null } });
+  const f1 = await prisma.emailActivity.update({ where: where('F1'), data: { suggestedFormat: null, suggestedIntent: null, suggestedBy: null } });
+  // Claude leaves F1 empty: the batch rejects that, so the rule guess below still fills it.
+  assert.equal((await tagMany('owner-a', 'SUGGEST', [{ activityId: f1.id, productIds: [] }])).data.tagEmailActivities[0].status, 'REJECTED');
   // Read every email's content again, which is when the rule guess runs.
   await prisma.emailActivity.updateMany({ where: { integrationId: klaviyo.id }, data: { contentCheckedAt: null } });
   await syncEmailReportsFor(klaviyo, 30);

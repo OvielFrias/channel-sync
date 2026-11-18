@@ -445,6 +445,8 @@ type EmailActivityStats {
   intent: String
   productIds: [String!]!
   reviewed: Boolean!
+  taggedVia: String
+  taggedBy: String
 }
 
 input EmailTagInput {
@@ -551,6 +553,16 @@ type EmailActivity {
 
   """True once a user has approved or changed the tags."""
   reviewed: Boolean!
+
+  """
+  How the last tag write was made: app or claude. On a reviewed email that is the approval. Null before the first write.
+  """
+  taggedVia: String
+
+  """
+  The email address of the user who made the last tag write, through the app or through Claude.
+  """
+  taggedBy: String
 }
 
 type EmailActivityPage {

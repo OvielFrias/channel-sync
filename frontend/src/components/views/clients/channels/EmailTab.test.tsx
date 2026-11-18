@@ -23,7 +23,8 @@ vi.mock('@apollo/client/react', async () => {
 function email(id: string, name: string | null, revenue: string, orders: string, extra: Partial<EmailActivityStats> = {}): EmailActivityStats {
   return {
     id, name, revenue, orders, recipients: null, clicks: null, activityId: null, sentAt: null, audiences: [], linkHandles: [],
-    suggestedFormat: null, suggestedIntent: null, suggestedBy: null, suggestedProductIds: [], format: null, intent: null, productIds: [], reviewed: false, ...extra,
+    suggestedFormat: null, suggestedIntent: null, suggestedBy: null, suggestedProductIds: [], format: null, intent: null, productIds: [], reviewed: false,
+    taggedVia: null, taggedBy: null, ...extra,
   };
 }
 
@@ -159,6 +160,34 @@ describe('EmailTab', () => {
     expect(mockTag).toHaveBeenCalledWith({ variables: { activityId: 'act-1', input: {
       format: 'plain-text', intent: 'story', productIds: ['gid://shopify/Product/2'],
     } } });
+  });
+
+  it('says who approved an email and whether through Claude; a person\'s later edit shows the person', async () => {
+    const approved = (extra: Partial<EmailActivityStats>) => [performance({ campaigns: [], automations: [email('F1', 'Welcome', '500.5', '10', {
+      activityId: 'act-2', format: 'plain-text', intent: 'story', reviewed: true, ...extra,
+    })] })];
+    const description = async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Welcome' }));
+      return within(screen.getByRole('dialog', { name: 'Welcome' })).getByText(/Change this email's tags\./).textContent;
+    };
+
+    accounts = approved({ taggedVia: 'claude', taggedBy: 'owner@example.test' });
+    const { unmount } = render(<EmailTab clientId="client-1" />);
+    expect(await description()).toBe('Approved by Claude (on behalf of owner@example.test). Change this email\'s tags.');
+    unmount();
+
+    accounts = approved({ taggedVia: 'app', taggedBy: 'owner@example.test' });
+    const second = render(<EmailTab clientId="client-1" />);
+    expect(await description()).toBe('Approved by owner@example.test. Change this email\'s tags.');
+    second.unmount();
+
+    // A Claude suggestion that nobody has approved yet is still only a suggestion.
+    accounts = [performance({ campaigns: [], automations: [email('F1', 'Welcome', '500.5', '10', {
+      activityId: 'act-2', suggestedBy: 'claude', suggestedFormat: 'designed', taggedVia: 'claude', taggedBy: 'owner@example.test',
+    })] })];
+    render(<EmailTab clientId="client-1" />);
+    await userEvent.click(screen.getByRole('button', { name: 'Welcome' }));
+    expect(within(screen.getByRole('dialog', { name: 'Welcome' })).queryByText(/Approved by/)).not.toBeInTheDocument();
   });
 
   it('groups emails in the insights by approved tags only', async () => {
