@@ -96,7 +96,7 @@ and exchange, the exchange fails and Claude starts the sign-in again.
 
 `src/mcp-allowlist.ts` lists the root fields a Claude token may select, by operation type. The query
 list is the fields the tools in `MCP/operations` select, plus `__typename`, `me` and `organizations`.
-The mutation list is empty. Every other root field answers `FORBIDDEN` (HTTP 403) before any resolver
+The mutation list holds one field, `tagEmailActivities`. Every other root field answers `FORBIDDEN` (HTTP 403) before any resolver
 runs, and the message names the field. A field added to the schema later is refused until it is added
 to the list. `__schema` and `__type` are refused too: Apollo's introspect and search tools read
 `MCP/schema.graphql`, not the backend.
@@ -104,6 +104,32 @@ to the list. `__schema` and `__type` are refused too: Apollo's introspect and se
 For Claude tokens only, a request may select at most 10 root fields (aliases count) and go at most 6
 levels deep; more answers `BAD_USER_INPUT` (HTTP 400). An answer over 1 MB is replaced with a
 `RESPONSE_TOO_LARGE` error. App logins are not affected by the list or the limits.
+
+### The one mutation: `tagEmailActivities`
+
+It is the only write a Claude token can make, and the only mutation in `MCP/operations`
+(`TagEmails.graphql`). Apollo's execute tool refuses a mutation written by hand. It takes `items` and a
+`mode`, and returns one result per email: `SAVED`, `REJECTED` with a reason, or `SKIPPED`.
+
+- **Item cap.** 1 to 50 emails per call, each `activityId` at most once. A call outside that range answers
+  `BAD_USER_INPUT`. One rejected email does not stop the others.
+- **Mode `SUGGEST`.** Open to anyone who can see the client (the same access as reading it). It stores
+  `suggestedFormat`, `suggestedIntent` and `suggestedProductIds` with `suggestedBy` set to `claude`, and
+  does not change the approved tags. A person approves it in the app's tag editor. Only a Claude token
+  may use `SUGGEST`; the app refuses it.
+- **Mode `APPROVE`.** Owners and admins of the client's organization only. It saves the tags as approved
+  and sets `reviewedAt`. For anyone else the emails come back `REJECTED`, as if they did not exist.
+- **Approved emails are never overwritten.** An email a person has already approved is `SKIPPED`. Only the
+  app's tag editor replaces approved tags.
+- **Fixed lists.** `format` is `plain-text` or `designed`. `intent` is `offer`, `launch`, `educational`,
+  `story` or `social-proof`. Any other value is `REJECTED`. Either may be left empty.
+- **Products.** At most 50 `productIds` per email, each a Shopify product GID
+  (`gid://shopify/Product/<number>`). Ids not already on the email are checked against the client's
+  connected, enabled Shopify stores. An unknown id is `REJECTED`; if Shopify cannot be reached, the email
+  is `REJECTED` and the edit can be retried.
+- **Audit columns.** Every write sets `taggedByUserId` to the signed-in user and `taggedVia` to `claude`
+  (`app` for the app's editor) on the email activity. The backend also logs one line per Claude call with
+  the user id, the mode, and the counts saved, rejected and skipped.
 
 Org and role access still applies to every allowed field, through `actor()`, exactly as for an app login.
 
