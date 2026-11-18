@@ -275,6 +275,35 @@ test('a Claude token gets at most 10 root selections, aliases included', async (
   assert.ok(Date.now() - started < 5000, 'the doubling document took too long');
 });
 
+test('aliases cannot take a Claude token over 50 tagged emails in one request', async () => {
+  const items = (count: number, from = 0) => Array.from({ length: count }, (_, i) => ({ activityId: 'unknown-' + (from + i), productIds: [] }));
+  const literal = (count: number) => `[${items(count).map(item => `{ activityId: "${item.activityId}", productIds: [] }`).join(', ')}]`;
+  const two = 'mutation($a: [EmailTagItem!]!, $b: [EmailTagItem!]!) { a: tagEmailActivities(items: $a, mode: SUGGEST) { status } '
+    + 'b: tagEmailActivities(items: $b, mode: SUGGEST) { status } }';
+  const before = await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } });
+  const real = { activityId: email.id, format: 'plain-text', intent: 'story', productIds: [] };
+  for (const [query, variables] of [
+    [two, { a: [real, ...items(25)], b: items(25, 25) }],
+    ['mutation($a: [EmailTagItem!]!) { ...T b: tagEmailActivities(items: $a, mode: SUGGEST) { status } } '
+      + 'fragment T on Mutation { a: tagEmailActivities(items: $a, mode: SUGGEST) { status } }', { a: [real, ...items(25)] }],
+    [`mutation($a: [EmailTagItem!]! = ${literal(26)}) { a: tagEmailActivities(items: $a, mode: SUGGEST) { status } `
+      + 'b: tagEmailActivities(items: $a, mode: SUGGEST) { status } }', {}],
+    // One item where the list goes counts as one.
+    [`mutation { a: tagEmailActivities(items: ${literal(50)}, mode: SUGGEST) { status } `
+      + 'b: tagEmailActivities(items: { activityId: "unknown-x", productIds: [] }, mode: SUGGEST) { status } }', {}],
+  ] as const) {
+    const result = await request(query, claude('owner-a'), { variables });
+    assertRefused(result, 'BAD_USER_INPUT', query.slice(0, 80));
+    assert.equal(result.status, 400);
+    assert.match(result.errors![0].message, /at most 50 emails in one request/);
+  }
+  assert.deepEqual(await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } }), before);
+  // 50 across aliases is within the cap.
+  const fifty = await request(two, claude('owner-a'), { variables: { a: items(25), b: items(25, 25) } });
+  assert.equal(fifty.errors, undefined);
+  assert.equal([...fifty.data!.a, ...fifty.data!.b].length, 50);
+});
+
 test('a Claude token gets at most 6 levels of fields', async () => {
   const nested = (parents: number) => `clients { ${'parent { '.repeat(parents)}id${' }'.repeat(parents)} }`;
   // clients, four parents and id are six levels.

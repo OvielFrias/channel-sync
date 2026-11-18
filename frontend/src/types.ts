@@ -188,6 +188,9 @@ export interface EmailActivityStats {
   intent: string | null;
   productIds: string[];
   reviewed: boolean;
+  /** The last tag write, which on a reviewed email is the approval: app or claude, and the user's email address. */
+  taggedVia: string | null;
+  taggedBy: string | null;
 }
 
 export interface ShopifyProduct {

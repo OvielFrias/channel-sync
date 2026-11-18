@@ -1,6 +1,9 @@
 import type { ApolloServerPlugin } from '@apollo/server';
-import { GraphQLError, Kind, type FragmentDefinitionNode, type OperationTypeNode, type SelectionSetNode } from 'graphql';
+import {
+  getArgumentValues, getVariableValues, GraphQLError, Kind, type FieldNode, type FragmentDefinitionNode, type OperationTypeNode, type SelectionSetNode,
+} from 'graphql';
 import type { Context } from './context.js';
+import { MAX_TAG_ITEMS } from './email-resolvers.js';
 
 // Root fields a Claude (MCP) token may reach, by operation type. Every other field is refused before
 // it runs, so a field added to the schema later stays closed to Claude until it is listed here.
@@ -34,9 +37,9 @@ const refusal = (message: string, code: string, status: number) =>
 
 // Validation has already run, so every fragment spread names a fragment and none is cyclic.
 // Like the executor, this reads each fragment once: spreading it again adds no fields.
-function rootFields(selectionSet: SelectionSetNode, fragments: Fragments, spread = new Set<string>()): string[] {
+function rootFields(selectionSet: SelectionSetNode, fragments: Fragments, spread = new Set<string>()): FieldNode[] {
   return selectionSet.selections.flatMap(selection => {
-    if (selection.kind === Kind.FIELD) return [selection.name.value];
+    if (selection.kind === Kind.FIELD) return [selection];
     if (selection.kind === Kind.INLINE_FRAGMENT) return rootFields(selection.selectionSet, fragments, spread);
     if (spread.has(selection.name.value)) return [];
     spread.add(selection.name.value);
@@ -60,19 +63,29 @@ export const mcpAllowlist: ApolloServerPlugin<Context> = {
   async requestDidStart({ contextValue }) {
     if (!contextValue.mcp) return;
     return {
-      async didResolveOperation({ operation, document }) {
+      async didResolveOperation({ operation, document, schema, request }) {
         if (!operation) throw refusal('Not available to Claude: a document without one operation to run.', 'FORBIDDEN', 403);
         const fragments: Fragments = new Map(document.definitions
           .filter((definition): definition is FragmentDefinitionNode => definition.kind === Kind.FRAGMENT_DEFINITION)
           .map(fragment => [fragment.name.value, fragment]));
         const fields = rootFields(operation.selectionSet, fragments);
-        const refused = [...new Set(fields.filter(name => !MCP_ROOT_FIELDS[operation.operation].has(name)))];
+        const refused = [...new Set(fields.map(field => field.name.value).filter(name => !MCP_ROOT_FIELDS[operation.operation].has(name)))];
         if (refused.length) {
           const hint = refused.some(name => PLATFORM_STATS.test(name)) ? ' For Meta and Shopify stats, ask the Meta or Shopify connector.' : '';
           throw refusal(`Not available to Claude: ${refused.join(', ')}.${hint}`, 'FORBIDDEN', 403);
         }
         if (fields.length > MAX_ROOT_SELECTIONS) {
           throw refusal(`Claude can ask for at most ${MAX_ROOT_SELECTIONS} root fields in one request, aliases included.`, 'BAD_USER_INPUT', 400);
+        }
+        // The emails of every tagEmailActivities selection count together, so aliases cannot raise the cap per call.
+        // Arguments are read as the executor reads them: variables, defaults, and one item given for a list.
+        const tag = schema.getMutationType()?.getFields().tagEmailActivities;
+        const tagging = operation.operation === 'mutation' && tag ? fields.filter(field => field.name.value === tag.name) : [];
+        const { coerced } = tagging.length ? getVariableValues(schema, operation.variableDefinitions ?? [], request.variables ?? {}) : {};
+        const items = coerced
+          ? tagging.reduce((sum, field) => sum + ((getArgumentValues(tag!, field, coerced).items as unknown[] | null)?.length ?? 0), 0) : 0;
+        if (items > MAX_TAG_ITEMS) {
+          throw refusal(`Claude can tag at most ${MAX_TAG_ITEMS} emails in one request, aliases included.`, 'BAD_USER_INPUT', 400);
         }
         if (depth(operation.selectionSet, fragments) > MAX_DEPTH) {
           throw refusal(`Claude can ask for fields at most ${MAX_DEPTH} levels deep.`, 'BAD_USER_INPUT', 400);

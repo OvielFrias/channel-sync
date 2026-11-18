@@ -414,11 +414,11 @@ export const GET_CLIENT_EMAIL_PERFORMANCE = gql`
       lastSyncedAt
       campaigns {
         id name revenue orders recipients clicks activityId sentAt audiences linkHandles
-        suggestedFormat suggestedIntent suggestedBy suggestedProductIds format intent productIds reviewed
+        suggestedFormat suggestedIntent suggestedBy suggestedProductIds format intent productIds reviewed taggedVia taggedBy
       }
       automations {
         id name revenue orders recipients clicks activityId sentAt audiences linkHandles
-        suggestedFormat suggestedIntent suggestedBy suggestedProductIds format intent productIds reviewed
+        suggestedFormat suggestedIntent suggestedBy suggestedProductIds format intent productIds reviewed taggedVia taggedBy
       }
     }
   }

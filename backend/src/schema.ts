@@ -334,6 +334,10 @@ export const typeDefs = /* GraphQL */ `
     intent: String
     productIds: [String!]!
     reviewed: Boolean!
+    # The last tag write, suggested or approved: app or claude, and the email address of the user who made it.
+    # On a reviewed email that is the approval. Null before the first write; taggedBy is null once the user is deleted.
+    taggedVia: String
+    taggedBy: String
   }
   input EmailTagInput { format: String intent: String productIds: [String!]! }
   "SUGGEST stores suggestions a user approves later. APPROVE saves the tags as approved."
@@ -395,6 +399,10 @@ export const typeDefs = /* GraphQL */ `
     productIds: [String!]!
     "True once a user has approved or changed the tags."
     reviewed: Boolean!
+    "How the last tag write was made: app or claude. On a reviewed email that is the approval. Null before the first write."
+    taggedVia: String
+    "The email address of the user who made the last tag write, through the app or through Claude."
+    taggedBy: String
   }
   type EmailActivityPage {
     items: [EmailActivity!]!
