@@ -142,6 +142,17 @@ export function demoStockAlerts(clientId?: unknown, now = Date.now()): Notificat
   });
 }
 
+/** The notification center in presentation mode: the open stock alerts, unread, narrowed by a NotificationFilter. */
+export function demoNotifications(filter?: Record<string, unknown> | null, now = Date.now()): Notification[] {
+  return demoStockAlerts(filter?.clientId ?? undefined, now)
+    .map(alert => ({
+      ...alert, read: false, readAt: null, dismissed: false,
+      destination: { clientId: alert.clientId, path: `/clients/${alert.clientId}` },
+    }))
+    .filter(n => (filter?.read == null || n.read === filter.read) && filter?.resolved !== true
+      && (!Array.isArray(filter?.severity) || filter.severity.includes(n.severity)));
+}
+
 function brandIntegrations(brand: Brand, index: number): Integration[] {
   const shared = { clientId: brandId(brand), sourceTimezone: brand.timezone, enabled: true, connectionStatus: 'connected' as const, installUrl: null };
   return [
