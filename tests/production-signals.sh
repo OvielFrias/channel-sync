@@ -14,6 +14,12 @@ export TEST_WAITING=$TMP/waiting
 export PATH=$TMP/bin:$PATH
 cat > "$TMP/bin/docker" <<'STUB'
 #!/bin/sh
+# With TEST_LOG set, record each call and report a running mcp container instead of pausing.
+if [ -n "${TEST_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$TEST_LOG"
+  case " $* " in *' ps -q mcp '*) echo mcp-container;; esac
+  exit 0
+fi
 for arg in "$@"; do
   if [ "$arg" = down ]; then touch "$TEST_WAITING"; sleep 2; fi
 done
@@ -105,3 +111,12 @@ if sh "$WRAPPER" up > "$TMP/contention" 2>&1; then fail 'command ran during an o
 test -d "$STATE/operation.lock" || fail 'contender removed the lock'
 rmdir "$STATE/operation.lock"
 echo 'PASS: lock contention refuses operations and ordinary commands.'
+
+# mcp is behind a Compose profile, so a bare down leaves it running: rollback must stop it
+# before down and start it again after the app is up.
+reset_state active-before previous-before
+TEST_LOG=$TMP/calls sh "$WRAPPER" rollback-volume > "$TMP/output" 2>&1 || fail 'rollback-volume with mcp running failed'
+calls=$(sed 's/.*active\.yml //' "$TMP/calls" | tr '\n' ,)
+test "$calls" = '--profile mcp ps -q mcp,--profile mcp rm -sf mcp,down,up -d --no-build --wait,--profile mcp up -d --no-build --no-deps mcp,' \
+  || fail "mcp was not stopped before down and restarted after up: $calls"
+echo 'PASS: rollback stops a running mcp before down and restarts it after up.'

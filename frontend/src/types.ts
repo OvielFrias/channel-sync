@@ -11,6 +11,24 @@ export interface AuthPayload {
   user: User;
 }
 
+/** A pending MCP sign-in shown on the consent page. clientName is self-chosen, so unverified. */
+export interface OAuthAuthorizationRequest {
+  clientName: string;
+  redirectHost: string;
+  scopes: string[];
+  expiresAt: string;
+  consentToken: string;
+}
+
+/** An app (Claude) the user let act as them through MCP sign-in. */
+export interface ConnectedApp {
+  id: string;
+  clientName: string;
+  redirectHost: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
 export interface Client {
   id: string;
   /** Selected by GET_CLIENTS; mutation results leave it out. */
@@ -161,11 +179,18 @@ export interface EmailActivityStats {
   linkHandles: string[];
   suggestedFormat: string | null;
   suggestedIntent: string | null;
+  /** rules (guessed from the content) or claude; null when nothing is suggested. */
+  suggestedBy: string | null;
+  /** Products Claude suggested. */
+  suggestedProductIds: string[];
   /** Approved tags. productIds are Shopify product GIDs. */
   format: string | null;
   intent: string | null;
   productIds: string[];
   reviewed: boolean;
+  /** The last tag write, which on a reviewed email is the approval: app or claude, and the user's email address. */
+  taggedVia: string | null;
+  taggedBy: string | null;
 }
 
 export interface ShopifyProduct {
@@ -189,6 +214,19 @@ export interface EmailPerformance {
   campaigns: EmailActivityStats[];
   /** Klaviyo flows and Omnisend automations. */
   automations: EmailActivityStats[];
+}
+
+export type EmailInsightMetric = 'REVENUE_PER_RECIPIENT' | 'CONVERSION_RATE' | 'CLICK_RATE' | 'REVENUE';
+export type EmailInsightGrouping = 'MONTH' | 'TYPE' | 'FORMAT' | 'INTENT' | 'PRODUCT' | 'SEGMENT';
+
+export interface EmailInsightRow { key: string; sends: number; value: number | null }
+
+/** One email account's insights, computed on the server so the tab and Claude show the same numbers. */
+export interface EmailInsights {
+  integrationId: string;
+  groups: { by: EmailInsightGrouping; rows: EmailInsightRow[] }[];
+  winningCombinations: EmailInsightRow[];
+  untriedCombinations: { key: string; firstSends: number; secondSends: number }[];
 }
 
 export interface MetaAdsInsight {

@@ -1,0 +1,116 @@
+name: mcp
+
+# Checks the Apollo MCP Server setup: that the config asks for a token (scripts/mcp-auth-gate.sh),
+# compose, Caddy and nginx configs (tests/self-host-config.sh), the image, a live smoke test with
+# Claude's sign-in, and the commands restore and rollback-volume use to stop a profiled mcp container.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mcp:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: file:/tmp/mcp-ci.db
+      # One issuer and audience for the backend and Apollo, as in the compose files.
+      MCP_ISSUER_URL: http://127.0.0.1:4000
+      MCP_PUBLIC_URL: http://127.0.0.1:8000/mcp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The MCP config requires a token on /mcp
+        run: sh scripts/mcp-auth-gate.sh
+
+      # The gate has to fail for a config with sign-in taken out, or it protects nothing.
+      - name: The gate fails on a copy of the config without the auth block
+        run: |
+          awk '/^  auth:/ { skip = 1; next } skip && /^ ? ?[^ ]/ { skip = 0 } !skip' MCP/config.yaml > /tmp/no-auth.yaml
+          if grep -q '^  auth:' /tmp/no-auth.yaml; then echo 'The copy still has the auth block'; exit 1; fi
+          if sh scripts/mcp-auth-gate.sh /tmp/no-auth.yaml; then
+            echo 'The gate passed a config without transport.auth'
+            exit 1
+          fi
+
+      - name: Dev compose file is valid
+        run: docker compose -f compose.dev.yml config -q
+
+      - name: Production compose and Caddy files are valid
+        run: sh tests/self-host-config.sh
+
+      - name: The deploy script makes the sign-in key and reloads Caddy (stubbed Docker)
+        run: sh tests/deploy-setup.sh
+
+      - name: Build the MCP image
+        run: docker build -t channelsync-mcp:ci MCP
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Start the backend
+        working-directory: backend
+        env:
+          SYNC_SCHEDULE: "off"
+        run: |
+          npm ci
+          npx prisma generate
+          touch /tmp/mcp-ci.db
+          npx prisma migrate deploy
+          JWT_SECRET="$(openssl rand -hex 32)" nohup npx tsx src/index.ts > /tmp/backend.log 2>&1 &
+          for attempt in $(seq 30); do
+            if curl -fsS -X POST -H 'content-type: application/json' --data '{"query":"{__typename}"}' http://127.0.0.1:4000/; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/backend.log
+          exit 1
+
+      - name: Run the MCP server
+        run: |
+          docker run -d --name mcp --network host -e MCP_GRAPHQL_ENDPOINT=http://127.0.0.1:4000/ \
+            -e MCP_ISSUER_URL -e MCP_PUBLIC_URL channelsync-mcp:ci
+          for attempt in $(seq 30); do
+            if curl -s -o /dev/null http://127.0.0.1:8000/mcp; then exit 0; fi
+            sleep 1
+          done
+          docker logs mcp
+          exit 1
+
+      - name: Smoke test
+        run: node scripts/mcp-smoke.mjs "$MCP_PUBLIC_URL" "$MCP_ISSUER_URL"
+
+      # The smoke test signed in and called a tool, so both logs saw real tokens. Neither may hold one.
+      - name: No tokens or Authorization headers in the backend and MCP server logs
+        run: |
+          docker logs mcp > /tmp/mcp.log 2>&1
+          for log in /tmp/mcp.log /tmp/backend.log; do
+            test -s "$log" || { echo "$log is empty"; exit 1; }
+            if grep -Eq 'eyJ[A-Za-z0-9_-]{20,}\.|[Bb]earer [A-Za-z0-9._~+/-]{20,}|[Aa]uthorization:' "$log"; then
+              echo "$log holds a token or an Authorization header"
+              exit 1
+            fi
+          done
+
+      # A bare `compose down` leaves a profiled mcp container running, so restore and rollback-volume
+      # stop it first (stop_mcp in scripts/production.sh). This runs the same commands.
+      - name: Restore and rollback stop a running mcp container before compose down
+        env:
+          CHANNELSYNC_PRODUCTION_ENV_FILE: .env.production.example
+          CHANNELSYNC_MCP_IMAGE: channelsync-mcp:ci
+        run: |
+          compose() { docker compose -p mcp-down-check -f compose.prod.yml "$@"; }
+          compose --profile mcp up -d --no-build --no-deps mcp
+          test -n "$(compose --profile mcp ps -q mcp)"
+          compose --profile mcp rm -sf mcp
+          compose down
+          left=$(docker ps -a --filter label=com.docker.compose.project=mcp-down-check --format '{{.Names}} {{.Status}}')
+          if [ -n "$left" ]; then echo "compose down left: $left"; exit 1; fi
+
+      - name: Logs
+        if: failure()
+        run: |
+          docker logs mcp || true
+          cat /tmp/backend.log || true

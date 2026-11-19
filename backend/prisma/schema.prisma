@@ -23,6 +23,8 @@ model User {
   clientExpenses          ClientExpense[]
   organizationMemberships OrganizationMembership[]
   notificationReceipts    NotificationReceipt[]
+  oauthCodes              OAuthCode[]
+  oauthGrants             OAuthGrant[]
   onboarding              UserOnboarding?
 }
 
@@ -49,6 +51,85 @@ model RefreshToken {
   createdAt DateTime @default(now())
 
   @@index([sessionId])
+}
+
+// An app that registered itself for MCP sign-in (RFC 7591). Public clients only, so there is
+// no secret. The name is self-chosen and shown as unverified. Registering grants nothing.
+model OAuthClient {
+  id           String       @id @default(cuid())
+  name         String
+  // JSON array of the exact redirect URIs it registered.
+  redirectUris String
+  // Its first connection. A client never connected is deleted a day after it registered.
+  connectedAt  DateTime?
+  createdAt    DateTime     @default(now())
+  codes        OAuthCode[]
+  grants       OAuthGrant[]
+
+  @@index([connectedAt, createdAt])
+}
+
+// One /oauth/authorize request. While userId is null it is the request the consent page shows.
+// Approving binds it to the user. /oauth/complete then issues the code, in the browser that
+// started the request only, and stores just the code's hash, valid for 60 seconds.
+model OAuthCode {
+  id            String      @id
+  clientId      String
+  client        OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  redirectUri   String
+  codeChallenge String
+  state         String
+  resource      String
+  scope         String
+  // SHA-256 of the nonce in the cookie /oauth/authorize set in the browser that started it.
+  browserHash   String?
+  // SHA-256 of the one-time secret in the completion URL approval returned.
+  approvalHash  String?
+  userId        String?
+  user          User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash      String?     @unique
+  usedAt        DateTime?
+  // Set when the code is exchanged, so a second use can revoke what it issued.
+  grantId       String?
+  grant         OAuthGrant? @relation(fields: [grantId], references: [id], onDelete: SetNull)
+  expiresAt     DateTime
+  createdAt     DateTime    @default(now())
+
+  @@index([expiresAt])
+  @@index([clientId])
+}
+
+// One approved connection: a user let one client act as them. Deleting it revokes every
+// access and refresh token issued under it. expiresAt is the 30-day absolute lifetime.
+model OAuthGrant {
+  id            String              @id @default(cuid())
+  userId        String
+  user          User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientId      String
+  client        OAuthClient         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  scope         String
+  expiresAt     DateTime
+  lastUsedAt    DateTime?
+  createdAt     DateTime            @default(now())
+  refreshTokens OAuthRefreshToken[]
+  codes         OAuthCode[]
+
+  @@index([userId])
+  @@index([clientId])
+}
+
+// Only the SHA-256 of each refresh token is stored. A token works once: using it again
+// revokes the whole grant. expiresAt is the idle limit, never past the grant's own.
+model OAuthRefreshToken {
+  id        String     @id @default(cuid())
+  tokenHash String     @unique
+  grantId   String
+  grant     OAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+  usedAt    DateTime?
+  expiresAt DateTime
+  createdAt DateTime   @default(now())
+
+  @@index([grantId])
 }
 
 model Dataset {
@@ -254,12 +335,19 @@ model EmailActivity {
   // Style guessed from the content, and the tags a user approved (see services/email-style.ts).
   suggestedFormat String?
   suggestedIntent String?
+  // Who made the suggestion: rules (the nightly guess) or claude. The nightly guess never replaces Claude's.
+  suggestedBy   String?
+  // JSON array of Shopify product GIDs Claude suggested.
+  suggestedProductIds String?
   format        String?
   intent        String?
   // JSON array of Shopify product GIDs.
   productIds    String?
   // Set when a user saves the tags; suggestions are shown only before that.
   reviewedAt    DateTime?
+  // The last tag write, suggested or approved: who made it, and through app or claude.
+  taggedByUserId String?
+  taggedVia     String?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)

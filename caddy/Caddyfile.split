@@ -1,6 +1,8 @@
 # Split mode: the API and the SPA on their own domains, both from this server.
 # CHANNELSYNC_DOMAIN is the API (e.g. api.example.com); CHANNELSYNC_APP_DOMAIN is the web app.
 {$CHANNELSYNC_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+
 	@graphql path /graphql
 	handle @graphql {
 		# The backend serves GraphQL at "/"; keep the query string and use the long sync timeout.
@@ -21,6 +23,18 @@
 		reverse_proxy backend:4001
 	}
 
+	# Claude's sign-in: the backend is the OAuth authorization server Apollo MCP points Claude to.
+	@oauth path /oauth/* /.well-known/oauth-authorization-server
+	handle @oauth {
+		reverse_proxy backend:4000
+	}
+
+	# Claude's MCP connector. Apollo MCP Server also serves the protected-resource metadata Claude reads.
+	@mcp path /mcp /mcp/* /.well-known/oauth-protected-resource*
+	handle @mcp {
+		reverse_proxy mcp:8000
+	}
+
 	handle /healthz {
 		# Apollo Server 4 has no health route; a GET {__typename} needs the preflight header.
 		rewrite * /?query=%7B__typename%7D
@@ -36,6 +50,8 @@
 
 # The frontend image proxies /graphql, /shopify and /meta to the backend itself.
 {$CHANNELSYNC_APP_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+
 	reverse_proxy frontend:80 {
 		transport http {
 			response_header_timeout 900s

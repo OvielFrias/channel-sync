@@ -1,7 +1,0 @@
-query Clients($limit: Int) {
-  clients(limit: $limit) {
-    id
-    name
-    reportingTimezone
-  }
-}

@@ -1,5 +1,12 @@
 name: channelsync-production
 
+# Claude sign-in. The backend and Apollo MCP get the same issuer and audience from here, so they
+# cannot disagree. Caddy serves both on CHANNELSYNC_DOMAIN; set MCP_ISSUER_URL or MCP_PUBLIC_URL
+# in the Compose .env file only to override that.
+x-mcp-urls: &mcp-urls
+  MCP_ISSUER_URL: ${MCP_ISSUER_URL:-https://${CHANNELSYNC_DOMAIN:-localhost}}
+  MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-https://${CHANNELSYNC_DOMAIN:-localhost}/mcp}
+
 services:
   backend:
     image: ${CHANNELSYNC_BACKEND_IMAGE:-ghcr.io/tonesdev/channel-sync-backend:${CHANNELSYNC_VERSION:-latest}}
@@ -9,6 +16,7 @@ services:
     env_file:
       - ${CHANNELSYNC_PRODUCTION_ENV_FILE:-.env.production}
     environment:
+      <<: *mcp-urls
       NODE_ENV: production
       ALLOW_DEMO_SEED: "false"
       DATABASE_URL: file:/data/channel-sync.db
@@ -31,6 +39,23 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Apollo MCP Server for Claude. Reachable only through Caddy on /mcp: no published ports, and
+  # no env_file, so it never sees the app's secrets. The mcp profile keeps it out of a bare `up`, so
+  # install, restore and rollback never depend on it. scripts/deploy-api.sh starts it by name after the app.
+  mcp:
+    profiles: [mcp]
+    image: ${CHANNELSYNC_MCP_IMAGE:-ghcr.io/tonesdev/channel-sync-mcp:${CHANNELSYNC_VERSION:-latest}}
+    build: ./MCP
+    environment:
+      <<: *mcp-urls
+      MCP_PUBLIC_HOST: ${CHANNELSYNC_DOMAIN:-localhost}
+      MCP_BIND_ADDRESS: 0.0.0.0
+    # It only proxies GraphQL, so these are generous. They stop a runaway from starving the app on the same host.
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    restart: unless-stopped
+
   # Optional TLS proxy, enabled with COMPOSE_PROFILES=caddy. Skip it if you run your own proxy.
   caddy:
     profiles: [caddy]
@@ -50,6 +75,13 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    # The mcp container fetches the issuer's metadata and keys from https://CHANNELSYNC_DOMAIN.
+    # This alias resolves that name to Caddy inside the network, so it does not depend on the host
+    # routing its own public address back to itself. Caddy serves it with its real certificate.
+    networks:
+      default:
+        aliases:
+          - ${CHANNELSYNC_DOMAIN:-localhost}
     restart: unless-stopped
 
 volumes:

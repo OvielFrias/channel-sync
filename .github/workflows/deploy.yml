@@ -22,6 +22,10 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+      # deploy-api needs this job, so a config that leaves /mcp open is never deployed.
+      - name: The MCP config requires a token on /mcp
+        working-directory: .
+        run: sh scripts/mcp-auth-gate.sh
       - uses: actions/setup-node@v4
         with:
           node-version: 24

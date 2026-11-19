@@ -563,9 +563,15 @@ export async function syncEmailReportsFor(integration: EmailIntegration, days: n
       ...(found.sentAt ? { sentAt: new Date(found.sentAt) } : {}),
       ...(found.audiences ? { audiences: JSON.stringify(found.audiences) } : {}),
       ...(found.html != null ? { contentCheckedAt: new Date(), contentHtml: found.html || null, linkHandles: JSON.stringify(productHandles(found.html)) } : {}),
-      ...(style ? { suggestedFormat: style.format, suggestedIntent: style.intent } : {}),
     };
-    await prisma.emailActivity.updateMany({ where: { integrationId: integration.id, kind, sourceId: rest.join(':') }, data });
+    const where = { integrationId: integration.id, kind, sourceId: rest.join(':') };
+    await prisma.emailActivity.updateMany({ where, data });
+    // The rule guess never replaces Claude's suggestion. Not { not: 'claude' }: in SQL, NULL != 'claude' is not true,
+    // so that would also skip the rows with no suggestion yet.
+    if (style) {
+      await prisma.emailActivity.updateMany({ where: { ...where, OR: [{ suggestedBy: null }, { suggestedBy: 'rules' }] },
+        data: { suggestedFormat: style.format, suggestedIntent: style.intent, suggestedBy: 'rules' } });
+    }
     if (found.name) named++;
   }
   return { days: report.days.size, campaigns: report.activities.filter(a => a.kind === 'campaign').length,

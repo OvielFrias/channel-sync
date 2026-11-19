@@ -399,6 +399,7 @@ To run the operator regression checks with Docker and disposable fixture data:
 ```bash
 sh tests/production-ops.sh
 sh tests/production-signals.sh
+sh tests/deploy-setup.sh
 ```
 
 The Docker checks use a unique project and an ephemeral loopback port, exercise
@@ -408,6 +409,9 @@ backup. On exit they remove that project's containers, network, owned volumes an
 image tags, and fail if any remain. The signal checks run the real wrapper with a
 stubbed Docker CLI (no containers); run them with the Linux `/bin/sh` (dash) to
 cover HUP/TERM lock release, selection-journal recovery and lock contention.
+`tests/deploy-setup.sh` runs `scripts/deploy-api.sh` the same way against a temporary
+app folder: the MCP sign-in key it makes, redeploying the running commit, the Caddy
+recreate, and the steps that only warn. The `mcp` workflow runs it on every pull request.
 
 ### Automatic deploys from main
 
@@ -417,8 +421,10 @@ server. `.github/workflows/deploy.yml` runs the backend tests, then sends a
 backs up the database to `/data/backups/before-<commit>.db`, replaces the code,
 rebuilds the backend and frontend images, and waits for their healthchecks. If the
 new release does not start, the previous release is put back. Migrations it already
-applied stay applied, so restore the backup if the data must go back too. The
-workflow then checks that `https://api.channelsync.movefwd.co/graphql` answers.
+applied stay applied, so restore the backup if the data must go back too. After a
+good release it recreates Caddy if the Caddyfiles changed and starts the MCP server
+(see [MCP server for Claude](#mcp-server-for-claude)). The workflow then checks that
+`https://api.channelsync.movefwd.co/graphql` answers.
 
 The server runs Caddy in split mode (`CHANNELSYNC_MODE=split` in the server's `.env`).
 `CHANNELSYNC_DOMAIN` (api.channelsync.movefwd.co) serves the API, and
@@ -447,3 +453,86 @@ One-time setup:
 3. In the server's `.env`, set `CHANNELSYNC_MODE=split` and
    `CHANNELSYNC_APP_DOMAIN=channelsync.movefwd.co`. Then point the app domain's DNS
    at the server. Caddy gets the certificate once DNS resolves.
+
+### MCP server for Claude
+
+How people connect Claude.ai, Claude Desktop and Claude Code, and what Claude may do, is in
+[README.md](README.md#using-channelsync-from-claude).
+
+The `mcp` service in `compose.prod.yml` runs the Apollo MCP Server from `MCP/`. It is
+behind the `mcp` Compose profile, so a bare `up` (install, `restore`,
+`rollback-volume`) does not start it and does not depend on it. A bare `down` also
+leaves it running, so `restore` and `rollback-volume` stop it before switching the
+data volume and start it again, warn-only, once the app is up. `deploy-api.sh`
+builds and starts it by name after the app is healthy, then checks from the backend
+container that it answers on `http://mcp:8000/mcp`. A failure there prints a warning
+and leaves the app release in place. Caddy routes `/mcp` on `CHANNELSYNC_DOMAIN` to it.
+
+Claude signs in through the backend: Caddy routes `/oauth/*` and
+`/.well-known/oauth-authorization-server` on `CHANNELSYNC_DOMAIN` to `backend:4000`, and
+Apollo accepts only access tokens the backend issued (`transport.auth` in `MCP/config.yaml`).
+Both services get the same issuer and audience from `compose.prod.yml`, by default
+`https://${CHANNELSYNC_DOMAIN}` and `https://${CHANNELSYNC_DOMAIN}/mcp`. The backend also needs
+`MCP_OAUTH_SIGNING_KEY` in `.env.production`; without it, sign-in is off. The deploy makes
+it (below). Keys, settings and
+rotation are in [backend/docs/mcp-oauth-keys.md](backend/docs/mcp-oauth-keys.md). A Claude token
+reaches only the root fields listed in `backend/src/mcp-allowlist.ts`: the reads behind the tools in
+`MCP/operations`, plus `me` and `organizations`. The only mutation it can run is `tagEmailActivities`
+(up to 50 emails per call): `SUGGEST` for anyone who can see the client, `APPROVE` for owners and admins
+only. Details are in the backend doc above. `scripts/mcp-auth-gate.sh`
+fails the `mcp`, `deploy` and `images` workflows if `MCP/config.yaml` loses `transport.auth`.
+
+What `deploy-api.sh` does for MCP, so no one handles the key or runs commands on the server:
+
+- **Signing key.** If `.env.production` has no `MCP_OAUTH_SIGNING_KEY` line, it makes an RSA
+  key before any app container is recreated, the same way as "Make the first key" in
+  [backend/docs/mcp-oauth-keys.md](backend/docs/mcp-oauth-keys.md). It appends the line, sets
+  the file to mode 600, and prints `Created the MCP sign-in key in .env.production`. The key is
+  never printed or logged, and an existing line is never replaced. The backend is recreated so
+  it reads the key. If `openssl` is missing or fails, it prints a warning and the deploy goes
+  on with sign-in off.
+- **Caddy.** Caddy mounts its Caddyfile as a single file. The deploy replaces that file and the
+  running container keeps reading the old one, so the deploy recreates Caddy whenever the
+  Caddyfiles differ from the ones it was last recreated with (a checksum in
+  `~/channelsync-releases/caddyfile.cksum`). A failure there prints a warning and keeps the
+  release; the next deploy tries again.
+- **Issuer inside the network.** `compose.prod.yml` gives Caddy a network alias of
+  `CHANNELSYNC_DOMAIN`, so the MCP container fetches the issuer's metadata and keys from Caddy
+  directly, without the server routing its own public address back to itself.
+- **MCP.** Then it starts the MCP server as described above.
+
+The first deploy after this reaches `main` runs the copy of `deploy-api.sh` already on the
+server, which is the old one. It replaces the code, this script included, but does not make
+the key, recreate Caddy or start MCP. A second deploy does all three: re-run the `deploy`
+workflow for the same commit (Re-run all jobs on that run, or Run workflow on `main` if
+nothing was pushed since), or push the next commit. When the server is already running the
+commit it is sent, the script skips the backup and the release and still finishes these
+steps. In the deploy log, look for `Created the MCP sign-in key`, `Recreated Caddy` and no
+MCP warning, then check that `https://api.channelsync.movefwd.co/.well-known/oauth-authorization-server`
+answers with JSON.
+
+Manual fallback, on the server in `~/channelsync`, if a deploy cannot do it (for example
+`openssl` is not installed):
+
+1. Make the key as in "Make the first key" in
+   [backend/docs/mcp-oauth-keys.md](backend/docs/mcp-oauth-keys.md), then restart the backend:
+
+   ```bash
+   sh scripts/production.sh up -d --no-build --wait --force-recreate backend
+   ```
+
+2. Recreate Caddy to load `/mcp` and the OAuth routes:
+
+   ```bash
+   sh scripts/production.sh up -d --no-deps --force-recreate caddy
+   ```
+
+3. Start the MCP server:
+
+   ```bash
+   sh scripts/production.sh --profile mcp up -d --build --wait mcp
+   ```
+
+With your own proxy instead of the `caddy` profile, MCP is not reachable from outside:
+the `mcp` service publishes no port. Proxying `/mcp` to it means joining your proxy to
+the Compose network or adding a loopback port mapping yourself.

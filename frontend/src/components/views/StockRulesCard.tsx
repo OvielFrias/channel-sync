@@ -59,9 +59,11 @@ function ClientStockRules({ client, canEdit }: { client: Client; canEdit: boolea
 
   const addOverride = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const productKey = String(form.get('productKey') ?? '').trim();
-    const units = String(form.get('thresholdUnits') ?? '').trim();
+    // React clears currentTarget once the handler yields, so keep the form for the reset after saving.
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const productKey = String(fields.get('productKey') ?? '').trim();
+    const units = String(fields.get('thresholdUnits') ?? '').trim();
     const problem = productKey === '' ? 'Enter a product or variant id.' : thresholdProblem(units);
     if (problem) {
       setError(problem);
@@ -69,7 +71,7 @@ function ClientStockRules({ client, canEdit }: { client: Client; canEdit: boolea
     }
     setError(null);
     await save({ productKey, thresholdUnits: Number(units) });
-    event.currentTarget.reset();
+    form.reset();
   };
 
   const runCheck = async () => {

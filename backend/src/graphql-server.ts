@@ -3,7 +3,10 @@ import type { ApolloServer } from '@apollo/server';
 import { HeaderMap } from '@apollo/server';
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { frontendOrigin } from './services/public-url.js';
-import { userIdFromAuthHeader, type Context } from './context.js';
+import { contextFromAuthHeader, type Context } from './context.js';
+import { mcpAllowlist } from './mcp-allowlist.js';
+import { handleOAuthRequest } from './oauth-server.js';
+import { clientIp } from './rate-limit.js';
 
 // Apollo's standalone server allows every origin and cannot be configured, so this
 // serves GraphQL itself to let FRONTEND_ORIGIN restrict browser access.
@@ -32,7 +35,13 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
 }
 
 export async function startGraphQLServer(server: ApolloServer<Context>, port: number): Promise<{ url: string; httpServer: http.Server }> {
-  const httpServer = http.createServer(async (req, res) => {
+  const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    // A target such as `//` or `http://[` is not a URL, and every handler below parses it as one.
+    if (!URL.canParse(req.url ?? '/', 'http://localhost')) {
+      return void res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Bad request');
+    }
+    // MCP sign-in endpoints (/.well-known/oauth-authorization-server and /oauth/*) answer first.
+    if (await handleOAuthRequest(req, res)) return;
     const cors = corsHeaders(req.headers.origin);
     for (const [name, value] of Object.entries(cors)) res.setHeader(name, value);
     if (req.method === 'OPTIONS') {
@@ -54,7 +63,7 @@ export async function startGraphQLServer(server: ApolloServer<Context>, port: nu
           search: new URL(req.url ?? '/', 'http://localhost').search,
           body: req.method === 'POST' ? await readBody(req) : undefined,
         },
-        context: async () => ({ userId: userIdFromAuthHeader(req.headers.authorization) }),
+        context: () => contextFromAuthHeader(req.headers.authorization, clientIp(req)),
       });
       for (const [key, value] of response.headers) res.setHeader(key, value);
       res.statusCode = response.status || 200;
@@ -66,8 +75,15 @@ export async function startGraphQLServer(server: ApolloServer<Context>, port: nu
       if (status === 500) console.error('GraphQL request failed:', error);
       res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(status === 500 ? 'Internal server error' : (error as Error).message);
     }
-  });
+  };
+  // Node exits on an unhandled rejection, so nothing one request does may escape the listener.
+  const httpServer = http.createServer((req, res) => void handle(req, res).catch(error => {
+    console.error('Request failed:', error instanceof Error ? error.message : 'unknown error');
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  }));
   server.addPlugin(ApolloServerPluginDrainHttpServer({ httpServer }));
+  server.addPlugin(mcpAllowlist);
   await server.start();
   await new Promise<void>(resolve => httpServer.listen(port, resolve));
   const address = httpServer.address();

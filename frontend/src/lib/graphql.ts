@@ -495,12 +495,23 @@ export const GET_CLIENT_EMAIL_PERFORMANCE = gql`
       lastSyncedAt
       campaigns {
         id name revenue orders recipients clicks activityId sentAt audiences linkHandles
-        suggestedFormat suggestedIntent format intent productIds reviewed
+        suggestedFormat suggestedIntent suggestedBy suggestedProductIds format intent productIds reviewed taggedVia taggedBy
       }
       automations {
         id name revenue orders recipients clicks activityId sentAt audiences linkHandles
-        suggestedFormat suggestedIntent format intent productIds reviewed
+        suggestedFormat suggestedIntent suggestedBy suggestedProductIds format intent productIds reviewed taggedVia taggedBy
       }
+    }
+  }
+`;
+
+export const GET_CLIENT_EMAIL_INSIGHTS = gql`
+  query GetClientEmailInsights($clientId: ID!, $metric: EmailInsightMetric) {
+    clientEmailInsights(clientId: $clientId, metric: $metric) {
+      integrationId
+      groups { by rows { key sends value } }
+      winningCombinations { key sends value }
+      untriedCombinations { key firstSends secondSends }
     }
   }
 `;
@@ -974,5 +985,37 @@ export const DELETE_STOCK_ALERT_RULE = gql`
 export const RUN_STOCK_ALERT_CHECK = gql`
   mutation RunStockAlertCheck {
     runStockAlertCheck { clientsChecked opened refreshed resolved failed }
+  }
+`;
+
+/** The consent page for MCP sign-in (Claude). The backend refuses all of these to MCP tokens. */
+export const GET_OAUTH_AUTHORIZATION_REQUEST = gql`
+  query GetOAuthAuthorizationRequest($id: ID!) {
+    oauthAuthorizationRequest(id: $id) { clientName redirectHost scopes expiresAt consentToken }
+  }
+`;
+
+export const APPROVE_OAUTH_AUTHORIZATION = gql`
+  mutation ApproveOAuthAuthorization($id: ID!, $consentToken: String!) {
+    approveOAuthAuthorization(id: $id, consentToken: $consentToken)
+  }
+`;
+
+export const DENY_OAUTH_AUTHORIZATION = gql`
+  mutation DenyOAuthAuthorization($id: ID!, $consentToken: String!) {
+    denyOAuthAuthorization(id: $id, consentToken: $consentToken)
+  }
+`;
+
+export const GET_CONNECTED_APPS = gql`
+  query GetConnectedApps {
+    connectedApps { id clientName redirectHost createdAt lastUsedAt }
+    mcpConnectorUrl
+  }
+`;
+
+export const REVOKE_CONNECTED_APP = gql`
+  mutation RevokeConnectedApp($id: ID!) {
+    revokeConnectedApp(id: $id)
   }
 `;

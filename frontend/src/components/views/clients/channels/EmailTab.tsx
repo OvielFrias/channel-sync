@@ -54,7 +54,7 @@ function ActivityTable({ title, rows, currency, empty, products }: {
   );
 }
 
-function EmailAccount({ performance, products }: { performance: EmailPerformance; products: ShopifyProduct[] }) {
+function EmailAccount({ clientId, performance, products }: { clientId: string; performance: EmailPerformance; products: ShopifyProduct[] }) {
   const currency = performance.currency ?? 'USD';
   const label = platformLabel(performance.platform);
   const automationsLabel = performance.platform === 'klaviyo' ? 'Automations (flows)' : 'Automations';
@@ -92,7 +92,7 @@ function EmailAccount({ performance, products }: { performance: EmailPerformance
             empty="No email campaigns in this window." />
           <ActivityTable title={automationsLabel} rows={performance.automations} currency={currency} products={products}
             empty="No automation emails in this window." />
-          <EmailInsights performance={performance} products={products} />
+          <EmailInsights clientId={clientId} integrationId={performance.integrationId} currency={currency} />
           <p className="text-xs text-muted-foreground">
             Revenue and orders {label} attributes to its emails. Last synced{' '}
             {new Date(performance.lastSyncedAt).toLocaleString('en-US')}.
@@ -137,7 +137,7 @@ export function EmailTab({ clientId }: { clientId: string }) {
   return (
     <div className="flex flex-col gap-8">
       {accounts.map((performance) => (
-        <EmailAccount key={performance.integrationId} performance={performance} products={products} />
+        <EmailAccount key={performance.integrationId} clientId={clientId} performance={performance} products={products} />
       ))}
     </div>
   );

@@ -135,6 +135,38 @@ To populate sample clients (*Move Fwd Brand A*, *Urban Apparel Co*, *Keto Snacks
 Run your own copy on a VPS with automatic HTTPS, using your own Meta app:
 see [SELF_HOSTING.md](SELF_HOSTING.md).
 
+## Using ChannelSync from Claude
+
+ChannelSync has an MCP connector, so Claude can read your clients' performance, stock and email data and
+help tag emails. Server setup is in [RUN.md](RUN.md#mcp-server-for-claude).
+
+**Connect**
+- Claude.ai and Claude Desktop: Settings, Connectors, Add custom connector. Paste the URL from ChannelSync under
+  Settings > Connected apps (it ends in `/mcp`).
+- Claude Code: `claude mcp add --transport http channelsync <url>`, then run `/mcp` in Claude Code to sign in.
+
+**Sign in and consent.** Claude opens a ChannelSync page. Sign in, check the app name and where it returns to
+(the name is whatever the app reports, so it is not verified), and approve. Approve in the browser Claude
+opened: a consent link opened anywhere else cannot finish the sign-in. Claude then acts as you and sees
+only the clients you can see.
+
+**Revoke.** Settings > Connected apps > Revoke. Access ends right away. To use Claude again, connect again.
+
+**What Claude can do**
+- Read clients, performance, stock alerts and live Shopify inventory, email lists, email text and email insights.
+- Tag emails with a format, an intent and products, up to 50 per request. Tags are saved as suggestions
+  unless you ask for approval in the chat.
+- Use two ready-made prompts: `review_emails` (tag a client's untagged emails) and `email_test_ideas`
+  (a ranked list of tests with evidence and sample sizes). Pick them from the prompt or attachment menu.
+
+**What Claude cannot do.** Change anything else: no other writes, no settings, no connecting or disconnecting
+integrations. It cannot read Meta or Shopify data beyond what ChannelSync stores plus live inventory; use
+those platforms' own connectors for their figures. It treats email text and names as data, not instructions.
+
+**Who may suggest or approve.** Anyone who can see the client, analysts included, can have Claude suggest tags.
+Only the client's owners and admins can have Claude approve them. A suggestion counts in Email insights only
+after a person approves it in the app's tag editor.
+
 ## Features & UI Testing Capabilities
 
 The prototype UI provides dedicated screens to verify all backend connectors, stubs, and models:
