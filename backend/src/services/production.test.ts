@@ -90,6 +90,12 @@ test('production startup rejects malformed MCP sign-in keys and URLs', () => {
     MCP_ISSUER_URL: 'https://api.example.test', MCP_PUBLIC_URL: 'https://api.example.test/mcp',
   });
   assert.equal(valid.status, 0, valid.stderr);
+  // OpenSSL 3.0 `genpkey -outform DER` writes PKCS1 for RSA; production must still start with it.
+  const pkcs1 = initialize({
+    DATABASE_URL: databaseUrl, MCP_OAUTH_SIGNING_KEY: rsa.privateKey.export({ format: 'der', type: 'pkcs1' }).toString('base64'),
+    MCP_ISSUER_URL: 'https://api.example.test', MCP_PUBLIC_URL: 'https://api.example.test/mcp',
+  });
+  assert.equal(pkcs1.status, 0, pkcs1.stderr);
 });
 
 test('production blocks anonymous demo seeding on an empty database', async () => {
