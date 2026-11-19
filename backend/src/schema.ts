@@ -150,6 +150,62 @@ export const typeDefs = /* GraphQL */ `
     createdAt: String!
     updatedAt: String!
   }
+  enum BusinessHealthMarginStatus { READY NO_SHOPIFY HISTORY_UNAVAILABLE MIXED_CURRENCY UNAVAILABLE }
+
+  type BusinessHealthStockRunway {
+    productId: ID!
+    productTitle: String!
+    variantId: ID!
+    variantTitle: String!
+    sku: String
+    tracked: Boolean!
+    quantity: Int
+    unitCost: String
+    fallbackUnitCost: String
+    variantLeadTimeDays: Int
+    velocity30: Float
+    velocity7: Float
+    daysLeft: Float
+    stockOutDate: String
+    leadTimeDays: Int!
+    belowLeadTime: Boolean!
+  }
+
+  type ClientBusinessHealth {
+    clientId: ID!
+    from: String!
+    to: String!
+    currency: String
+    hasShopify: Boolean!
+    hasMeta: Boolean!
+    inventoryAvailable: Boolean!
+    runwayAvailable: Boolean!
+    marginStatus: BusinessHealthMarginStatus!
+    stockRunway: [BusinessHealthStockRunway!]!
+    breakEvenRoas: String
+    actualMetaRoas: String
+    metaCurrencyMismatch: Boolean!
+    notReachable: Boolean!
+    costCoverage: String
+    isEstimate: Boolean!
+    belowBreakEven: Boolean!
+    fixedExpenses: String
+  }
+
+  enum BusinessHealthAlertType { STOCK_RUNWAY BREAK_EVEN_ROAS }
+
+  type BusinessHealthAlertRule {
+    type: BusinessHealthAlertType!
+    enabled: Boolean!
+  }
+
+  type ClientBusinessHealthSignal {
+    clientId: ID!
+    belowBreakEven: Boolean!
+    isEstimate: Boolean!
+    lowRunwayCount: Int!
+  }
+
   type ClientBusinessDefaults {
     clientId: ID!
     defaultLeadTimeDays: Int
@@ -646,6 +702,9 @@ export const typeDefs = /* GraphQL */ `
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
+    clientBusinessHealth(clientId: ID!, from: String!, to: String!): ClientBusinessHealth!
+    clientsBusinessHealthSignals(organizationId: ID, days: Int!): [ClientBusinessHealthSignal!]!
+    clientBusinessHealthAlertRules(clientId: ID!): [BusinessHealthAlertRule!]!
     clientExpenses(clientId: ID!, asOf: String): [ClientExpense!]!
     clientProductSettings(clientId: ID!): [ProductSetting!]!
     clientBusinessDefaults(clientId: ID!): ClientBusinessDefaults
@@ -721,6 +780,7 @@ export const typeDefs = /* GraphQL */ `
     dismissNotification(id: ID!): Notification!
     updateOnboarding(dismissed: Boolean, completed: Boolean, restart: Boolean, lastStep: Int): OnboardingState!
     seedDemoData: Boolean!
+    setBusinessHealthAlertRule(clientId: ID!, type: BusinessHealthAlertType!, enabled: Boolean!): BusinessHealthAlertRule!
     addClientExpense(clientId: ID!, input: ClientExpenseInput!): ClientExpense!
     endClientExpense(id: ID!, endDate: String!): ClientExpense!
     replaceClientExpense(id: ID!, input: ClientExpenseInput!): ClientExpense!

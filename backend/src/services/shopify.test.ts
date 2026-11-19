@@ -116,6 +116,21 @@ beforeEach(() => {
         return Response.json({ data: { shop: { currencyCode: 'USD' },
           sales: { tableData: { rows: salesRows }, parseErrors: [] }, traffic: { tableData: { rows: trafficRows }, parseErrors: [] } } });
       }
+      const pageInfo = { hasNextPage: false, endCursor: null };
+      if (query.includes('BusinessHealthInventory')) {
+        return Response.json({ data: { productVariants: { pageInfo, nodes: [{
+          ...variant('1', 3), product: { id: 'gid://shopify/Product/1', title: 'Tee' },
+          inventoryItem: { tracked: true, unitCost: { amount: '1' } },
+        }] } } });
+      }
+      if (query.includes('BusinessHealthOrders')) {
+        return Response.json({ data: { shop: { currencyCode: 'USD' }, orders: { pageInfo, nodes: [{
+          id: 'gid://shopify/Order/1001', createdAt: dayOffset(-2) + 'T15:00:00Z',
+          lineItems: { pageInfo, nodes: [{ currentQuantity: 30, isGiftCard: false, variant: { id: variant('1', 3).id },
+            priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: '100', currencyCode: 'USD' } },
+          }] },
+        }] } } });
+      }
       if (query.includes('Inventory')) {
         return Response.json({ data: { products: { nodes: inventoryProducts, pageInfo: { hasNextPage: inventoryHasNextPage, endCursor: 'cursor-1' } } } });
       }
@@ -377,6 +392,9 @@ test('scheduled sync imports every connected store without a signed-in user', as
   assert.equal(await prisma.metric.count({ where: { integrationId, metricKey: 'order_revenue' } }), 2);
   assert.deepEqual((await dailyRows('net_sales')).map(row => row.sourceKey), ['day:' + dayOffset(-2), 'day:' + dayOffset(-1)]);
   assert.equal(await prisma.metric.count({ where: { integrationId, metricKey: 'refund_amount' } }), 1);
+  assert.equal(await prisma.notification.count({
+    where: { clientId: 'client-a', metricType: 'business_health', metricKey: 'stock_runway', resolvedAt: null },
+  }), 1);
   await prisma.integration.delete({ where: { id: 'shop-pending' } });
 });
 

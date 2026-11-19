@@ -2,6 +2,7 @@ import { useMemo, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
   GET_CLIENTS,
+  GET_CLIENT_BUSINESS_HEALTH,
   GET_CLIENT_NOTES,
   GET_CLIENT_OVERVIEW,
   GET_CLIENTS_OVERVIEW,
@@ -13,12 +14,16 @@ import {
 import { clientRemovalNotes, managesOrganization } from '@/lib/removal';
 import { ROUTES } from '@/lib/routes';
 import { navigate, replaceNavigate } from '@/lib/router';
+import { closedDateRange, reportingToday } from '@/lib/date-range';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
 import { useOrganization } from '@/context/OrganizationContext';
 import { evaluateHealth } from '@/lib/client-health';
 import { parseInvestigationFocus } from '@/lib/investigations';
 import { InvestigationContext } from '@/components/InvestigationContext';
+import type { ClientBusinessHealth } from '@/lib/business-health';
+import { BusinessHealthTab } from '@/components/views/clients/detail/BusinessHealthTab';
+import { BusinessSettingsTab } from '@/components/views/clients/detail/BusinessSettingsTab';
 import { cn } from '@/lib/utils';
 import type { Client, ClientNote, ClientOverview, HealthStatus, Integration, Organization } from '@/types';
 import { ConfirmRemoveDialog } from '@/components/ConfirmRemoveDialog';
@@ -48,7 +53,7 @@ import {
 } from '@/components/views/clients/detail';
 
 const NO_CLIENTS: Client[] = [];
-const VALID_TABS = ['overview', 'orders', 'inventory', 'ads', 'email', 'notes'] as const;
+const VALID_TABS = ['overview', 'orders', 'inventory', 'ads', 'email', 'notes', 'business-health', 'business-settings'] as const;
 type TabKey = (typeof VALID_TABS)[number];
 
 const RANGE_DAYS: Record<DateRangePreset, number> = { '7d': 7, '30d': 30, '90d': 90 };
@@ -106,7 +111,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const { from, to } = useMemo(() => computeDateRange(activeRange), [activeRange]);
   const rangeDays = RANGE_DAYS[activeRange];
 
-  const updateSearch = (changes: { tab?: string; range?: string }) => {
+  const updateSearch = (changes: { tab?: string; range?: string; missingCost?: boolean }) => {
     const params = new URLSearchParams(window.location.search);
     if (changes.tab !== undefined) {
       if (changes.tab === 'overview') {
@@ -122,6 +127,8 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         params.set('range', changes.range);
       }
     }
+    if (changes.missingCost === true) params.set('missingCost', '1');
+    if (changes.missingCost === false || (changes.tab && changes.tab !== 'business-settings')) params.delete('missingCost');
     const qs = params.toString();
     replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
   };
@@ -153,6 +160,14 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
     skip: !client,
   });
   const overview = overviewQuery.data?.clientOverview;
+  const today = client ? reportingToday(client.reportingTimezone) : to;
+  const healthRange = closedDateRange(activeRange, today);
+  const businessHealthQuery = useQuery<{ clientBusinessHealth: ClientBusinessHealth }>(GET_CLIENT_BUSINESS_HEALTH, {
+    variables: { clientId, ...healthRange },
+    skip: !client || (activeTab !== 'business-health' && activeTab !== 'business-settings'),
+    fetchPolicy: 'cache-and-network',
+  });
+  const businessHealth = businessHealthQuery.data?.clientBusinessHealth;
 
   const notesQuery = useQuery<{ clientNotes: ClientNote[] }>(GET_CLIENT_NOTES, {
     variables: { clientId, from: NOTES_FROM, to: NOTES_TO },
@@ -303,6 +318,8 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
             {metaNeedsSetup && <SetupMarker label="Needs Meta connection" />}
           </TabsTrigger>
           <TabsTrigger value="email">Email</TabsTrigger>
+          <TabsTrigger value="business-health">Business Health</TabsTrigger>
+          <TabsTrigger value="business-settings">Expenses &amp; product settings</TabsTrigger>
           <TabsTrigger value="notes">Notes</TabsTrigger>
         </TabsList>
 
@@ -342,6 +359,21 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
 
         <TabsContent value="email" className="mt-0 flex min-h-0 flex-1 flex-col">
           <EmailTab clientId={client.id} />
+        </TabsContent>
+
+        <TabsContent value="business-health" className="mt-0">
+          {businessHealthQuery.error ? <p role="alert" className="text-sm text-destructive">Could not load Business Health.</p>
+            : businessHealth ? <BusinessHealthTab health={businessHealth}
+              openSettings={(missingCost) => updateSearch({ tab: 'business-settings', missingCost })} />
+            : <Skeleton className="h-40 w-full" />}
+        </TabsContent>
+
+        <TabsContent value="business-settings" className="mt-0">
+          {businessHealthQuery.error && <p role="alert" className="mb-2 text-sm text-destructive">Could not load Shopify product data.</p>}
+          <BusinessSettingsTab key={clientId} clientId={clientId} today={today} canWrite={canDelete}
+            health={businessHealth} healthLoading={businessHealthQuery.loading} missingCost={searchParams.get('missingCost') === '1'}
+            setMissingCost={(missingCost) => updateSearch({ missingCost })}
+            refreshHealth={() => businessHealthQuery.refetch()} />
         </TabsContent>
 
         <TabsContent value="notes" className="mt-0 flex min-h-0 flex-1 flex-col">

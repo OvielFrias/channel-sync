@@ -3,6 +3,7 @@ import { prisma } from './prisma.js';
 import { syncShopifyDailyMetricsFor, syncShopifyOrdersFor } from './shopify-resolvers.js';
 import { syncMetaInsightsFor } from './meta-resolvers.js';
 import { syncEmailReportsFor } from './services/email-reports.js';
+import { checkBusinessHealthAlerts } from './services/business-health-alerts.js';
 import { checkStockAlerts } from './services/stock-alerts.js';
 
 // Daily at 02:00 UTC unless SYNC_SCHEDULE overrides it; "off" disables scheduled syncing.
@@ -60,7 +61,7 @@ async function runSync(only?: string[]) {
   const meta = await prisma.integration.findMany({
     where: { ...scope, platform: 'meta_ads', enabled: true, currency: { not: null },
       client: { organization: { metaConnection: { isNot: null } } } },
-    select: { id: true, sourceAccountId: true, sourceTimezone: true, currency: true },
+    select: { id: true, clientId: true, sourceAccountId: true, sourceTimezone: true, currency: true },
   });
 
   // Klaviyo and Omnisend accounts each read with their own stored key.
@@ -93,6 +94,10 @@ async function runSync(only?: string[]) {
   if (!only || shopify.length) {
     const clientIds = only ? [...new Set(shopify.map(integration => integration.clientId))] : undefined;
     await attempt('stock alerts', () => checkStockAlerts(new Date(), { clientIds }));
+  }
+  if (!only || shopify.length || meta.length) {
+    const clientIds = only ? [...new Set([...shopify, ...meta].map(integration => integration.clientId))] : undefined;
+    await attempt('business health alerts', () => checkBusinessHealthAlerts(new Date(), clientIds));
   }
   console.log(`${only ? 'First sync' : 'Sync'} finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
 }

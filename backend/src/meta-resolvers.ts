@@ -6,13 +6,11 @@ import { getMetaAdsInsights } from './services/meta-ads.js';
 import { fetchDailyInsights, linkMetaAdAccount, listMetaAdAccounts, saveMetaToken } from './services/meta-insights.js';
 import { buildMetaAuthorizeUrl } from './services/meta-oauth.js';
 import { safeIntegration } from './client-resolvers.js';
-import { META_METRICS, metaDailyBatch, type MetaDailyInput, type MetaDayValues } from './services/meta-metric-mapping.js';
+import { ATTRIBUTION_KEY, META_METRICS, metaDailyBatch, type MetaDailyInput, type MetaDayValues } from './services/meta-metric-mapping.js';
 import { addDays, closedDayRange, localMidnightInstant, storeDate } from './services/shopify-daily.js';
 import { decimalText } from './shopify-resolvers.js';
 import { startFirstSync } from './sync-scheduler.js';
 
-// Purchases credited up to 7 days after a click or 1 day after a view (Sept 28 decision).
-const ATTRIBUTION_KEY = 'purchase:7d-click:1d-view:impression-time';
 // Re-pulling the last 7 closed days lets late-credited conversions update the days they belong to.
 const DEFAULT_SYNC_DAYS = 30;
 const MAX_SYNC_DAYS = 60;

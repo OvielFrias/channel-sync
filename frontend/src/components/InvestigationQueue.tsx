@@ -1,4 +1,5 @@
 import type { ClientHealthItem } from '@/lib/client-health';
+import type { BusinessHealthSignal } from '@/lib/business-health';
 import type { DateRangePreset } from '@/lib/date-range';
 import { buildInvestigationQueue, investigationHref, investigationMoney } from '@/lib/investigations';
 import { formatAgo } from '@/lib/relative-time';
@@ -8,13 +9,16 @@ import { StockWarningLine } from '@/components/StockAlertBadge';
 import { Link } from '@/components/ui/link';
 import { Section } from '@/components/ui/section';
 
-export function InvestigationQueue({ items, rules, range, stockByClient }: {
+export function InvestigationQueue({ items, rules, range, stockByClient, businessHealthByClient, businessHealthLoading, businessHealthError }: {
   items: ClientHealthItem[];
   rules: ThresholdRules;
   range: DateRangePreset;
   stockByClient?: ReadonlyMap<string, Notification[]>;
+  businessHealthByClient?: ReadonlyMap<string, BusinessHealthSignal>;
+  businessHealthLoading?: boolean;
+  businessHealthError?: boolean;
 }) {
-  const entries = buildInvestigationQueue(items, rules, stockByClient);
+  const entries = buildInvestigationQueue(items, rules, stockByClient, businessHealthByClient);
   const days = range.slice(0, -1);
   return (
     <Section
@@ -24,8 +28,10 @@ export function InvestigationQueue({ items, rules, range, stockByClient }: {
       fill
       className="lg:flex-[2]"
     >
+      {businessHealthLoading && <p role="status" className="pb-2 text-xs text-muted-foreground">Checking Business Health…</p>}
+      {businessHealthError && <p role="status" className="pb-2 text-xs text-warning">Business Health checks could not be loaded.</p>}
       {entries.length === 0 ? (
-        <p className="py-2 text-sm">All clients are on track with no detected data issues.</p>
+        !businessHealthLoading && !businessHealthError && <p className="py-2 text-sm">All clients are on track with no detected data issues.</p>
       ) : (
         <ol className="divide-y" aria-label="Investigation priority">
           {entries.map((entry, index) => {
@@ -42,7 +48,11 @@ export function InvestigationQueue({ items, rules, range, stockByClient }: {
                       </span>
                     </div>
                     <ul className="space-y-1 text-sm">
-                      {entry.evidence.map((e) => <li key={e.focus}>{e.text}</li>)}
+                      {entry.evidence.map((e) => <li key={e.focus}>
+                        {entry.focus !== 'business-health' && (e.focus === 'break-even' || e.focus === 'runway')
+                          ? <Link href={`${ROUTES.clientDetail(client.id)}?range=${range}&tab=business-health`} className="hover:underline">{e.text}</Link>
+                          : e.text}
+                      </li>)}
                     </ul>
                     <StockWarningLine alerts={entry.stock} />
                     <p className="text-xs text-muted-foreground">

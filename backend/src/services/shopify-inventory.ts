@@ -11,6 +11,24 @@ export interface ShopifyInventoryItem {
   // Total across locations. Null when the store does not track this variant.
   // Negative values are real (oversold) and are passed through unchanged.
   quantity: number | null;
+  unitCost?: string | null;
+}
+
+type InventoryVariant = {
+  id: string; title: string; sku: string | null; inventoryQuantity: number | null;
+  inventoryItem: { tracked: boolean; unitCost?: { amount: string } | null };
+};
+
+function inventoryItem(product: { id: string; title: string }, variant: InventoryVariant): ShopifyInventoryItem {
+  return {
+    productId: product.id,
+    productTitle: product.title,
+    variantId: variant.id,
+    variantTitle: variant.title,
+    sku: variant.sku || null,
+    tracked: variant.inventoryItem.tracked,
+    quantity: variant.inventoryItem.tracked ? variant.inventoryQuantity : null,
+  };
 }
 
 interface InventoryResponse {
@@ -18,10 +36,7 @@ interface InventoryResponse {
     nodes: Array<{
       id: string; title: string;
       variants: {
-        nodes: Array<{
-          id: string; title: string; sku: string | null; inventoryQuantity: number | null;
-          inventoryItem: { tracked: boolean };
-        }>;
+        nodes: InventoryVariant[];
         pageInfo: { hasNextPage: boolean };
       };
     }>;
@@ -59,15 +74,7 @@ export async function fetchInventoryPage(
     if (product.variants.pageInfo.hasNextPage) {
       throw new Error(`Product ${product.id} has more than ${VARIANTS_PER_PRODUCT} variants; inventory would be incomplete`);
     }
-    return product.variants.nodes.map(variant => ({
-      productId: product.id,
-      productTitle: product.title,
-      variantId: variant.id,
-      variantTitle: variant.title,
-      sku: variant.sku || null,
-      tracked: variant.inventoryItem.tracked,
-      quantity: variant.inventoryItem.tracked ? variant.inventoryQuantity : null,
-    }));
+    return product.variants.nodes.map(variant => inventoryItem(product, variant));
   });
   return { items, nextCursor: products.pageInfo.hasNextPage ? products.pageInfo.endCursor : null };
 }
@@ -96,4 +103,46 @@ export async function fetchProducts(integrationId: string): Promise<ShopifyProdu
     after = products.pageInfo.endCursor;
   }
   return found;
+}
+
+// A flat connection includes every variant of large products without a nested page per product.
+const COST_INVENTORY_QUERY = `#graphql
+  query BusinessHealthInventory($after: String) {
+    productVariants(first: 100, after: $after) {
+      nodes { id title sku inventoryQuantity product { id title } inventoryItem { tracked unitCost { amount } } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+async function fetchInventoryCostPage(integrationId: string, after: string | null) {
+  const { productVariants } = await shopifyGraphql<{ productVariants: {
+    nodes: Array<InventoryVariant & { product: { id: string; title: string } }>;
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+  } }>(integrationId, COST_INVENTORY_QUERY, { after }, undefined, { allowMissingUnitCost: true, retryThrottled: true });
+  if (productVariants.pageInfo.hasNextPage && !productVariants.pageInfo.endCursor) {
+    throw new Error('Shopify returned an inventory page without its continuation cursor');
+  }
+  return {
+    items: productVariants.nodes.map(variant => ({
+      ...inventoryItem(variant.product, variant),
+      unitCost: variant.inventoryItem.unitCost?.amount ?? null,
+    })),
+    nextCursor: productVariants.pageInfo.hasNextPage ? productVariants.pageInfo.endCursor : null,
+  };
+}
+
+/** Read the full catalogue or fail, so alert checks never act on partial inventory. */
+export async function fetchStoreInventory(integrationId: string, withCost = false): Promise<ShopifyInventoryItem[]> {
+  const items: ShopifyInventoryItem[] = [];
+  const maxPages = withCost ? 250 : 40;
+  let cursor: string | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    const result: { items: ShopifyInventoryItem[]; nextCursor: string | null } = withCost
+      ? await fetchInventoryCostPage(integrationId, cursor)
+      : await fetchInventoryPage(integrationId, { first: 50, after: cursor });
+    items.push(...result.items);
+    cursor = result.nextCursor;
+    if (!cursor) return items;
+  }
+  throw new Error(`Inventory for integration ${integrationId} did not finish in ${maxPages} pages`);
 }

@@ -485,18 +485,28 @@ model ClientBusinessDefault {
 // configuration only: they are read by the scheduled check, never by metric imports.
 // productKey is the Shopify product or variant id; "" is the client-wide rule every variant
 // falls back to. An empty string rather than NULL keeps one row per key in one unique index.
+enum AlertRuleType {
+  STOCK_UNITS
+  STOCK_RUNWAY
+  BREAK_EVEN_ROAS
+}
+
+// Alert rules are configuration read by the scheduled check. For stock-unit rules, productKey
+// is a Shopify product or variant ID. The empty key is the client-wide rule for each type.
 model StockAlertRule {
   id             String   @id @default(cuid())
   clientId       String
   productKey     String   @default("")
-  thresholdUnits Int
+  type           AlertRuleType @default(STOCK_UNITS)
+  // Only unit-based rules have a configured unit threshold. Business Health derives its thresholds.
+  thresholdUnits Int?
   // A disabled rule stays visible but opens no new alerts.
   enabled        Boolean  @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   client         Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
-  @@unique([clientId, productKey])
+  @@unique([clientId, type, productKey])
   @@index([clientId, enabled])
 }
 

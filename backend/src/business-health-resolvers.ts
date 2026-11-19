@@ -9,6 +9,9 @@ import {
   managedClientScope,
 } from './access.js';
 import { prisma } from './prisma.js';
+import { businessHealthRuleTypes } from './services/business-health-alerts.js';
+import { fetchClientBusinessHealth } from './services/client-business-health.js';
+import { validateOverviewDates } from './services/client-overview.js';
 
 const expenseTypes = ['FIXED_MONTHLY', 'PER_ORDER_FLAT', 'PER_ORDER_PERCENT'] as const;
 type ExpenseTypeValue = typeof expenseTypes[number];
@@ -85,13 +88,26 @@ async function readableClient(ctx: Context, clientId: string) {
   const user = await actor(ctx);
   const client = await prisma.client.findFirst({
     where: { id: clientId, ...clientScope(user) },
-    select: { id: true },
+    select: { id: true, reportingTimezone: true },
   });
   if (!client) return forbidden();
   return client;
 }
 
 export const businessHealthQueries = {
+  clientBusinessHealth: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+    const client = await readableClient(ctx, args.clientId);
+    validateOverviewDates(args.from, args.to);
+    return fetchClientBusinessHealth(client, args);
+  },
+  clientBusinessHealthAlertRules: async (_: unknown, args: { clientId: string }, ctx: Context) => {
+    await readableClient(ctx, args.clientId);
+    const rules = await prisma.stockAlertRule.findMany({
+      where: { clientId: args.clientId, productKey: '', type: { in: [...businessHealthRuleTypes] } },
+      select: { type: true, enabled: true },
+    });
+    return businessHealthRuleTypes.map(type => ({ type, enabled: rules.find(rule => rule.type === type)?.enabled ?? true }));
+  },
   clientExpenses: async (_: unknown, args: { clientId: string; asOf?: string | null }, ctx: Context) => {
     await readableClient(ctx, args.clientId);
     const asOf = args.asOf == null ? null : dateText(args.asOf, 'asOf');
@@ -141,6 +157,19 @@ function expenseData(input: ExpenseInput) {
 }
 
 export const businessHealthMutations = {
+  setBusinessHealthAlertRule: (_: unknown, args: {
+    clientId: string; type: typeof businessHealthRuleTypes[number]; enabled: boolean;
+  }, ctx: Context) => prisma.$transaction(async db => {
+    await managedClient(ctx, args.clientId, db);
+    const { clientId, type, enabled } = args;
+    const key = { clientId, type, productKey: '' };
+    return db.stockAlertRule.upsert({
+      where: { clientId_type_productKey: key },
+      create: { ...key, enabled },
+      update: { enabled },
+      select: { type: true, enabled: true },
+    });
+  }),
   addClientExpense: (_: unknown, args: { clientId: string; input: ExpenseInput }, ctx: Context) =>
     prisma.$transaction(async db => {
       // managedClient has confirmed ctx.userId belongs to an existing user.

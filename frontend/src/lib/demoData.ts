@@ -8,6 +8,8 @@ import type {
   ShopifyInventoryPage, ShopifyOrder, ShopifySetup, StockAlertRule, ThresholdRules,
 } from '@/types';
 
+import type { ClientBusinessHealth } from './business-health';
+
 const ORG_ID = 'demo-org';
 const DAY_MS = 86_400_000;
 const CURRENCY = 'USD';
@@ -424,3 +426,27 @@ export const demoOrganizationMembers = [
   { userId: 'demo-analyst-1', email: 'analyst.one@example.com', role: 'ANALYST', createdAt: '2026-02-10T15:00:00.000Z' },
   { userId: 'demo-analyst-2', email: 'analyst.two@example.com', role: 'ANALYST', createdAt: '2026-03-18T15:00:00.000Z' },
 ];
+
+export function demoBusinessHealth(clientId: string, from: string, to: string, now = Date.now()): ClientBusinessHealth {
+  const brand = brandFor(clientId);
+  const actual = brand ? demoClientOverview(clientId, from, to, now)?.totals.metaRoas ?? null : null;
+  const breakEven = brand ? 2.1 : null;
+  const stockRunway = (brand ? demoInventory(shopifyId(brand)).items : []).map((item, index) => {
+    const velocity30 = index === 0 ? 2 : 1;
+    const daysLeft = item.quantity === null ? null : item.quantity / velocity30;
+    return {
+      ...item, unitCost: index === 1 || index === 2 ? null : '4.25', fallbackUnitCost: index === 2 ? '6.50' : null,
+      variantLeadTimeDays: null, velocity30, velocity7: velocity30 + 0.3, daysLeft,
+      stockOutDate: daysLeft === null ? null : isoDay(now + Math.floor(daysLeft) * DAY_MS),
+      leadTimeDays: 14, belowLeadTime: daysLeft !== null && daysLeft < 14,
+    };
+  }).sort((a, b) => (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity));
+  return {
+    clientId, currency: brand ? CURRENCY : null, hasShopify: !!brand, hasMeta: !!brand, inventoryAvailable: !!brand,
+    runwayAvailable: !!brand, marginStatus: brand ? 'READY' : 'NO_SHOPIFY',
+    breakEvenRoas: breakEven?.toString() ?? null, actualMetaRoas: actual?.toString() ?? null, metaCurrencyMismatch: false,
+    notReachable: false, costCoverage: brand ? '88' : null, isEstimate: !!brand,
+    belowBreakEven: actual !== null && breakEven !== null && actual < breakEven,
+    fixedExpenses: brand ? '180' : null, stockRunway,
+  };
+}

@@ -24,3 +24,13 @@ export function computeDateRange(preset: DateRangePreset, now = new Date()): { f
     to: formatDateIso(toDate),
   };
 }
+
+export function reportingToday(timeZone: string, now = new Date()): string {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone }).format(now);
+}
+
+export function closedDateRange(preset: DateRangePreset, today: string): { from: string; to: string } {
+  const latestClosedDay = new Date(today + 'T12:00:00');
+  latestClosedDay.setDate(latestClosedDay.getDate() - 1);
+  return computeDateRange(preset, latestClosedDay);
+}

@@ -92,6 +92,13 @@ beforeEach(async () => {
     const url = String(input);
     if (!url.includes('/graphql.json')) throw new Error('Unexpected fetch ' + url);
     const { query } = JSON.parse(String(init?.body)) as { query: string };
+    const pageInfo = { hasNextPage: false, endCursor: null };
+    if (query.includes('BusinessHealthOrders')) {
+      return Response.json({ data: { shop: { currencyCode: 'USD' }, orders: { nodes: [], pageInfo } } });
+    }
+    if (query.includes('BusinessHealthInventory')) {
+      return Response.json({ data: { productVariants: { nodes: [], pageInfo } } });
+    }
     if (!query.includes('Inventory')) throw new Error('Unexpected query ' + query.slice(0, 40));
     inventoryRequests++;
     return Response.json({ data: { products: {

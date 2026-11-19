@@ -1,10 +1,12 @@
 import type { ClientHealthItem, HealthBreaches } from '@/lib/client-health';
+import type { BusinessHealthSignal } from '@/lib/business-health';
 import type { DateRangePreset } from '@/lib/date-range';
 import { formatAgo, isStale } from '@/lib/relative-time';
 import { ROUTES } from '@/lib/routes';
 import type { Notification, ThresholdRules } from '@/types';
 
 export type InvestigationFocus = keyof HealthBreaches | 'data';
+type PerformanceEvidence = { focus: InvestigationFocus; text: string };
 
 export function parseInvestigationFocus(value: string | null): InvestigationFocus | null {
   return value === 'mer' || value === 'cpa' || value === 'merDrop' || value === 'data' ? value : null;
@@ -12,8 +14,8 @@ export function parseInvestigationFocus(value: string | null): InvestigationFocu
 
 export interface Investigation {
   item: ClientHealthItem;
-  focus: InvestigationFocus;
-  evidence: { focus: InvestigationFocus; text: string }[];
+  focus: InvestigationFocus | 'business-health';
+  evidence: (PerformanceEvidence | { focus: 'break-even' | 'runway'; text: string })[];
   cautions: string[];
   nextStep: string;
   /** Open low-stock alerts for the client; these come from the backend, not from the rules. */
@@ -48,7 +50,7 @@ export function buildInvestigation(item: ClientHealthItem, rules: ThresholdRules
   if (summary.mixedCurrency) cautions.push('Mixed currencies without conversion; monetary totals and ratios need review.');
   else if (!summary.currency) cautions.push('Currency unavailable; spend cannot be compared reliably.');
 
-  const evidence: Investigation['evidence'] = [];
+  const evidence: PerformanceEvidence[] = [];
   if (health.breaches.mer && totals.mer != null) {
     evidence.push({ focus: 'mer', text: `MER ${totals.mer.toFixed(2)}x vs ${rules.merFloor.toFixed(2)}x floor` });
   }
@@ -66,8 +68,27 @@ export function buildInvestigation(item: ClientHealthItem, rules: ThresholdRules
 }
 
 /** A client with an open stock alert needs attention even when its MER, CPA and data are fine. */
-function buildQueueEntry(item: ClientHealthItem, rules: ThresholdRules, stock: Notification[]): Investigation | null {
+function buildQueueEntry(
+  item: ClientHealthItem, rules: ThresholdRules, stock: Notification[], business?: BusinessHealthSignal,
+): Investigation | null {
   const entry = buildInvestigation(item, rules);
+  const signals: Investigation['evidence'] = [];
+  if (business?.belowBreakEven) {
+    signals.push({ focus: 'break-even', text: `Meta ROAS is below break-even ROAS${business.isEstimate ? ' (estimate)' : ''}.` });
+  }
+  if (business?.lowRunwayCount) {
+    signals.push({ focus: 'runway', text: `Stock runs out before reorder for ${business.lowRunwayCount} ${business.lowRunwayCount === 1 ? 'variant' : 'variants'}.` });
+  }
+  if (signals.length) {
+    const hasPerformanceBreach = !!entry?.evidence.length;
+    return {
+      item, stock, stockOnly: false,
+      focus: hasPerformanceBreach ? entry.focus : 'business-health',
+      evidence: [...(entry?.evidence ?? []), ...signals],
+      cautions: entry?.cautions ?? [],
+      nextStep: hasPerformanceBreach ? entry.nextStep : 'Review break-even ROAS and reorder timing in Business Health.',
+    };
+  }
   if (entry) return { ...entry, stock };
   if (!stock.length) return null;
   return {
@@ -86,11 +107,12 @@ export function buildInvestigationQueue(
   items: ClientHealthItem[],
   rules: ThresholdRules,
   stockByClient: ReadonlyMap<string, Notification[]> = new Map(),
+  businessHealthByClient?: ReadonlyMap<string, BusinessHealthSignal>,
 ): Investigation[] {
   const severity = (entry: Investigation) => entry.evidence.length ? (entry.item.health.status === 'bad' ? 0 : 1) : 2;
   const currency = (entry: Investigation) => entry.item.summary.mixedCurrency ? null : entry.item.summary.currency;
   return items.flatMap((item) => {
-    const entry = buildQueueEntry(item, rules, stockByClient.get(item.client.id) ?? []);
+    const entry = buildQueueEntry(item, rules, stockByClient.get(item.client.id) ?? [], businessHealthByClient?.get(item.client.id));
     return entry ? [entry] : [];
   }).sort((a, b) => {
     const tier = severity(a) - severity(b);
@@ -107,5 +129,6 @@ export function buildInvestigationQueue(
 export function investigationHref(entry: Investigation, range: DateRangePreset): string {
   // Stock alerts are opened and resolved on the Alerts page; the client page has no stock context.
   if (entry.stockOnly) return `${ROUTES.alerts}?range=${range}`;
+  if (entry.focus === 'business-health') return `${ROUTES.clientDetail(entry.item.client.id)}?range=${range}&tab=business-health`;
   return `${ROUTES.clientDetail(entry.item.client.id)}?${new URLSearchParams({ range, tab: 'overview', investigate: entry.focus })}`;
 }

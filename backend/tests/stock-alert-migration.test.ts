@@ -9,6 +9,7 @@ import { createClient } from '@libsql/client';
 const folder = process.env.CHANNELSYNC_TEST_DIR; if (!folder) throw new Error('Use npm test for an isolated database');
 const MIGRATION = '20261028000000_stock_alert_rules';
 const migrations = (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort();
+const BUSINESS_HEALTH_MIGRATION = migrations.find(name => name.endsWith('_business_health_alert_rules'))!;
 const migrationSql = (name: string) => readFile(`prisma/migrations/${name}/migration.sql`, 'utf8');
 const dbUrl = (name: string) => 'file:' + path.join(folder, name).replaceAll('\\', '/');
 type Db = ReturnType<typeof createClient>;
@@ -26,7 +27,8 @@ test('a fresh deployment creates the rule table and the new alert columns', asyn
     ['id', 'TEXT', 1, null],
     ['clientId', 'TEXT', 1, null],
     ['productKey', 'TEXT', 1, "''"],
-    ['thresholdUnits', 'INTEGER', 1, null],
+    ['type', 'TEXT', 1, "'STOCK_UNITS'"],
+    ['thresholdUnits', 'INTEGER', 0, null],
     ['enabled', 'BOOLEAN', 1, 'true'],
     ['createdAt', 'DATETIME', 1, 'CURRENT_TIMESTAMP'],
     ['updatedAt', 'DATETIME', 1, null],
@@ -69,9 +71,11 @@ test('upgrading keeps existing alerts open and unspecific, and adds no rules', a
   db.close();
 });
 
-test('the rule identity is one row per client and product key', async () => {
+test('the rule identity includes the type and preserves existing thresholds on upgrade', async () => {
   const db = createClient({ url: dbUrl('stock-alerts-identity.db') });
-  for (const migration of migrations) await db.executeMultiple(await migrationSql(migration));
+  for (const migration of migrations.filter(name => name < BUSINESS_HEALTH_MIGRATION)) {
+    await db.executeMultiple(await migrationSql(migration));
+  }
   await db.executeMultiple(`
     INSERT INTO "Organization" ("id","name","updatedAt") VALUES ('org-x','X',0);
     INSERT INTO "Client" ("id","organizationId","name","reportingTimezone","updatedAt")
@@ -79,13 +83,23 @@ test('the rule identity is one row per client and product key', async () => {
     INSERT INTO "StockAlertRule" ("id","clientId","productKey","thresholdUnits","updatedAt")
       VALUES ('r1','cx','',5,0),('r2','cx','gid://shopify/Product/1',9,0);
   `);
+  await db.executeMultiple(await migrationSql(BUSINESS_HEALTH_MIGRATION));
+  assert.deepEqual(await rows(db, 'SELECT "id","type","thresholdUnits" FROM "StockAlertRule" ORDER BY "id"'), [
+    { id: 'r1', type: 'STOCK_UNITS', thresholdUnits: 5 },
+    { id: 'r2', type: 'STOCK_UNITS', thresholdUnits: 9 },
+  ]);
+  await db.executeMultiple(`
+    INSERT INTO "StockAlertRule" ("id","clientId","type","updatedAt")
+      VALUES ('runway','cx','STOCK_RUNWAY',0),('roas','cx','BREAK_EVEN_ROAS',0);
+  `);
+
   await assert.rejects(
     db.execute('INSERT INTO "StockAlertRule" ("id","clientId","productKey","thresholdUnits","updatedAt") VALUES (\'r3\',\'cx\',\'\',7,0)'),
     /UNIQUE/,
   );
   // Another client may use the same key.
   await db.execute('INSERT INTO "StockAlertRule" ("id","clientId","productKey","thresholdUnits","updatedAt") VALUES (\'r4\',\'cy\',\'\',7,0)');
-  assert.equal((await rows(db, 'SELECT "id" FROM "StockAlertRule"')).length, 3);
+  assert.equal((await rows(db, 'SELECT "id" FROM "StockAlertRule"')).length, 5);
 
   // Deleting the client takes its rules with it.
   await db.execute('DELETE FROM "Client" WHERE "id" = \'cx\'');

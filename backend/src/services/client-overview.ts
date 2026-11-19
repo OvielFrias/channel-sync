@@ -3,7 +3,9 @@ import { prisma } from '../prisma.js';
 import { decimalText } from '../shopify-resolvers.js';
 import { addDays, localMidnightInstant, storeDate } from './shopify-daily.js';
 
-export const ATTRIBUTION_KEY = 'purchase:7d-click:1d-view:impression-time';
+import { closedBusinessHealthRange, fetchClientBusinessHealth } from './client-business-health.js';
+import { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
+export { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
 
 export interface EnabledIntegration {
   id: string;
@@ -777,4 +779,25 @@ export async function fetchClientsOverview(params: {
 }): Promise<ClientOverviewSummary[]> {
   const results = await fetchClientsOverviewInternal(params);
   return results.map(toClientOverviewSummary);
+}
+
+export async function fetchBusinessHealthSignals(
+  clients: Array<{ id: string; reportingTimezone: string }>,
+  days: number,
+) {
+  const now = new Date();
+  const signals = [];
+  // Keep concurrent live Shopify reads bounded for larger agencies.
+  for (let offset = 0; offset < clients.length; offset += 4) {
+    signals.push(...await Promise.all(clients.slice(offset, offset + 4).map(async client => {
+      const health = await fetchClientBusinessHealth(client, closedBusinessHealthRange(client, now, days), now);
+      return {
+        clientId: client.id,
+        belowBreakEven: health.belowBreakEven,
+        isEstimate: health.isEstimate,
+        lowRunwayCount: health.stockRunway.filter(row => row.belowLeadTime).length,
+      };
+    })));
+  }
+  return signals;
 }
