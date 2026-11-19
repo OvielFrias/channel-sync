@@ -67,8 +67,8 @@ deploy "$A" || fail 'first deploy failed'
 test "$(keys)" = 1 || fail 'the first deploy did not add exactly one key line'
 grep -qx 'CREDENTIAL_ENCRYPTION_KEY=fixture' "$ENV_FILE" || fail 'the key was joined onto the last line'
 test "$(ls -l "$ENV_FILE" | cut -c1-10)" = '-rw-------' || fail '.env.production is not mode 600'
-sed -n 's/^MCP_OAUTH_SIGNING_KEY=//p' "$ENV_FILE" | openssl base64 -d -A | openssl pkey -inform DER -noout \
-  || fail 'the key is not a DER private key'
+sed -n 's/^MCP_OAUTH_SIGNING_KEY=//p' "$ENV_FILE" | openssl base64 -d -A | openssl pkcs8 -inform DER -nocrypt -out /dev/null 2>/dev/null \
+  || fail 'the key is not a PKCS8 DER private key'
 test "$(grep -c 'Created the MCP sign-in key' "$TMP/output")" = 1 || fail 'the deploy did not say once that it made a key'
 key_hidden 'the first deploy'
 no_leftovers 'the first deploy'

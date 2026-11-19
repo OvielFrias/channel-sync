@@ -70,6 +70,15 @@ function signingKey(privateKey: KeyObject): SigningKey {
   return { privateKey, publicKey, kid: thumbprint(publicKey) };
 }
 
+/** PKCS8 DER, or the PKCS1 DER that `openssl genpkey -outform DER` writes for RSA on OpenSSL 3.0. */
+function derPrivateKey(der: Buffer): KeyObject {
+  try {
+    return createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
+  } catch {
+    return createPrivateKey({ key: der, format: 'der', type: 'pkcs1' });
+  }
+}
+
 let devKey: SigningKey | undefined;
 let configured: { encoded: string; key: SigningKey } | undefined;
 
@@ -84,7 +93,7 @@ function mcpSigningKey(): SigningKey | null {
     return devKey ??= signingKey(generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey);
   }
   if (configured?.encoded !== encoded) {
-    configured = { encoded, key: signingKey(createPrivateKey({ key: Buffer.from(encoded, 'base64'), format: 'der', type: 'pkcs8' })) };
+    configured = { encoded, key: signingKey(derPrivateKey(Buffer.from(encoded, 'base64'))) };
   }
   return configured.key;
 }

@@ -36,7 +36,11 @@ for (const [name, load, type] of [
   const value = process.env[name]?.trim();
   if (!value) continue;
   let key;
-  try { key = load({ key: Buffer.from(value, 'base64'), format: 'der', type }); } catch { key = undefined; }
+  // A private key may also be PKCS1 DER, which `openssl genpkey -outform DER` writes for RSA on OpenSSL 3.0.
+  const der = Buffer.from(value, 'base64');
+  for (const t of type === 'pkcs8' ? ['pkcs8', 'pkcs1'] : [type]) {
+    try { key = load({ key: der, format: 'der', type: t }); break; } catch { key = undefined; }
+  }
   if (key?.asymmetricKeyType !== 'rsa' || key.asymmetricKeyDetails.modulusLength < 2048) {
     throw new Error(`${name} must be a base64 ${type.toUpperCase()} DER RSA key of at least 2048 bits`);
   }

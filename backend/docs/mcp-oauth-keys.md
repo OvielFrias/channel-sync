@@ -18,7 +18,7 @@ marks the request as MCP. This key is separate from `JWT_SECRET`, which signs th
 
 | Variable | What it is |
 |---|---|
-| `MCP_OAUTH_SIGNING_KEY` | The private key, base64 of PKCS8 DER. Unset in production turns MCP sign-in off: the endpoints answer 404 and the backend logs one line. Unset in development, the backend makes a key in memory, so Claude has to sign in again after each restart. A malformed key stops `production-init`. |
+| `MCP_OAUTH_SIGNING_KEY` | The private key, base64 of PKCS8 DER (PKCS1 DER, which `openssl genpkey -outform DER` writes on OpenSSL 3.0, is also accepted). Unset in production turns MCP sign-in off: the endpoints answer 404 and the backend logs one line. Unset in development, the backend makes a key in memory, so Claude has to sign in again after each restart. A malformed key stops `production-init`. |
 | `MCP_OAUTH_PREVIOUS_PUBLIC_KEY` | Optional. The retiring key's public half, base64 of SPKI DER. Published in the JWKS and accepted on verify, so a rotation logs no one out. |
 | `MCP_ISSUER_URL` | The issuer, an HTTPS origin with no path or trailing slash. Apollo's `transport.auth.servers` and `issuers` must be the same string, byte for byte. `compose.prod.yml` gives the backend and Apollo the same value, `https://${CHANNELSYNC_DOMAIN}` unless the Compose `.env` sets `MCP_ISSUER_URL`. Outside Compose it defaults to `API_PUBLIC_URL`. |
 | `MCP_PUBLIC_URL` | The MCP server's URL: the tokens' audience and the only accepted `resource`. Apollo's `audiences` and `resource` use the same value. `compose.prod.yml` sets `https://${CHANNELSYNC_DOMAIN}/mcp` for both unless the Compose `.env` overrides it. Outside Compose it defaults to the issuer plus `/mcp`. |
@@ -50,7 +50,9 @@ line separate if the file does not end with a newline; a blank line is harmless.
 
 ```sh
 umask 077
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out mcp-oauth-key.der
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out mcp-oauth-key.pem
+openssl pkcs8 -topk8 -nocrypt -in mcp-oauth-key.pem -outform DER -out mcp-oauth-key.der
+rm mcp-oauth-key.pem
 printf '\nMCP_OAUTH_SIGNING_KEY=%s\n' "$(base64 < mcp-oauth-key.der | tr -d '\n')" >> .env.production
 rm mcp-oauth-key.der
 chmod 600 .env.production
