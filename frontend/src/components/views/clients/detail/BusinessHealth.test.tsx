@@ -1,13 +1,14 @@
+import { InMemoryCache } from '@apollo/client';
 import type { MockLink } from '@apollo/client/testing';
 import { GraphQLError } from 'graphql';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { BusinessHealthTab } from './BusinessHealthTab';
 import { BusinessSettingsTab } from './BusinessSettingsTab';
 import type { Expense } from '@/lib/business-health';
 import { demoBusinessHealth, demoClients } from '@/lib/demoData';
-import { ADD_CLIENT_EXPENSE, END_CLIENT_EXPENSE, GET_BUSINESS_SETTINGS, REPLACE_CLIENT_EXPENSE, UPSERT_PRODUCT_SETTING } from '@/lib/graphql';
+import { ADD_CLIENT_EXPENSE, END_CLIENT_EXPENSE, GET_BUSINESS_SETTINGS, REPLACE_CLIENT_EXPENSE, SET_BUSINESS_DEFAULTS, UPSERT_PRODUCT_SETTING } from '@/lib/graphql';
 
 const clientId = demoClients[0].id;
 const today = '2026-11-18';
@@ -24,12 +25,13 @@ const savedProduct = {
 const demoProductSettings = health.stockRunway.filter(row => row.fallbackUnitCost != null).map(row => ({
   ...savedProduct, id: row.variantId, productKey: row.variantId, fallbackUnitCost: row.fallbackUnitCost!,
 }));
-const settings = (clientExpenses = [expense], productSettings: typeof savedProduct[] = []) => ({
+const settings = (clientExpenses = [expense], productSettings: typeof savedProduct[] = [], defaultLeadTimeDays: number | null = null) => ({
   request: { query: GET_BUSINESS_SETTINGS, variables: { clientId } },
   result: { data: {
     clientExpenses,
     clientProductSettings: [...demoProductSettings, ...productSettings],
-    clientBusinessDefaults: null,
+    clientBusinessDefaults: defaultLeadTimeDays == null ? null
+      : { __typename: 'ClientBusinessDefaults', clientId, defaultLeadTimeDays },
     clientBusinessHealthAlertRules: [
       { __typename: 'BusinessHealthAlertRule', type: 'STOCK_RUNWAY', enabled: true },
       { __typename: 'BusinessHealthAlertRule', type: 'BREAK_EVEN_ROAS', enabled: true },
@@ -37,10 +39,10 @@ const settings = (clientExpenses = [expense], productSettings: typeof savedProdu
   } },
 });
 
-function renderSettings(mocks: MockLink.MockedResponse[] = [settings()], canWrite = true, missingCost = false) {
+function renderSettings(mocks: MockLink.MockedResponse[] = [settings()], canWrite = true, missingCost = false, cache?: InMemoryCache) {
   const refreshHealth = vi.fn().mockResolvedValue(undefined);
   render(
-    <MockedProvider mocks={mocks}>
+    <MockedProvider mocks={mocks} cache={cache}>
       <BusinessSettingsTab clientId={clientId} today={today} canWrite={canWrite} health={health}
         healthLoading={false} missingCost={missingCost} setMissingCost={vi.fn()} refreshHealth={refreshHealth} />
     </MockedProvider>,
@@ -110,6 +112,36 @@ describe('Business Health', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
     const row = await screen.findByRole('row', { name: /Rosehip Face Oil · Large.*9 days/ });
     expect(within(row).getByText('25')).toBeInTheDocument();
+  });
+
+  it.each(['default', 'product'] as const)('leaves a concurrent %s change intact when saving an untouched dialog', async (kind) => {
+    const cache = new InMemoryCache();
+    const initial = settings([expense], [{ ...savedProduct, leadTimeDays: 19 }], 19);
+    const updated = settings([expense], [{ ...savedProduct, leadTimeDays: 30 }], 30);
+    const saveDefault = vi.fn(() => ({ data: { setClientBusinessDefaults: initial.result.data.clientBusinessDefaults } }));
+    const refreshHealth = renderSettings([
+      initial,
+      {
+        request: { query: SET_BUSINESS_DEFAULTS, variables: { clientId, input: { defaultLeadTimeDays: 19 } } },
+        result: saveDefault,
+      },
+      initial,
+    ], true, false, cache);
+    const editName = kind === 'default' ? 'Edit default' : 'Edit Rosehip Face Oil · Large';
+    await screen.findByText('Default lead time 19 days');
+    fireEvent.click(screen.getByRole('button', { name: editName }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByLabelText('Lead time in days')).toHaveValue(19);
+
+    // Another session saves 30 while this dialog is still open.
+    act(() => { cache.writeQuery({ ...updated.request, data: updated.result.data }); });
+    expect(dialog.getByLabelText('Lead time in days')).toHaveValue(19);
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(saveDefault).not.toHaveBeenCalled();
+    expect(refreshHealth).not.toHaveBeenCalled();
+    expect(screen.getByText('Default lead time 30 days')).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: /Rosehip Face Oil · Large.*30 days/ })).toBeInTheDocument();
   });
 
   it('shows only variants missing both costs and hides write actions for analysts', async () => {

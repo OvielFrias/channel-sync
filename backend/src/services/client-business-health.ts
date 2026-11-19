@@ -30,7 +30,7 @@ export function isBusinessHealthSnapshotStale(computedAt: Date, now: Date) {
   return now.getTime() - computedAt.getTime() >= SNAPSHOT_MAX_AGE_MS;
 }
 
-export function closedBusinessHealthRange(client: HealthClient, now: Date, days: number): Range {
+export function closedBusinessHealthRange(client: Pick<HealthClient, 'reportingTimezone'>, now: Date, days: number): Range {
   const today = storeDate(now.getTime(), client.reportingTimezone);
   return { from: addDays(today, -days), to: addDays(today, -1) };
 }
@@ -237,9 +237,11 @@ export function invalidateBusinessHealthReads(clientId: string) {
   }
 }
 
-export async function refreshBusinessHealthSnapshot(client: HealthClient, now: Date, options: ReadOptions) {
+export async function refreshBusinessHealthSnapshot(
+  client: HealthClient, now: Date, options: ReadOptions, range = closedBusinessHealthRange(client, now, 30),
+) {
   return serializeBusinessHealthRead(client.id, async () => {
-    const { breakEvenInputs, ...health } = await fetchClientBusinessHealth(client, closedBusinessHealthRange(client, now, 30), now, options);
+    const { breakEvenInputs, ...health } = await fetchClientBusinessHealth(client, range, now, options);
     const data = {
       reportingTimezone: client.reportingTimezone, computedAt: new Date(), read: health,
       runwayAvailable: health.runwayAvailable, comparisonAvailable: health.comparisonAvailable,

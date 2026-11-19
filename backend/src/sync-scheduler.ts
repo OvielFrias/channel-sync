@@ -4,6 +4,7 @@ import { syncShopifyDailyMetricsFor, syncShopifyOrdersFor } from './shopify-reso
 import { syncMetaInsightsFor } from './meta-resolvers.js';
 import { syncEmailReportsFor } from './services/email-reports.js';
 import { checkBusinessHealthAlerts } from './services/business-health-alerts.js';
+import { closedBusinessHealthRange } from './services/client-business-health.js';
 import { checkStockAlerts } from './services/stock-alerts.js';
 import type { StoreInventoryReads } from './services/shopify-inventory.js';
 
@@ -90,10 +91,21 @@ async function runSync(only?: string[]) {
     await attempt(`shopify ${integration.sourceAccountId} orders`, () => syncShopifyOrdersFor(integration, SYNC_DAYS));
     await attempt(`shopify ${integration.sourceAccountId} daily`, () => syncShopifyDailyMetricsFor(integration, SYNC_DAYS));
   }
+  // End the comparison at the earliest last closed day across the client and
+  // its accounts. A lagging reporting window becomes eligible when its last
+  // account day closes, even if another reporting day has closed by then.
+  const comparisonRanges = new Map<string, ReturnType<typeof closedBusinessHealthRange>>();
+  for (const integration of meta) {
+    const range = comparisonRanges.get(integration.clientId)
+      ?? closedBusinessHealthRange(integration.client, reportingNow, SYNC_DAYS);
+    const accountRange = closedBusinessHealthRange({ reportingTimezone: integration.sourceTimezone }, reportingNow, SYNC_DAYS);
+    comparisonRanges.set(integration.clientId, accountRange.to < range.to ? accountRange : range);
+  }
+
   const syncedMeta = new Set<string>();
   for (const integration of meta) {
     const synced = await attempt(`meta ${integration.sourceAccountId}`, () =>
-      syncMetaInsightsFor(integration, SYNC_DAYS, false, reportingNow, integration.client.reportingTimezone));
+      syncMetaInsightsFor(integration, SYNC_DAYS, false, reportingNow, comparisonRanges.get(integration.clientId)?.from));
     if (synced) syncedMeta.add(integration.id);
   }
   for (const integration of email) {
@@ -103,7 +115,8 @@ async function runSync(only?: string[]) {
     const clientIds = only ? [...new Set([...shopify, ...meta].map(integration => integration.clientId))] : undefined;
     const inventoryReads: StoreInventoryReads = new Map();
     await attempt('stock alerts', () => checkStockAlerts(reportingNow, { clientIds, inventoryReads }));
-    await attempt('business health alerts', () => checkBusinessHealthAlerts(reportingNow, clientIds, { inventoryReads, syncedMeta }));
+    await attempt('business health alerts', () =>
+      checkBusinessHealthAlerts(reportingNow, clientIds, { inventoryReads, syncedMeta, comparisonRanges }));
   }
   console.log(`${only ? 'First sync' : 'Sync'} finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
 }

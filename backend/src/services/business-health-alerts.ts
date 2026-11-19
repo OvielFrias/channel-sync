@@ -67,7 +67,11 @@ async function reconcile(
 }
 
 export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: string[],
-  options: { inventoryReads?: StoreInventoryReads; syncedMeta?: ReadonlySet<string> } = {},
+  options: {
+    inventoryReads?: StoreInventoryReads;
+    syncedMeta?: ReadonlySet<string>;
+    comparisonRanges?: ReadonlyMap<string, { from: string; to: string }>;
+  } = {},
 ) {
   const clients = await prisma.client.findMany({
     where: {
@@ -93,7 +97,7 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
       const enabled = (type: RuleType) => client.stockAlertRules.find(rule => rule.type === type)?.enabled ?? true;
       const runwayEnabled = enabled('STOCK_RUNWAY');
       const roasEnabled = enabled('BREAK_EVEN_ROAS');
-      const health = await refreshBusinessHealthSnapshot(client, now, options);
+      const health = await refreshBusinessHealthSnapshot(client, now, options, options.comparisonRanges?.get(client.id));
 
       if (health.hasShopify && !health.runwayAvailable) totals.failed++;
 

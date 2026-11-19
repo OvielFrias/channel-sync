@@ -158,6 +158,7 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
           ...(leadTimeChanged && { leadTimeDays: days }),
         } } });
       } else {
+        if (days === edit.days) return;
         await setDefaults({ variables: { clientId, input: { defaultLeadTimeDays: days } } });
       }
     }
@@ -245,7 +246,7 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
             </TableBody>
           </Table>}
       </Section>
-      <Section title="Business Health alerts" description="The scheduled check uses the last 30 complete reporting days.">
+      <Section title="Business Health alerts" description="Break-even checks use the latest 30 complete reporting days that have also closed in every Meta account.">
         {!settings.data && settings.loading ? <Skeleton className="h-12" />
           : settings.error ? <p role="alert" className="text-sm text-destructive">Could not load alert rules.</p>
           : <div className="space-y-2">
