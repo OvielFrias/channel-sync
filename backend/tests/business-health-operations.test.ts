@@ -189,6 +189,20 @@ test('organization OWNER and ADMIN can write expenses, product settings, and def
   });
 });
 
+test('product setting patches preserve omitted fields and clear explicit nulls', async () => {
+  const key = { clientId: 'client-a3', productKey: 'patch-test' };
+  const save = async (changes: Record<string, unknown>) => {
+    const result = await request(upsertSettingMutation, 'owner-a', settingVariables({ ...key, ...changes }));
+    allowed(result);
+    const { fallbackUnitCost, leadTimeDays } = result.data!.upsertProductSetting as Record<string, unknown>;
+    return { fallbackUnitCost, leadTimeDays };
+  };
+  assert.deepEqual(await save({ fallbackUnitCost: '25' }), { fallbackUnitCost: '25', leadTimeDays: null });
+  assert.deepEqual(await save({ leadTimeDays: 9 }), { fallbackUnitCost: '25', leadTimeDays: 9 });
+  assert.deepEqual(await save({ fallbackUnitCost: null }), { fallbackUnitCost: null, leadTimeDays: 9 });
+  assert.deepEqual(await save({ leadTimeDays: null }), { fallbackUnitCost: null, leadTimeDays: null });
+});
+
 test('analysts read assigned clients but cannot write business-health data', async () => {
   const expenses = await request(`{ clientExpenses(clientId:"client-a") { ${expenseFields} } }`, 'analyst-a');
   allowed(expenses);
@@ -312,6 +326,47 @@ test('replaceClientExpense closes the old row and preserves its original terms',
   assert.equal((ended.data!.endClientExpense as { endDate: string }).endDate, '2026-05-15');
 });
 
+test('concurrent identical expense replacements return one successor and different terms are rejected', async () => {
+  const original = await prisma.clientExpense.create({ data: {
+    clientId: 'client-a3', name: 'Retry original', type: 'PER_ORDER_FLAT', amount: '2', startDate: '2026-01-01',
+  } });
+  const mutation = `mutation($id: ID!, $input: ClientExpenseInput!) {
+    replaceClientExpense(id: $id, input: $input) { id }
+  }`;
+  const input = { name: 'Retry successor', type: 'PER_ORDER_FLAT', amount: '3', startDate: '2026-03-01' };
+  const replace = (terms = input) => request(mutation, 'owner-a', { id: original.id, input: terms });
+  const [first, second] = await Promise.all([replace(), replace()]);
+  allowed(first);
+  allowed(second);
+  assert.deepEqual(second.data, first.data);
+  assert.deepEqual((await replace()).data, first.data);
+  const conflict = await replace({ ...input, amount: '4' });
+  denied(conflict, 'BAD_USER_INPUT');
+  assert.match(conflict.errors![0].message, /already been replaced/);
+  assert.equal(await prisma.clientExpense.count({ where: { clientId: original.clientId, name: input.name } }), 1);
+  assert.equal((await prisma.clientExpense.findUniqueOrThrow({ where: { id: original.id } })).endDate, '2026-02-28');
+});
+
+test('replacing an ended expense preserves the gap before its successor', async () => {
+  const clientId = 'expense-gap';
+  await prisma.client.create({ data: { id: clientId, organizationId: 'org-a', name: 'Expense gap', reportingTimezone: 'UTC' } });
+  const original = await prisma.clientExpense.create({ data: {
+    clientId, name: 'Shipping', type: 'PER_ORDER_FLAT', amount: '12',
+    startDate: '2026-11-01', endDate: '2026-11-20',
+  } });
+  const replacement = await request(`mutation($id: ID!, $input: ClientExpenseInput!) {
+    replaceClientExpense(id: $id, input: $input) { id startDate }
+  }`, 'owner-a', {
+    id: original.id,
+    input: { name: 'Shipping', type: 'PER_ORDER_FLAT', amount: '15', startDate: '2026-12-01' },
+  });
+  allowed(replacement);
+  assert.equal((await prisma.clientExpense.findUniqueOrThrow({ where: { id: original.id } })).endDate, '2026-11-20');
+  const gap = await request('query($clientId: ID!) { clientExpenses(clientId:$clientId, asOf:"2026-11-25") { id } }', 'owner-a', { clientId });
+  allowed(gap);
+  assert.deepEqual(gap.data?.clientExpenses, []);
+});
+
 test('clientExpenses asOf returns only rows active on that inclusive day', async () => {
   await prisma.clientExpense.createMany({ data: [
     { id: 'asof-1', clientId: 'client-a2', name: 'January', type: 'FIXED_MONTHLY', amount: '1.00', startDate: '2026-01-01', endDate: '2026-01-31' },
@@ -356,4 +411,215 @@ test('expenses record who created them, and deleting that user keeps the expense
   assert.equal(kept.createdBy, null);
   assert.equal(kept.amount, '100.00');
   assert.equal(kept.endDate, '2026-01-31');
+});
+
+const healthQuery = `query($clientId: ID!, $from: String!, $to: String!) {
+  clientBusinessHealth(clientId: $clientId, from: $from, to: $to) { marginStatus breakEvenRoas notReachable }
+}`;
+const healthRuleMutation = `mutation($clientId: ID!, $type: BusinessHealthAlertType!, $enabled: Boolean!) {
+  setBusinessHealthAlertRule(clientId: $clientId, type: $type, enabled: $enabled) { type enabled }
+}`;
+
+test('Business Health reads use client scope and validate calendar dates', async () => {
+  const args = { clientId: 'client-a', from: '2026-11-01', to: '2026-11-03' };
+  denied(await request(healthQuery, 'owner-b', args));
+  denied(await request(healthQuery, 'analyst-a', { ...args, clientId: 'client-a2' }));
+  denied(await request(healthQuery, null, args), 'UNAUTHENTICATED');
+  denied(await request(healthQuery, 'owner-a', { ...args, from: '2026-02-30' }), 'BAD_USER_INPUT');
+  denied(await request(healthQuery, 'owner-a', { ...args, from: '2026-11-04' }), 'BAD_USER_INPUT');
+  const result = await request(healthQuery, 'analyst-a', args);
+  allowed(result);
+  assert.deepEqual(result.data?.clientBusinessHealth, {
+    marginStatus: 'NO_SHOPIFY', breakEvenRoas: null, notReachable: false,
+  });
+
+  const signals = await request(`query { clientsBusinessHealthSignals(organizationId: "org-a", days: 30) { clientId } }`, 'analyst-a');
+  allowed(signals);
+  assert.deepEqual(signals.data?.clientsBusinessHealthSignals, [{ clientId: 'client-a' }]);
+});
+
+test('only client managers can change Business Health rule settings', async () => {
+  const args = { clientId: 'client-a2', type: 'BREAK_EVEN_ROAS', enabled: false };
+  denied(await request(healthRuleMutation, 'owner-b', args));
+  denied(await request(healthRuleMutation, 'analyst-a', { ...args, clientId: 'client-a' }));
+  const result = await request(healthRuleMutation, 'owner-a', args);
+  allowed(result);
+  assert.deepEqual(result.data?.setBusinessHealthAlertRule, { type: 'BREAK_EVEN_ROAS', enabled: false });
+  const rules = await request(`query { clientBusinessHealthAlertRules(clientId: "client-a2") { type enabled } }`, 'owner-a');
+  allowed(rules);
+  assert.deepEqual(rules.data?.clientBusinessHealthAlertRules, [
+    { type: 'STOCK_RUNWAY', enabled: true }, { type: 'BREAK_EVEN_ROAS', enabled: false },
+  ]);
+});
+
+test('live reads and scheduled alerts share reporting days, thresholds and recovery', async (t) => {
+  const { randomBytes } = await import('node:crypto');
+  process.env.CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+  const { encryptSecret } = await import('../src/services/secret-box.js');
+  const { fetchClientBusinessHealth, readClientBusinessHealth, closedBusinessHealthRange } = await import('../src/services/client-business-health.js');
+  const { addDays } = await import('../src/services/shopify-daily.js');
+  const { checkBusinessHealthAlerts } = await import('../src/services/business-health-alerts.js');
+  const { ATTRIBUTION_KEY } = await import('../src/services/meta-metric-mapping.js');
+  const now = new Date('2026-11-18T07:30:00.000Z'); // 00:30 in Denver.
+  const client = await prisma.client.create({ data: {
+    id: 'live-health', organizationId: 'org-a', name: 'Live health', reportingTimezone: 'America/Denver',
+  } });
+  await prisma.integration.createMany({ data: [
+    { id: 'health-shop', clientId: client.id, platform: 'shopify', sourceAccountId: 'health-store.myshopify.com', sourceTimezone: 'UTC' },
+    { id: 'health-meta', clientId: client.id, platform: 'meta_ads', sourceAccountId: 'act_123', sourceTimezone: 'UTC', currency: 'USD' },
+  ] });
+  await prisma.shopifyCredential.create({ data: { integrationId: 'health-shop', encryptedAccessToken: encryptSecret('test-token') } });
+  const variantId = 'gid://shopify/ProductVariant/42';
+  const productId = 'gid://shopify/Product/12';
+  await prisma.productSetting.create({ data: { clientId: client.id, productKey: variantId, fallbackUnitCost: '4', leadTimeDays: 9 } });
+  await prisma.clientExpense.create({ data: {
+    clientId: client.id, name: 'Order handling', type: 'PER_ORDER_FLAT', amount: '10',
+    startDate: '2026-11-17', endDate: '2026-11-17',
+  } });
+  const metric = { integrationId: 'health-meta', granularity: 'day', scale: 2, unit: 'money', currency: 'USD', isMock: false };
+  const range = closedBusinessHealthRange(client, now, 30);
+  await prisma.metric.createMany({ data: [
+    ...Array.from({ length: 29 }, (_, i) => {
+      const day = addDays(range.from, i);
+      const data = { ...metric, sourceKey: 'day:' + day, periodStart: new Date(day), valueScaled: 0n };
+      return [
+        { ...data, attributionKey: 'none', metricKey: 'ad_spend' },
+        { ...data, attributionKey: ATTRIBUTION_KEY, metricKey: 'conversion_value' },
+      ];
+    }).flat(),
+    { ...metric, id: 'health-spend', sourceKey: 'day:2026-11-17', periodStart: new Date('2026-11-17'), attributionKey: 'none', metricKey: 'ad_spend', valueScaled: 2500n },
+    { ...metric, id: 'health-revenue', sourceKey: 'day:2026-11-17', periodStart: new Date('2026-11-17'), attributionKey: ATTRIBUTION_KEY, metricKey: 'conversion_value', valueScaled: 2500n },
+    { ...metric, id: 'health-open-day', sourceKey: 'day:2026-11-18', periodStart: new Date('2026-11-18'), attributionKey: ATTRIBUTION_KEY, metricKey: 'conversion_value', valueScaled: 50000n },
+  ] });
+
+  const noNext = { hasNextPage: false, endCursor: null };
+  let quantity = 4;
+  let shopifyCost: string | null = '3';
+  let shopifyUnavailable = false;
+  const fetchBefore = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetchBefore; });
+  globalThis.fetch = async (input, init) => {
+    assert.match(String(input), /^https:\/\/health-store\.myshopify\.com\//);
+    const { query } = JSON.parse(String(init?.body)) as { query: string };
+    if (shopifyUnavailable) return new Response('Unavailable', { status: 503 });
+    if (query.includes('BusinessHealthInventory')) {
+      return Response.json({ data: { productVariants: {
+        pageInfo: noNext,
+        nodes: [{
+          id: variantId, title: 'Default Title', sku: '42', inventoryQuantity: quantity,
+          product: { id: productId, title: 'Coat' }, inventoryItem: { tracked: true, unitCost: shopifyCost == null ? null : { amount: shopifyCost } },
+        }],
+      } } });
+    }
+    assert.match(query, /BusinessHealthOrders/);
+    return Response.json({ data: {
+      shop: { currencyCode: 'USD' }, orders: { pageInfo: noNext, nodes: [
+        { id: 'prior-local-day', createdAt: '2026-11-18T06:00:00Z', cancelledAt: null, test: false, lineItems: {
+          pageInfo: noNext, nodes: [{ currentQuantity: 30, isGiftCard: false, variant: { id: variantId },
+            priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: '200', currencyCode: 'USD' } } }],
+        } },
+        { id: 'open-day', createdAt: '2026-11-18T07:05:00Z', cancelledAt: null, test: false, lineItems: {
+          pageInfo: noNext, nodes: [{ currentQuantity: 300, isGiftCard: false, variant: { id: variantId },
+            priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: '1700', currencyCode: 'USD' } } }],
+        } },
+      ] },
+    } });
+  };
+
+  const health = await fetchClientBusinessHealth(client, { ...range, to: '2026-11-18' }, now);
+  assert.equal(health.costCoverage, '100');
+  assert.equal(health.breakEvenRoas, '2');
+  assert.equal(health.actualMetaRoas, '1');
+  assert.equal(health.belowBreakEven, true);
+  assert.equal(health.stockRunway[0].daysLeft, 4);
+  assert.equal(health.stockRunway[0].stockOutDate, '2026-11-22');
+  assert.equal(health.stockRunway[0].belowLeadTime, true);
+  assert.equal((await fetchClientBusinessHealth(client, { ...range, from: '2026-08-20' }, now)).marginStatus, 'HISTORY_UNAVAILABLE');
+  await t.test('shows standalone Meta ROAS for a complete range outside Shopify order access', async () => {
+    const date = '2026-08-20';
+    const historical = { ...metric, sourceKey: 'day:' + date, periodStart: new Date(date) };
+    await prisma.metric.createMany({ data: [
+      { ...historical, attributionKey: 'none', metricKey: 'ad_spend', valueScaled: 1000n },
+      { ...historical, attributionKey: ATTRIBUTION_KEY, metricKey: 'conversion_value', valueScaled: 2000n },
+    ] });
+    const health = await fetchClientBusinessHealth(client, { from: date, to: date }, now);
+    assert.equal(health.marginStatus, 'HISTORY_UNAVAILABLE');
+    assert.equal(health.actualMetaRoas, '2');
+    assert.equal(health.breakEvenRoas, null);
+    assert.equal(health.comparisonAvailable, false);
+    assert.equal(health.belowBreakEven, false);
+  });
+  shopifyCost = null;
+  const withFallback = await fetchClientBusinessHealth(client, range, now);
+  assert.equal(withFallback.breakEvenRoas, '2.857142857142857142857142857142857142857');
+  assert.equal(withFallback.isEstimate, false);
+  shopifyCost = '3';
+
+  const check = () => checkBusinessHealthAlerts(now, [client.id]);
+  const open = () => prisma.notification.findMany({ where: { clientId: client.id, resolvedAt: null }, orderBy: { metricKey: 'asc' } });
+  await Promise.all([check(), check()]);
+  const initial = await open();
+  assert.deepEqual(initial.map(row => row.metricKey), ['break_even_roas', 'stock_runway']);
+  assert.equal((await check()).opened, 0);
+
+  shopifyUnavailable = true;
+  assert.equal((await check()).resolved, 0);
+  assert.equal((await open()).length, 2);
+  shopifyUnavailable = false;
+
+  quantity = 9;
+  await prisma.metric.update({ where: { id: 'health-revenue' }, data: { valueScaled: 5000n } });
+  assert.equal((await check()).resolved, 2);
+  assert.deepEqual(await open(), []);
+
+  quantity = 0;
+  await prisma.metric.update({ where: { id: 'health-revenue' }, data: { valueScaled: 1000n } });
+  assert.equal((await check()).opened, 2);
+  assert.deepEqual((await open()).map(row => row.dedupeKey), initial.map(row => row.dedupeKey + '#2'));
+
+  const notifications = 'query { notifications(filter: {clientId: "live-health", resolved: false}) { edges { node { destination { path } } } } }';
+  const inside = await request(notifications, 'owner-a');
+  allowed(inside);
+  assert.deepEqual(inside.data?.notifications, { edges: Array(2).fill({ node: { destination: { path: '/clients/live-health?tab=business-health' } } }) });
+  const outside = await request(notifications, 'owner-b');
+  allowed(outside);
+  assert.deepEqual(outside.data?.notifications, { edges: [] });
+
+  await request(healthRuleMutation, 'owner-a', { clientId: client.id, type: 'STOCK_RUNWAY', enabled: false });
+  assert.equal((await check()).resolved, 1);
+  assert.deepEqual((await open()).map(row => row.metricKey), ['break_even_roas']);
+
+  await t.test('serializes custom ranges for a client and caches each result for a short time', async t => {
+    const providerFetch = globalThis.fetch;
+    let cacheNow = Date.now();
+    t.mock.method(Date, 'now', () => cacheNow);
+    let active = 0;
+    let peak = 0;
+    let calls = 0;
+    globalThis.fetch = async (...args) => {
+      calls++;
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        return await providerFetch(...args);
+      } finally {
+        active--;
+      }
+    };
+    try {
+      const week = { from: addDays(range.to, -6), to: range.to };
+      const fortnight = { from: addDays(range.to, -13), to: range.to };
+      const [first, , retry] = await Promise.all([week, fortnight, week].map(selected => readClientBusinessHealth(client, selected, now)));
+      assert.deepEqual(first, retry);
+      assert.equal(calls, 4);
+      assert.equal(peak, 1);
+      await readClientBusinessHealth(client, fortnight, now);
+      assert.equal(calls, 4);
+      cacheNow += 3 * 60_000;
+      await readClientBusinessHealth(client, fortnight, now);
+      assert.equal(calls, 6);
+    } finally {
+      globalThis.fetch = providerFetch;
+    }
+  });
 });

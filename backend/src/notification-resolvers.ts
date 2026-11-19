@@ -1,6 +1,7 @@
 import { prisma } from './prisma.js';
 import type { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
+import { BUSINESS_HEALTH_METRIC_TYPE } from './services/business-health-alerts.js';
 import { actor, badInput, clientScope, forbidden } from './access.js';
 
 type NotificationFilterInput = {
@@ -66,7 +67,7 @@ export function serializeNotification(row: NotificationRow) {
     read: receipt?.readAt != null,
     readAt: receipt?.readAt?.toISOString() ?? null,
     dismissed: receipt?.dismissedAt != null,
-    destination: { clientId: row.clientId, path: '/clients/' + row.clientId },
+    destination: { clientId: row.clientId, path: '/clients/' + row.clientId + (row.metricType === BUSINESS_HEALTH_METRIC_TYPE ? '?tab=business-health' : '') },
   };
 }
 

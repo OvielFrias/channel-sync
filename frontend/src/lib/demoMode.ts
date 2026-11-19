@@ -6,11 +6,13 @@
 import { map, of, type Observable } from 'rxjs';
 import type { DocumentNode, FieldNode, OperationDefinitionNode, ValueNode } from 'graphql';
 import {
-  demoAllIntegrations, demoAlertRules, demoAppSettings, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoDatasets,
+  demoBusinessHealth, demoAllIntegrations, demoAlertRules, demoAppSettings, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoDatasets,
   demoIntegrations, demoInventory, demoJobs, demoMetaAdAccounts, demoMetaConnection, demoMetaDailyStats, demoMetaInsights,
   demoMetrics, demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup,
   demoNotifications, demoStockAlertRules, demoStockAlerts, demoUsers,
 } from './demoData';
+
+import { closedDateRange, reportingToday } from './date-range';
 
 export const DEMO_MODE_KEY = 'channelsync:presentation-mode';
 export const DEMO_BLOCKED_EVENT = 'channelsync:presentation-blocked';
@@ -34,6 +36,32 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   clients: ['Client', () => demoClients],
   users: ['UserSummary', () => demoUsers],
   alertRules: ['AlertRules', () => demoAlertRules],
+  clientBusinessHealth: ['ClientBusinessHealth', args => demoBusinessHealth(args.clientId, args.from, args.to)],
+  clientsBusinessHealthSignals: ['ClientBusinessHealthSignal', () => demoClients.map(({ id: clientId, reportingTimezone }) => {
+    const range = closedDateRange('30d', reportingToday(reportingTimezone));
+    const health = demoBusinessHealth(clientId, range.from, range.to);
+    return {
+      clientId, computedAt: health.computedAt, belowBreakEven: health.belowBreakEven, isEstimate: health.isEstimate,
+      runwayStatus: health.runwayAvailable ? 'OK' : 'UNAVAILABLE',
+      breakEvenStatus: health.comparisonAvailable ? 'OK' : 'UNAVAILABLE',
+      lowRunwayCount: health.stockRunway.filter(row => row.belowLeadTime).length,
+    };
+  })],
+  clientExpenses: ['ClientExpense', args => [
+    { id: `${args.clientId}-monthly`, name: 'Subscriptions', type: 'FIXED_MONTHLY', amount: '180', startDate: '2026-01-01', endDate: null },
+    { id: `${args.clientId}-order`, name: 'Fulfillment', type: 'PER_ORDER_FLAT', amount: '3.50', startDate: '2026-01-01', endDate: null },
+    { id: `${args.clientId}-percent`, name: 'Processing', type: 'PER_ORDER_PERCENT', amount: '2.9', startDate: '2026-01-01', endDate: null },
+  ]],
+  clientProductSettings: ['ProductSetting', args => demoBusinessHealth(args.clientId, today(), today()).stockRunway.flatMap(row =>
+    row.fallbackUnitCost == null && row.variantLeadTimeDays == null ? [] : [{
+      id: `${args.clientId}-setting-${row.variantId}`, clientId: args.clientId, productKey: row.variantId,
+      fallbackUnitCost: row.fallbackUnitCost, leadTimeDays: row.variantLeadTimeDays,
+    }],
+  )],
+  clientBusinessHealthAlertRules: ['BusinessHealthAlertRule', () => [
+    { type: 'STOCK_RUNWAY', enabled: true }, { type: 'BREAK_EVEN_ROAS', enabled: true },
+  ]],
+  clientBusinessDefaults: ['ClientBusinessDefaults', args => ({ clientId: args.clientId, defaultLeadTimeDays: 14 })],
   clientOverview: ['ClientOverview', args => demoClientOverview(args.clientId, args.from, args.to)],
   clientsOverview: ['ClientOverviewSummary', args => demoClientsOverview(args.from, args.to)],
   clientNotes: ['ClientNote', args => demoClientNotes(args.clientId)],
@@ -77,6 +105,7 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
 };
 const TOTALS = { totals: 'ClientOverviewTotals', previousTotals: 'ClientOverviewTotals' };
 const NESTED: Record<string, Record<string, string>> = {
+  ClientBusinessHealth: { stockRunway: 'BusinessHealthStockRunway' },
   ClientOverview: { ...TOTALS, days: 'ClientOverviewDay', channels: 'ClientChannelSummary' },
   ClientOverviewSummary: TOTALS,
   ShopifyInventoryPage: { items: 'ShopifyInventoryItem' },

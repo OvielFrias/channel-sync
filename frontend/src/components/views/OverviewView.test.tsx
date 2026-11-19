@@ -1,5 +1,6 @@
 import { render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BusinessHealthSignal } from '@/lib/business-health';
 import { evaluateHealth, type ClientHealthItem } from '@/lib/client-health';
 import type { ClientOverviewSummary, ClientOverviewTotals, Notification, ThresholdRules } from '@/types';
 import { OverviewView } from './OverviewView';
@@ -7,7 +8,12 @@ import { OverviewView } from './OverviewView';
 const rules: ThresholdRules = { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 };
 let mockItems: ClientHealthItem[] = [];
 let mockStockAlerts: Notification[] = [];
+let mockBusinessSignals = new Map<string, BusinessHealthSignal>();
 
+vi.mock('@/context/OrganizationContext', () => ({ useOrganization: () => ({ organizationId: 'org-a', loading: false }) }));
+vi.mock('@apollo/client/react', () => ({
+  useQuery: () => ({ loading: false, data: { clientsBusinessHealthSignals: [...mockBusinessSignals.values()] } }),
+}));
 vi.mock('@/context/RulesContext', () => ({ useRules: () => ({ rules }) }));
 vi.mock('@/lib/use-clients-health', () => ({
   useClientsHealth: () => ({ items: mockItems, stockAlerts: mockStockAlerts, loading: false, error: undefined }),
@@ -68,6 +74,7 @@ function queueHeading() {
 
 beforeEach(() => {
   mockStockAlerts = [];
+  mockBusinessSignals = new Map();
   mockItems = [
     item('c1', 'Alpha Brand'),
     item('c2', 'Beta Apparel', { mer: 1.6 }),
@@ -123,4 +130,33 @@ describe('OverviewView stock alerts', () => {
     expect(list.queryByText('Alpha Brand')).not.toBeInTheDocument();
     expect(list.queryByText(/^Low stock: /)).not.toBeInTheDocument();
   });
+});
+
+
+it('shows both Business Health reasons and links directly to the tab', () => {
+  mockBusinessSignals.set('c1', {
+    clientId: 'c1', computedAt: new Date().toISOString(), runwayStatus: 'OK', breakEvenStatus: 'OK',
+    belowBreakEven: true, isEstimate: true, lowRunwayCount: 2,
+  });
+  render(<OverviewView />);
+
+  const list = queue();
+  expect(list.getByText('Meta ROAS is below break-even ROAS (estimate).')).toBeInTheDocument();
+  expect(list.getByText('Stock runs out before reorder for 2 variants.')).toBeInTheDocument();
+  expect(list.getByRole('link', { name: 'Alpha Brand' })).toHaveAttribute('href', '/clients/c1?range=30d&tab=business-health');
+});
+
+it('shows unavailable and stale Business Health checks instead of the all-clear', () => {
+  mockItems = [item('c1', 'Alpha Brand')];
+  const computedAt = '2026-11-17T02:00:00.000Z';
+  mockBusinessSignals.set('c1', {
+    clientId: 'c1', computedAt, runwayStatus: 'UNAVAILABLE', breakEvenStatus: 'STALE',
+    belowBreakEven: false, isEstimate: false, lowRunwayCount: 0,
+  });
+  render(<OverviewView />);
+
+  const list = queue();
+  expect(list.getByText(/Stock runway unavailable/)).toBeInTheDocument();
+  expect(list.getByText(/Break-even ROAS comparison is stale/)).toHaveTextContent(new Date(computedAt).toLocaleString());
+  expect(screen.queryByText(/All clients are on track/)).not.toBeInTheDocument();
 });

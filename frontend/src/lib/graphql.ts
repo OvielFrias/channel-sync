@@ -1037,3 +1037,70 @@ export const REVOKE_CONNECTED_APP = gql`
     revokeConnectedApp(id: $id)
   }
 `;
+
+export const GET_CLIENT_BUSINESS_HEALTH = gql`
+  query GetClientBusinessHealth($clientId: ID!, $from: String!, $to: String!) {
+    clientBusinessHealth(clientId: $clientId, from: $from, to: $to) {
+      clientId from to computedAt currency hasShopify hasMeta inventoryAvailable runwayAvailable marginStatus comparisonAvailable
+      breakEvenRoas actualMetaRoas metaRoasAvailable metaCurrencyMismatch notReachable costCoverage isEstimate belowBreakEven fixedExpenses
+      stockRunway {
+        variantId productTitle variantTitle sku quantity unitCost fallbackUnitCost variantLeadTimeDays
+        velocity30 velocity7 daysLeft stockOutDate leadTimeDays belowLeadTime
+      }
+    }
+  }
+`;
+
+export const GET_BUSINESS_SETTINGS = gql`
+  query GetBusinessSettings($clientId: ID!) {
+    clientExpenses(clientId: $clientId) { id name type amount startDate endDate }
+    clientProductSettings(clientId: $clientId) { id productKey fallbackUnitCost leadTimeDays }
+    clientBusinessDefaults(clientId: $clientId) { clientId defaultLeadTimeDays }
+    clientBusinessHealthAlertRules(clientId: $clientId) { type enabled }
+  }
+`;
+
+export const ADD_CLIENT_EXPENSE = gql`
+  mutation AddClientExpense($clientId: ID!, $input: ClientExpenseInput!) {
+    addClientExpense(clientId: $clientId, input: $input) { id name type amount startDate endDate }
+  }
+`;
+
+export const END_CLIENT_EXPENSE = gql`
+  mutation EndClientExpense($id: ID!, $endDate: String!) {
+    endClientExpense(id: $id, endDate: $endDate) { id endDate }
+  }
+`;
+
+export const REPLACE_CLIENT_EXPENSE = gql`
+  mutation ReplaceClientExpense($id: ID!, $input: ClientExpenseInput!) {
+    replaceClientExpense(id: $id, input: $input) { id name type amount startDate endDate }
+  }
+`;
+
+export const UPSERT_PRODUCT_SETTING = gql`
+  mutation UpsertProductSetting($clientId: ID!, $input: ProductSettingInput!) {
+    upsertProductSetting(clientId: $clientId, input: $input) { id productKey fallbackUnitCost leadTimeDays }
+  }
+`;
+
+export const SET_BUSINESS_DEFAULTS = gql`
+  mutation SetBusinessDefaults($clientId: ID!, $input: ClientBusinessDefaultsInput!) {
+    setClientBusinessDefaults(clientId: $clientId, input: $input) { clientId defaultLeadTimeDays }
+  }
+`;
+
+export const GET_BUSINESS_HEALTH_SIGNALS = gql`
+  query GetBusinessHealthSignals($organizationId: ID) {
+    clientsBusinessHealthSignals(organizationId: $organizationId) {
+      clientId computedAt runwayStatus breakEvenStatus belowBreakEven isEstimate lowRunwayCount
+    }
+  }
+`;
+
+
+export const SET_BUSINESS_HEALTH_ALERT_RULE = gql`
+  mutation SetBusinessHealthAlertRule($clientId: ID!, $type: BusinessHealthAlertType!, $enabled: Boolean!) {
+    setBusinessHealthAlertRule(clientId: $clientId, type: $type, enabled: $enabled) { type enabled }
+  }
+`;

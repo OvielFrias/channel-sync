@@ -1,4 +1,8 @@
 import { useMemo, useSyncExternalStore } from 'react';
+import { useQuery } from '@apollo/client/react';
+import { GET_BUSINESS_HEALTH_SIGNALS } from '@/lib/graphql';
+import type { BusinessHealthSignal } from '@/lib/business-health';
+import { useOrganization } from '@/context/OrganizationContext';
 import { cn, formatCurrency } from '@/lib/utils';
 import { useClientsHealth } from '@/lib/use-clients-health';
 import { parseRangePreset, type DateRangePreset } from '@/lib/date-range';
@@ -78,6 +82,15 @@ export function OverviewView() {
   const rangeDays = RANGE_DAYS[activeRange];
 
   const { items, stockAlerts, loading, error } = useClientsHealth(activeRange);
+  const { organizationId, loading: organizationLoading } = useOrganization();
+  const signals = useQuery<{ clientsBusinessHealthSignals: BusinessHealthSignal[] }>(GET_BUSINESS_HEALTH_SIGNALS, {
+    variables: { organizationId },
+    skip: organizationLoading,
+    fetchPolicy: 'cache-and-network',
+  });
+  const businessHealthByClient = useMemo(() => new Map(
+    signals.data?.clientsBusinessHealthSignals?.map(signal => [signal.clientId, signal]),
+  ), [signals.data]);
   const stockByClient = useMemo(() => stockAlertsByClient(stockAlerts), [stockAlerts]);
 
   const selectRange = (range: DateRangePreset) => {
@@ -253,7 +266,8 @@ export function OverviewView() {
           </>
         }
       >
-        <InvestigationQueue items={items} rules={rules} range={activeRange} stockByClient={stockByClient} />
+        <InvestigationQueue items={items} rules={rules} range={activeRange} stockByClient={stockByClient}
+          businessHealthByClient={businessHealthByClient} businessHealthLoading={signals.loading} businessHealthError={!!signals.error} />
 
         <Section
           title="Clients"

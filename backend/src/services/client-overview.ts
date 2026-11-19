@@ -3,7 +3,9 @@ import { prisma } from '../prisma.js';
 import { decimalText } from '../shopify-resolvers.js';
 import { addDays, localMidnightInstant, storeDate } from './shopify-daily.js';
 
-export const ATTRIBUTION_KEY = 'purchase:7d-click:1d-view:impression-time';
+import { isBusinessHealthSnapshotStale } from './client-business-health.js';
+import { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
+export { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
 
 export interface EnabledIntegration {
   id: string;
@@ -777,4 +779,33 @@ export async function fetchClientsOverview(params: {
 }): Promise<ClientOverviewSummary[]> {
   const results = await fetchClientsOverviewInternal(params);
   return results.map(toClientOverviewSummary);
+}
+
+export async function fetchBusinessHealthSignals(
+  clients: Array<{ id: string; reportingTimezone: string }>,
+  now = new Date(),
+) {
+  const snapshots = await prisma.businessHealthSnapshot.findMany({
+    where: { clientId: { in: clients.map(client => client.id) } },
+    select: {
+      clientId: true, reportingTimezone: true, computedAt: true, runwayAvailable: true,
+      comparisonAvailable: true, lowRunwayCount: true, belowBreakEven: true, isEstimate: true,
+    },
+  });
+  const byClient = new Map(snapshots.map(snapshot => [snapshot.clientId, snapshot]));
+  return clients.map(client => {
+    const snapshot = byClient.get(client.id);
+    const stale = snapshot && (snapshot.reportingTimezone !== client.reportingTimezone
+      || isBusinessHealthSnapshotStale(snapshot.computedAt, now));
+    const status = (available?: boolean) => stale ? 'STALE' : available ? 'OK' : 'UNAVAILABLE';
+    return {
+      clientId: client.id,
+      computedAt: snapshot?.computedAt.toISOString() ?? null,
+      runwayStatus: status(snapshot?.runwayAvailable),
+      breakEvenStatus: status(snapshot?.comparisonAvailable),
+      belowBreakEven: !stale && !!snapshot?.belowBreakEven,
+      isEstimate: !stale && !!snapshot?.isEstimate,
+      lowRunwayCount: stale ? 0 : snapshot?.lowRunwayCount ?? 0,
+    };
+  });
 }

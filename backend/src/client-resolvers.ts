@@ -3,7 +3,7 @@ import { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
 import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, organizationClientScope, platform, timezone } from './access.js';
 import { installUrl as shopifyInstallUrl } from './services/shopify-oauth.js';
-import { fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
+import { fetchBusinessHealthSignals, fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
 import { deleteIntegrations, revokeShopifyTokens } from './services/integration-removal.js';
 
 // Explicit projection: even admins never receive credential references.
@@ -130,6 +130,17 @@ export const clientQueries = {
       prevTo,
       integrations,
     });
+  },
+  clientsBusinessHealthSignals: async (_: unknown, args: { organizationId?: string; days?: number }, ctx: Context) => {
+    const user = await actor(ctx);
+    if (args.days != null && (args.days < 1 || args.days > 366)) return badInput('days must be 1..366');
+    const clients = await prisma.client.findMany({
+      where: await organizationClientScope(user, args.organizationId),
+      select: { id: true, reportingTimezone: true },
+      orderBy: { id: 'asc' },
+      take: 500,
+    });
+    return fetchBusinessHealthSignals(clients);
   },
   clientsOverview: async (_: unknown, args: { organizationId?: string; from: string; to: string }, ctx: Context) => {
     const user = await actor(ctx);

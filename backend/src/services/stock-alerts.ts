@@ -1,12 +1,9 @@
 import { prisma } from '../prisma.js';
-import { fetchInventoryPage, type ShopifyInventoryItem } from './shopify-inventory.js';
+import { fetchStoreInventory, type ShopifyInventoryItem, type StoreInventoryReads } from './shopify-inventory.js';
+import { serializeBusinessHealthRead } from './client-business-health.js';
 
-// Low-stock alerts are opened and closed here, once per scheduled check. Inventory itself is
-// never stored (Sept 28 decision): only the crossing, its threshold and its resolution are.
+// Low-stock alerts are opened and closed here, once per scheduled check.
 
-const PAGE_SIZE = 50;
-// A store with more pages than this is not a store we can judge; the check fails loudly instead.
-const MAX_PAGES = 40;
 export const STOCK_METRIC_TYPE = 'inventory';
 export const STOCK_METRIC_KEY = 'stock_units';
 
@@ -37,19 +34,6 @@ export function stockAlertText(item: ShopifyInventoryItem, threshold: number) {
   };
 }
 
-/** Every variant of every enabled Shopify store, gathered across pages. Throws if a page fails. */
-async function storeInventory(integrationId: string): Promise<ShopifyInventoryItem[]> {
-  const items: ShopifyInventoryItem[] = [];
-  let cursor: string | null = null;
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const result = await fetchInventoryPage(integrationId, { first: PAGE_SIZE, after: cursor });
-    items.push(...result.items);
-    cursor = result.nextCursor;
-    if (!cursor) return items;
-  }
-  throw new Error(`Inventory for integration ${integrationId} did not finish in ${MAX_PAGES} pages`);
-}
-
 /**
  * One pass of the low-stock check: opens one alert per variant that falls below its threshold,
  * keeps an already-open alert updated instead of duplicating it, and resolves alerts whose
@@ -61,7 +45,7 @@ async function storeInventory(integrationId: string): Promise<ShopifyInventoryIt
  */
 export async function checkStockAlerts(
   now: Date = new Date(),
-  options: { clientIds?: string[] } = {},
+  options: { clientIds?: string[]; inventoryReads?: StoreInventoryReads } = {},
 ): Promise<StockCheckResult> {
   const result: StockCheckResult = { clientsChecked: 0, opened: 0, refreshed: 0, resolved: 0, failed: 0 };
 
@@ -71,14 +55,20 @@ export async function checkStockAlerts(
     where: {
       ...(options.clientIds ? { id: { in: options.clientIds } } : {}),
       OR: [
-        { stockAlertRules: { some: { enabled: true } } },
+        { stockAlertRules: { some: { type: 'STOCK_UNITS', enabled: true } } },
         { notifications: { some: { metricType: STOCK_METRIC_TYPE, metricKey: STOCK_METRIC_KEY, resolvedAt: null } } },
+        ...(options.inventoryReads ? [{ integrations: { some: {
+          platform: 'shopify', enabled: true, shopifyCredential: { is: { encryptedAccessToken: { not: null } } },
+        } } }] : []),
       ],
     },
     select: {
       id: true,
       organizationId: true,
-      stockAlertRules: { where: { enabled: true }, select: { productKey: true, thresholdUnits: true } },
+      stockAlertRules: { where: { type: 'STOCK_UNITS', enabled: true }, select: { productKey: true, thresholdUnits: true } },
+      _count: { select: { notifications: {
+        where: { metricType: STOCK_METRIC_TYPE, metricKey: STOCK_METRIC_KEY, resolvedAt: null },
+      } } },
       integrations: {
         where: {
           platform: 'shopify', enabled: true,
@@ -92,20 +82,28 @@ export async function checkStockAlerts(
   });
 
   for (const client of clients) {
-    const rules = new Map(client.stockAlertRules.map(rule => [rule.productKey, rule.thresholdUnits]));
+    const rules = new Map(client.stockAlertRules.flatMap(rule => rule.thresholdUnits == null ? [] : [[rule.productKey, rule.thresholdUnits]]));
     const inventory = new Map<string, ShopifyInventoryItem>();
     let readable = true;
-    for (const integration of client.integrations) {
-      try {
-        for (const item of await storeInventory(integration.id)) {
-          if (!inventory.has(item.variantId)) inventory.set(item.variantId, item);
+    const readInventory = async () => {
+      for (const integration of client.integrations) {
+        try {
+          const items = await fetchStoreInventory(integration.id, !!options.inventoryReads);
+          options.inventoryReads?.set(integration.id, { status: 'fulfilled', value: items });
+          for (const item of items) {
+            if (!inventory.has(item.variantId)) inventory.set(item.variantId, item);
+          }
+        } catch (error) {
+          options.inventoryReads?.set(integration.id, { status: 'rejected', reason: error });
+          readable = false;
+          result.failed++;
+          console.error(`Stock check failed for client ${client.id}:`, error instanceof Error ? error.message : error);
         }
-      } catch (error) {
-        readable = false;
-        result.failed++;
-        console.error(`Stock check failed for client ${client.id}:`, error instanceof Error ? error.message : error);
       }
-    }
+    };
+    if (options.inventoryReads) await serializeBusinessHealthRead(client.id, readInventory);
+    else await readInventory();
+    if (!client.stockAlertRules.length && !client._count.notifications) continue;
     // Without a store to read there is no evidence either way, so its alerts stay untouched.
     if (!readable || !client.integrations.length) continue;
     result.clientsChecked++;

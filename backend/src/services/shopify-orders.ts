@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { prisma } from '../prisma.js';
 import { decryptSecret } from './secret-box.js';
 import { isValidShopDomain } from './shopify-oauth.js';
@@ -43,7 +44,8 @@ const RECENT_ORDERS_QUERY = `#graphql
 
 /** Runs one Admin API GraphQL request against a connected store and returns its `data`. */
 export async function shopifyGraphql<T>(integrationId: string, query: string, variables: Record<string, unknown> = {},
-  storeScope?: { clientId: string; sourceAccountId: string; enabled: true; platform: 'shopify' }): Promise<T> {
+  storeScope?: { clientId: string; sourceAccountId: string; enabled: true; platform: 'shopify' },
+  options: { allowMissingUnitCost?: boolean; retryThrottled?: boolean } = {}): Promise<T> {
   const integration = await prisma.integration.findUniqueOrThrow({
     where: { id: integrationId, ...storeScope }, include: { shopifyCredential: true },
   });
@@ -51,18 +53,39 @@ export async function shopifyGraphql<T>(integrationId: string, query: string, va
   if (!encryptedToken) throw new Error('Shopify store is not connected yet: finish the app install first');
 
   if (!isValidShopDomain(integration.sourceAccountId)) throw new Error('Invalid Shopify store domain');
-  const response = await fetch(`https://${integration.sourceAccountId}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
-    method: 'POST', redirect: 'error',
-    headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': decryptSecret(encryptedToken) },
-    body: JSON.stringify({ query, variables }),
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok) throw new Error('Shopify request failed with HTTP ' + response.status);
-  const body = await response.json() as { data?: T; errors?: Array<{ message: string }> };
-  if (body.errors?.length || !body.data) {
-    throw new Error('Shopify query failed: ' + (body.errors?.map(error => error.message).join('; ') ?? 'no data'));
+  const url = `https://${integration.sourceAccountId}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`;
+  const headers = { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': decryptSecret(encryptedToken) };
+  const request = JSON.stringify({ query, variables });
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(url, {
+      method: 'POST', redirect: 'error', headers, body: request, signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error('Shopify request failed with HTTP ' + response.status);
+    const body = await response.json() as {
+      data?: T;
+      errors?: Array<{ message: string; path?: Array<string | number>; extensions?: { code?: string } }>;
+      extensions?: { cost?: { requestedQueryCost: number; throttleStatus: {
+        currentlyAvailable: number; restoreRate: number; maximumAvailable: number;
+      } } };
+    };
+    const errors = body.errors?.filter(error => !(options.allowMissingUnitCost
+      && error.path?.at(-1) === 'unitCost' && error.extensions?.code === 'ACCESS_DENIED'));
+    if (options.retryThrottled && attempt < 3 && errors?.length
+      && errors.every(error => error.extensions?.code === 'THROTTLED')) {
+      const cost = body.extensions?.cost;
+      if (cost && cost.throttleStatus.restoreRate > 0 && cost.requestedQueryCost <= cost.throttleStatus.maximumAvailable) {
+        const seconds = (cost.requestedQueryCost - cost.throttleStatus.currentlyAvailable) / cost.throttleStatus.restoreRate;
+        await delay(Math.min(15_000, Math.max(250, Math.ceil(seconds * 1000) + 100)));
+      } else {
+        await delay(1_000 * (attempt + 1));
+      }
+      continue;
+    }
+    if (errors?.length || !body.data) {
+      throw new Error('Shopify query failed: ' + (errors?.map(error => error.message).join('; ') ?? 'no data'));
+    }
+    return body.data;
   }
-  return body.data;
 }
 
 /** Fetches one page of a store's orders, newest first. `createdSince` is an ISO timestamp. */

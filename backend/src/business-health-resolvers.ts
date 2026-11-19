@@ -9,6 +9,9 @@ import {
   managedClientScope,
 } from './access.js';
 import { prisma } from './prisma.js';
+import { businessHealthRuleTypes } from './services/business-health-alerts.js';
+import { invalidateBusinessHealthReads, readClientBusinessHealth } from './services/client-business-health.js';
+import { validateOverviewDates } from './services/client-overview.js';
 
 const expenseTypes = ['FIXED_MONTHLY', 'PER_ORDER_FLAT', 'PER_ORDER_PERCENT'] as const;
 type ExpenseTypeValue = typeof expenseTypes[number];
@@ -85,13 +88,26 @@ async function readableClient(ctx: Context, clientId: string) {
   const user = await actor(ctx);
   const client = await prisma.client.findFirst({
     where: { id: clientId, ...clientScope(user) },
-    select: { id: true },
+    select: { id: true, reportingTimezone: true },
   });
   if (!client) return forbidden();
   return client;
 }
 
 export const businessHealthQueries = {
+  clientBusinessHealth: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
+    const client = await readableClient(ctx, args.clientId);
+    validateOverviewDates(args.from, args.to);
+    return readClientBusinessHealth(client, args);
+  },
+  clientBusinessHealthAlertRules: async (_: unknown, args: { clientId: string }, ctx: Context) => {
+    await readableClient(ctx, args.clientId);
+    const rules = await prisma.stockAlertRule.findMany({
+      where: { clientId: args.clientId, productKey: '', type: { in: [...businessHealthRuleTypes] } },
+      select: { type: true, enabled: true },
+    });
+    return businessHealthRuleTypes.map(type => ({ type, enabled: rules.find(rule => rule.type === type)?.enabled ?? true }));
+  },
   clientExpenses: async (_: unknown, args: { clientId: string; asOf?: string | null }, ctx: Context) => {
     await readableClient(ctx, args.clientId);
     const asOf = args.asOf == null ? null : dateText(args.asOf, 'asOf');
@@ -141,13 +157,28 @@ function expenseData(input: ExpenseInput) {
 }
 
 export const businessHealthMutations = {
+  setBusinessHealthAlertRule: (_: unknown, args: {
+    clientId: string; type: typeof businessHealthRuleTypes[number]; enabled: boolean;
+  }, ctx: Context) => prisma.$transaction(async db => {
+    await managedClient(ctx, args.clientId, db);
+    const { clientId, type, enabled } = args;
+    const key = { clientId, type, productKey: '' };
+    return db.stockAlertRule.upsert({
+      where: { clientId_type_productKey: key },
+      create: { ...key, enabled },
+      update: { enabled },
+      select: { type: true, enabled: true },
+    });
+  }),
   addClientExpense: (_: unknown, args: { clientId: string; input: ExpenseInput }, ctx: Context) =>
     prisma.$transaction(async db => {
       // managedClient has confirmed ctx.userId belongs to an existing user.
       await managedClient(ctx, args.clientId, db);
-      return serialize(await db.clientExpense.create({
+      const expense = await db.clientExpense.create({
         data: { clientId: args.clientId, ...expenseData(args.input), createdBy: ctx.userId },
-      }));
+      });
+      invalidateBusinessHealthReads(expense.clientId);
+      return serialize(expense);
     }),
   endClientExpense: (_: unknown, args: { id: string; endDate: string }, ctx: Context) =>
     prisma.$transaction(async db => {
@@ -158,7 +189,16 @@ export const businessHealthMutations = {
       if (!expense) return forbidden();
       const endDate = dateText(args.endDate, 'endDate');
       if (endDate < expense.startDate) return badInput('endDate must be on or after startDate');
-      return serialize(await db.clientExpense.update({ where: { id: expense.id }, data: { endDate } }));
+      if (expense.endDate === endDate) return serialize(expense);
+      const replacement = await db.clientExpenseReplacement.findUnique({
+        where: { originalId: expense.id }, select: { successor: { select: { startDate: true } } },
+      });
+      if (replacement && endDate >= replacement.successor.startDate) {
+        return badInput('End date must be before the replacement expense starts');
+      }
+      const updated = await db.clientExpense.update({ where: { id: expense.id }, data: { endDate } });
+      invalidateBusinessHealthReads(expense.clientId);
+      return serialize(updated);
     }),
   // Expenses are never edited in place: the old row is closed and a new one starts after it.
   replaceClientExpense: (_: unknown, args: { id: string; input: ExpenseInput }, ctx: Context) =>
@@ -169,11 +209,26 @@ export const businessHealthMutations = {
       });
       if (!previous) return forbidden();
       const data = expenseData(args.input);
+      const terms = [data.name, data.type, data.amount, data.startDate, data.endDate];
+      const replacement = await db.clientExpenseReplacement.findUnique({
+        where: { originalId: previous.id }, include: { successor: true },
+      });
+      if (replacement) {
+        if (JSON.stringify(replacement.terms) !== JSON.stringify(terms)) return badInput('This expense has already been replaced');
+        return serialize(replacement.successor);
+      }
       if (data.startDate <= previous.startDate) {
         return badInput('New startDate must be after the existing expense startDate');
       }
-      await db.clientExpense.update({ where: { id: previous.id }, data: { endDate: dayBefore(data.startDate) } });
-      return serialize(await db.clientExpense.create({ data: { clientId: previous.clientId, ...data, createdBy: user.id } }));
+      const cutoff = dayBefore(data.startDate);
+      const endDate = previous.endDate && previous.endDate < cutoff ? previous.endDate : cutoff;
+      await db.clientExpense.update({ where: { id: previous.id }, data: { endDate } });
+      const successor = await db.clientExpense.create({ data: { clientId: previous.clientId, ...data, createdBy: user.id } });
+      await db.clientExpenseReplacement.create({
+        data: { originalId: previous.id, successorId: successor.id, terms },
+      });
+      invalidateBusinessHealthReads(previous.clientId);
+      return serialize(successor);
     }),
   upsertProductSetting: (_: unknown, args: { clientId: string; input: ProductSettingInput }, ctx: Context) =>
     prisma.$transaction(async db => {
@@ -181,11 +236,16 @@ export const businessHealthMutations = {
       const productKey = boundedText(args.input.productKey, 'productKey', 255);
       const leadTimeDays = optionalInteger(args.input.leadTimeDays, 'leadTimeDays', 0, 365);
       const fallbackUnitCost = optionalDecimal(args.input.fallbackUnitCost, 'fallbackUnitCost');
-      return serialize(await db.productSetting.upsert({
+      const setting = await db.productSetting.upsert({
         where: { clientId_productKey: { clientId: args.clientId, productKey } },
         create: { clientId: args.clientId, productKey, leadTimeDays: leadTimeDays ?? null, fallbackUnitCost: fallbackUnitCost ?? null },
-        update: { leadTimeDays, fallbackUnitCost },
-      }));
+        update: {
+          ...(leadTimeDays !== undefined && { leadTimeDays }),
+          ...(fallbackUnitCost !== undefined && { fallbackUnitCost }),
+        },
+      });
+      invalidateBusinessHealthReads(args.clientId);
+      return serialize(setting);
     }),
   setClientBusinessDefaults: (_: unknown, args: { clientId: string; input: BusinessDefaultsInput }, ctx: Context) =>
     prisma.$transaction(async db => {
@@ -195,7 +255,7 @@ export const businessHealthMutations = {
         paybackWindowDays: optionalInteger(args.input.paybackWindowDays, 'paybackWindowDays', 1, 730),
         currency: optionalText(args.input.currency, 'currency', 10),
       };
-      return serialize(await db.clientBusinessDefault.upsert({
+      const defaults = await db.clientBusinessDefault.upsert({
         where: { clientId: args.clientId },
         create: {
           clientId: args.clientId,
@@ -204,6 +264,8 @@ export const businessHealthMutations = {
           currency: data.currency ?? null,
         },
         update: data,
-      }));
+      });
+      invalidateBusinessHealthReads(args.clientId);
+      return serialize(defaults);
     }),
 };

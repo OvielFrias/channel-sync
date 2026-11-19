@@ -21,6 +21,9 @@ export interface MetaDailyInput extends MetaDayValues {
   periodEnd: string;
 }
 
+// Purchases credited up to 7 days after a click or 1 day after a view (Sept 28 decision).
+export const ATTRIBUTION_KEY = 'purchase:7d-click:1d-view:impression-time';
+
 export const META_METRICS = [
   ['ad_spend', 'spend'], ['impressions', 'impressions'], ['clicks', 'clicks'],
   ['link_clicks', 'linkClicks'], ['reach', 'reach'], ['landing_page_views', 'landingPageViews'],

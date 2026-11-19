@@ -3,7 +3,10 @@ import { prisma } from './prisma.js';
 import { syncShopifyDailyMetricsFor, syncShopifyOrdersFor } from './shopify-resolvers.js';
 import { syncMetaInsightsFor } from './meta-resolvers.js';
 import { syncEmailReportsFor } from './services/email-reports.js';
+import { checkBusinessHealthAlerts } from './services/business-health-alerts.js';
+import { closedBusinessHealthRange } from './services/client-business-health.js';
 import { checkStockAlerts } from './services/stock-alerts.js';
+import type { StoreInventoryReads } from './services/shopify-inventory.js';
 
 // Daily at 02:00 UTC unless SYNC_SCHEDULE overrides it; "off" disables scheduled syncing.
 const DEFAULT_SCHEDULE = '0 2 * * *';
@@ -50,6 +53,7 @@ export function syncQueueIdle(): Promise<void> {
 
 async function runSync(only?: string[]) {
   const started = Date.now();
+  const reportingNow = new Date(started);
   const scope = only ? { id: { in: only } } : {};
   const shopify = await prisma.integration.findMany({
     where: { ...scope, platform: 'shopify', enabled: true,
@@ -60,7 +64,10 @@ async function runSync(only?: string[]) {
   const meta = await prisma.integration.findMany({
     where: { ...scope, platform: 'meta_ads', enabled: true, currency: { not: null },
       client: { organization: { metaConnection: { isNot: null } } } },
-    select: { id: true, sourceAccountId: true, sourceTimezone: true, currency: true },
+    select: {
+      id: true, clientId: true, sourceAccountId: true, sourceTimezone: true, currency: true,
+      client: { select: { reportingTimezone: true } },
+    },
   });
 
   // Klaviyo and Omnisend accounts each read with their own stored key.
@@ -73,26 +80,45 @@ async function runSync(only?: string[]) {
   const attempt = async (label: string, sync: () => Promise<unknown>) => {
     try {
       console.log(`Sync ${label}:`, JSON.stringify(await sync()));
+      return true;
     } catch (error) {
       failed++;
       console.error(`Sync ${label} failed:`, error instanceof Error ? error.message : error);
+      return false;
     }
   };
   for (const integration of shopify) {
     await attempt(`shopify ${integration.sourceAccountId} orders`, () => syncShopifyOrdersFor(integration, SYNC_DAYS));
     await attempt(`shopify ${integration.sourceAccountId} daily`, () => syncShopifyDailyMetricsFor(integration, SYNC_DAYS));
   }
+  // End the comparison at the earliest last closed day across the client and
+  // its accounts. A lagging reporting window becomes eligible when its last
+  // account day closes, even if another reporting day has closed by then.
+  const comparisonRanges = new Map<string, ReturnType<typeof closedBusinessHealthRange>>();
   for (const integration of meta) {
-    await attempt(`meta ${integration.sourceAccountId}`, () => syncMetaInsightsFor(integration, SYNC_DAYS, false));
+    const range = comparisonRanges.get(integration.clientId)
+      ?? closedBusinessHealthRange(integration.client, reportingNow, SYNC_DAYS);
+    const accountRange = closedBusinessHealthRange({ reportingTimezone: integration.sourceTimezone }, reportingNow, SYNC_DAYS);
+    comparisonRanges.set(integration.clientId, accountRange.to < range.to ? accountRange : range);
+  }
+
+  const syncedMeta = new Set<string>();
+  for (const integration of meta) {
+    const synced = await attempt(`meta ${integration.sourceAccountId}`, () =>
+      // Read the clock per account, as Overview imports did before Business Health: an account
+      // day that closes during the run is imported. The comparison window still uses reportingNow.
+      syncMetaInsightsFor(integration, SYNC_DAYS, false, new Date(Date.now()), comparisonRanges.get(integration.clientId)?.from));
+    if (synced) syncedMeta.add(integration.id);
   }
   for (const integration of email) {
     await attempt(`${integration.platform} ${integration.sourceAccountId}`, () => syncEmailReportsFor(integration, EMAIL_SYNC_DAYS));
   }
-  // Live inventory is read after the metric syncs, so the alerts use the same run's boundaries.
-  // A first sync checks only the clients of the stores it just connected.
-  if (!only || shopify.length) {
-    const clientIds = only ? [...new Set(shopify.map(integration => integration.clientId))] : undefined;
-    await attempt('stock alerts', () => checkStockAlerts(new Date(), { clientIds }));
+  if (!only || shopify.length || meta.length) {
+    const clientIds = only ? [...new Set([...shopify, ...meta].map(integration => integration.clientId))] : undefined;
+    const inventoryReads: StoreInventoryReads = new Map();
+    await attempt('stock alerts', () => checkStockAlerts(reportingNow, { clientIds, inventoryReads }));
+    await attempt('business health alerts', () =>
+      checkBusinessHealthAlerts(reportingNow, clientIds, { inventoryReads, syncedMeta, comparisonRanges }));
   }
   console.log(`${only ? 'First sync' : 'Sync'} finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
 }

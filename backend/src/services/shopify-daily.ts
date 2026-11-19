@@ -13,10 +13,19 @@ const SALES_COLUMNS = [
 const POSITIVE_ONLY = new Set<MetricKey>(['discounts', 'returns']);
 const MONEY = new Set<MetricKey>(['gross_sales', 'discounts', 'returns', 'net_sales']);
 
-const wallClock = (ms: number, timeZone: string) => Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-  timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-}).formatToParts(new Date(ms)).map(part => [part.type, Number(part.value)]));
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function wallClock(ms: number, timeZone: string) {
+  let formatter = formatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+    formatters.set(timeZone, formatter);
+  }
+  return Object.fromEntries(formatter.formatToParts(new Date(ms)).map(part => [part.type, Number(part.value)]));
+}
 
 export const addDays = (day: string, days: number) =>
   new Date(Date.parse(day + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10);
@@ -24,19 +33,32 @@ export const addDays = (day: string, days: number) =>
 /** The store's calendar date (YYYY-MM-DD) at an instant. */
 export function storeDate(ms: number, timeZone: string): string {
   const p = wallClock(ms, timeZone);
-  return [p.year, String(p.month).padStart(2, '0'), String(p.day).padStart(2, '0')].join('-');
+  return [String(p.year).padStart(4, '0'), String(p.month).padStart(2, '0'), String(p.day).padStart(2, '0')].join('-');
 }
 
 /** The UTC instant at which `day` (YYYY-MM-DD) starts in `timeZone`, as an ISO string. */
 export function localMidnightInstant(day: string, timeZone: string): string {
   const target = Date.parse(day + 'T00:00:00Z');
-  let instant = target;
-  // Two passes settle the offset even when it changes (DST) between the guess and the answer.
-  for (let pass = 0; pass < 2; pass++) {
-    const p = wallClock(instant, timeZone);
-    instant = target - (Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - instant);
+  const offset = (ms: number) => {
+    const p = wallClock(ms, timeZone);
+    // setUTCFullYear also handles years 00 through 99.
+    const local = new Date(0);
+    local.setUTCFullYear(p.year, p.month - 1, p.day);
+    local.setUTCHours(p.hour, p.minute, p.second);
+    return local.getTime() - ms;
+  };
+  const candidates = [-86_400_000, 86_400_000].map(delta => target - offset(target + delta)).sort((a, b) => a - b);
+  for (const instant of candidates) {
+    if (instant + offset(instant) === target) return new Date(instant).toISOString();
   }
-  return new Date(instant).toISOString();
+  // A forward jump skipped midnight. Find the first instant after the gap.
+  let [before, after] = candidates;
+  while (after - before > 1000) {
+    const middle = Math.floor((before + after) / 2000) * 1000;
+    if (storeDate(middle, timeZone) < day) before = middle;
+    else after = middle;
+  }
+  return new Date(after).toISOString();
 }
 
 /** The last `days` days that have fully ended in the store's timezone: today is never included. */

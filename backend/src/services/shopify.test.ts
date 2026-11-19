@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { after, beforeEach, test } from 'node:test';
+import { after, beforeEach, test, type TestContext } from 'node:test';
 import { createHmac, randomBytes } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
@@ -28,7 +28,7 @@ const { signAccessToken } = await import('../auth.js');
 const { userIdFromAuthHeader } = await import('../context.js');
 const { encryptSecret, decryptSecret } = await import('./secret-box.js');
 const { SHOPIFY_SCOPES, buildAuthorizeUrl, completeInstall, isValidShopifyHmac, registerShopifyApp } = await import('./shopify-oauth.js');
-const { closedDayRange, localMidnightInstant, storeDate } = await import('./shopify-daily.js');
+const { addDays, closedDayRange, localMidnightInstant, storeDate } = await import('./shopify-daily.js');
 const { scaledDecimal } = await import('./metric-import.js');
 const { createShopifyOAuthServer } = await import('../shopify-oauth-server.js');
 
@@ -115,6 +115,21 @@ beforeEach(() => {
       if (query.includes('DailyStats')) {
         return Response.json({ data: { shop: { currencyCode: 'USD' },
           sales: { tableData: { rows: salesRows }, parseErrors: [] }, traffic: { tableData: { rows: trafficRows }, parseErrors: [] } } });
+      }
+      const pageInfo = { hasNextPage: false, endCursor: null };
+      if (query.includes('BusinessHealthInventory')) {
+        return Response.json({ data: { productVariants: { pageInfo, nodes: [{
+          ...variant('1', 3), product: { id: 'gid://shopify/Product/1', title: 'Tee' },
+          inventoryItem: { tracked: true, unitCost: { amount: '1' } },
+        }] } } });
+      }
+      if (query.includes('BusinessHealthOrders')) {
+        return Response.json({ data: { shop: { currencyCode: 'USD' }, orders: { pageInfo, nodes: [{
+          id: 'gid://shopify/Order/1001', createdAt: dayOffset(-2) + 'T15:00:00Z',
+          lineItems: { pageInfo, nodes: [{ currentQuantity: 30, isGiftCard: false, variant: { id: variant('1', 3).id },
+            priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: '100', currencyCode: 'USD' } },
+          }] },
+        }] } } });
       }
       if (query.includes('Inventory')) {
         return Response.json({ data: { products: { nodes: inventoryProducts, pageInfo: { hasNextPage: inventoryHasNextPage, endCursor: 'cursor-1' } } } });
@@ -361,6 +376,40 @@ test('store-day helpers follow the store timezone, including DST', () => {
   assert.deepEqual(closedDayRange(Date.parse('2026-10-06T02:00:00Z'), 'UTC', 3), { since: '2026-10-03', until: '2026-10-05' });
 });
 
+for (const fixture of [
+  { timezone: 'America/Santiago', cutoffDay: '2026-09-06', cutoff: '2026-09-06T04:00:00.000Z',
+    now: '2026-09-06T05:00:00Z', order: '2026-09-06T03:30:00Z', day: '2026-09-05', excluded: '2026-09-06T04:30:00Z' },
+  { timezone: 'Asia/Amman', cutoffDay: '2021-10-29', cutoff: '2021-10-28T21:00:00.000Z',
+    now: '2021-11-28T10:00:00Z', order: '2021-10-28T21:30:00Z', day: '2021-10-29', excluded: '2021-10-28T20:30:00Z' },
+]) {
+  test(`Business Health keeps sales on the correct day across the midnight transition in ${fixture.timezone}`, async () => {
+    const { fetchClientBusinessHealth } = await import('./client-business-health.js');
+    await prisma.shopifyCredential.update({
+      where: { integrationId }, data: { encryptedAccessToken: encryptSecret('test-token') },
+    });
+    const shopFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const { query, variables } = JSON.parse(String(init?.body));
+      if (!query.includes('BusinessHealthOrders')) return shopFetch(input, init);
+      const [since, until] = [...String(variables.search).matchAll(/'([^']+)'/g)].map(match => Date.parse(match[1]));
+      const pageInfo = { hasNextPage: false, endCursor: null };
+      const nodes = [fixture.order, fixture.excluded].filter(at => Date.parse(at) >= since && Date.parse(at) < until)
+        .map(createdAt => ({
+          id: createdAt, createdAt, lineItems: { pageInfo, nodes: [{
+            currentQuantity: 30, variant: { id: variant('1', 3).id },
+            priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: '100', currencyCode: 'USD' } },
+          }] },
+        }));
+      return Response.json({ data: { shop: { currencyCode: 'USD' }, orders: { pageInfo, nodes } } });
+    };
+    const health = await fetchClientBusinessHealth({ id: 'client-a', reportingTimezone: fixture.timezone },
+      { from: fixture.day, to: fixture.day }, new Date(fixture.now));
+    assert.equal(health.stockRunway[0].velocity30, 1);
+    assert.equal(health.breakEvenRoas, '1.428571428571428571428571428571428571429');
+    assert.equal(localMidnightInstant(fixture.cutoffDay, fixture.timezone), fixture.cutoff);
+  });
+}
+
 test('only net_sales may be negative', () => {
   assert.equal(scaledDecimal('-1.5', 6, true), -1_500_000n);
   assert.throws(() => scaledDecimal('-1.5', 6), /nonnegative/);
@@ -377,7 +426,322 @@ test('scheduled sync imports every connected store without a signed-in user', as
   assert.equal(await prisma.metric.count({ where: { integrationId, metricKey: 'order_revenue' } }), 2);
   assert.deepEqual((await dailyRows('net_sales')).map(row => row.sourceKey), ['day:' + dayOffset(-2), 'day:' + dayOffset(-1)]);
   assert.equal(await prisma.metric.count({ where: { integrationId, metricKey: 'refund_amount' } }), 1);
+  assert.equal(await prisma.notification.count({
+    where: { clientId: 'client-a', metricType: 'business_health', metricKey: 'stock_runway', resolvedAt: null },
+  }), 1);
   await prisma.integration.delete({ where: { id: 'shop-pending' } });
+});
+
+test('the scheduler shares its inventory scan and Overview reads only persisted Business Health', async (t) => {
+  const { syncAllIntegrations } = await import('../sync-scheduler.js');
+  const { fetchBusinessHealthSignals } = await import('./client-overview.js');
+  const client = { id: 'client-a', reportingTimezone: 'UTC' };
+  const rule = await prisma.stockAlertRule.upsert({
+    where: { clientId_type_productKey: { clientId: client.id, type: 'STOCK_UNITS', productKey: '' } },
+    create: { clientId: client.id, thresholdUnits: 5 },
+    update: { enabled: true, thresholdUnits: 5 },
+  });
+  t.after(() => prisma.stockAlertRule.delete({ where: { id: rule.id } }));
+  const shopFetch = globalThis.fetch;
+  const queries: string[] = [];
+  let offline = false;
+  globalThis.fetch = async (input, init) => {
+    queries.push(JSON.parse(String(init?.body)).query);
+    return offline ? new Response(null, { status: 503 }) : shopFetch(input, init);
+  };
+
+  await syncAllIntegrations();
+  assert.equal(queries.filter(query => /query (BusinessHealth)?Inventory\(/.test(query)).length, 1);
+  assert.equal(queries.filter(query => query.includes('query BusinessHealthOrders')).length, 1);
+  const snapshot = await prisma.businessHealthSnapshot.findUniqueOrThrow({ where: { clientId: client.id } });
+  assert.deepEqual(snapshot.breakEvenInputs, { netSales: '100', contribution: '70', metaSpend: null, metaRevenue: null });
+  const read = snapshot.read as { stockRunway: { units30: number; units7: number }[] };
+  assert.equal(read.stockRunway[0].units30, 30);
+  assert.equal(read.stockRunway[0].units7, 30);
+  assert.equal((await prisma.notification.findFirstOrThrow({
+    where: { clientId: client.id, metricKey: 'stock_units', resolvedAt: null },
+  })).thresholdValue, 5n);
+
+  queries.length = 0;
+  offline = true;
+  const query = 'query($days: Int!) { clientsBusinessHealthSignals(days: $days) { clientId computedAt runwayStatus lowRunwayCount } }';
+  const latest = { clientId: client.id, computedAt: snapshot.computedAt.toISOString(), runwayStatus: 'OK', lowRunwayCount: 1 };
+  for (const days of [7, 30, 90]) {
+    const result = await request(query, 'member', { days });
+    assert.deepEqual(result.data?.clientsBusinessHealthSignals, [latest]);
+  }
+  assert.equal(queries.length, 0);
+  const [stale] = await fetchBusinessHealthSignals([client], new Date(snapshot.computedAt.getTime() + 37 * 3600_000));
+  assert.equal(stale.runwayStatus, 'STALE');
+  assert.equal(stale.computedAt, latest.computedAt);
+
+  await syncAllIntegrations();
+  const unavailable = await request(query, 'member', { days: 30 });
+  assert.equal(unavailable.data.clientsBusinessHealthSignals[0].runwayStatus, 'UNAVAILABLE');
+  assert.equal(unavailable.data.clientsBusinessHealthSignals[0].lowRunwayCount, 0);
+});
+
+test('Business Health waits for Shopify GraphQL cost capacity before retrying a throttled page', async () => {
+  const { fetchBusinessOrders } = await import('./shopify-business-orders.js');
+  const shopFetch = globalThis.fetch;
+  let firstAt = 0;
+  let attempts = 0;
+  globalThis.fetch = async (input, init) => {
+    attempts++;
+    if (attempts > 1) {
+      assert.ok(performance.now() - firstAt >= 240);
+      return shopFetch(input, init);
+    }
+    firstAt = performance.now();
+    return Response.json({
+      errors: [{ message: 'Throttled', extensions: { code: 'THROTTLED' } }],
+      extensions: { cost: { requestedQueryCost: 300, throttleStatus: {
+        maximumAvailable: 1000, currentlyAvailable: 100, restoreRate: 1000,
+      } } },
+    });
+  };
+  const result = await fetchBusinessOrders(integrationId, dayOffset(-30) + 'T00:00:00Z', today + 'T00:00:00Z');
+  assert.equal(result.orders.length, 1);
+  assert.equal(attempts, 2);
+});
+
+async function addScheduledMeta(t: TestContext, sourceTimezone = 'UTC') {
+  const clientId = 'client-a';
+  const organizationId = 'org-move-fwd';
+  const metaId = 'business-health-meta-scheduler';
+  await prisma.metaConnection.create({ data: { organizationId, encryptedAccessToken: encryptSecret('meta-token'), name: 'Meta' } });
+  await prisma.integration.create({ data: {
+    id: metaId, clientId, platform: 'meta_ads', sourceAccountId: 'act_987', sourceTimezone, currency: 'USD',
+  } });
+  t.after(async () => {
+    await prisma.metric.deleteMany({ where: { integrationId: metaId } });
+    await prisma.integration.delete({ where: { id: metaId } });
+    await prisma.metaConnection.delete({ where: { organizationId } });
+    await prisma.client.update({ where: { id: clientId }, data: { reportingTimezone: 'UTC' } });
+  });
+  return metaId;
+}
+
+function metaDay(date: string, revenue = '18') {
+  return { date_start: date, account_currency: 'USD', spend: '10', action_values: [{ action_type: 'omni_purchase', value: revenue }] };
+}
+
+test('scheduled Meta sync covers closed reporting days and retries incomplete data before changing alerts', async t => {
+  const { syncAllIntegrations } = await import('../sync-scheduler.js');
+  const { closedBusinessHealthRange, readClientBusinessHealth } = await import('./client-business-health.js');
+  const now = new Date(today + 'T02:00:00Z');
+  t.mock.method(Date, 'now', () => now.getTime());
+  const client = { id: 'client-a', reportingTimezone: 'UTC' };
+  const metaId = await addScheduledMeta(t);
+  const expense = await prisma.clientExpense.create({ data: {
+    clientId: client.id, name: 'Handling', type: 'PER_ORDER_FLAT', amount: '30', startDate: dayOffset(-30),
+  } });
+  t.after(async () => {
+    await prisma.clientExpense.deleteMany({ where: { id: expense.id } });
+    await prisma.notification.deleteMany({ where: { clientId: client.id, metricKey: 'break_even_roas' } });
+  });
+  let metaUnavailable = false;
+  let omitLatest = false;
+  let requested: { since: string; until: string } | undefined;
+  const shopFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname !== 'graph.facebook.com') return shopFetch(input, init);
+    if (metaUnavailable) return Response.json({ error: { message: 'Unavailable' } }, { status: 503 });
+    const { since, until } = JSON.parse(url.searchParams.get('time_range')!);
+    requested = { since, until };
+    const length = (Date.parse(until) - Date.parse(since)) / 86_400_000 + (omitLatest ? 0 : 1);
+    return Response.json({ data: Array.from({ length }, (_, i) => metaDay(addDays(since, i))) });
+  };
+  const openAlerts = () => prisma.notification.findMany({
+    where: { clientId: client.id, metricKey: 'break_even_roas', resolvedAt: null },
+  });
+  for (const [reportingTimezone, start, end] of [
+    ['America/Denver', -31, -1],
+    ['Australia/Sydney', -30, -1],
+    ['UTC', -30, -1],
+  ] as const) {
+    const reportingClient = { ...client, reportingTimezone };
+    await prisma.client.update({ where: { id: client.id }, data: { reportingTimezone } });
+    await syncAllIntegrations();
+    assert.deepEqual(requested, { since: dayOffset(start), until: dayOffset(end) }, reportingTimezone);
+    const health = await readClientBusinessHealth(reportingClient, closedBusinessHealthRange(reportingClient, now, 30), now);
+    assert.equal(health.comparisonAvailable, true, reportingTimezone);
+    assert.equal(health.actualMetaRoas, '1.8');
+    assert.equal((await openAlerts()).length, 1);
+  }
+  const [opened] = await openAlerts();
+  assert.ok(opened);
+  await prisma.clientExpense.delete({ where: { id: expense.id } });
+
+  metaUnavailable = true;
+  await syncAllIntegrations();
+  assert.equal((await openAlerts())[0]?.id, opened.id);
+  const failed = await readClientBusinessHealth(client, closedBusinessHealthRange(client, now, 30), now);
+  assert.equal(failed.breakEvenRoas, '1.428571428571428571428571428571428571429');
+  assert.equal(failed.comparisonAvailable, false);
+  assert.equal(failed.actualMetaRoas, null);
+
+  metaUnavailable = false;
+  omitLatest = true;
+  await syncAllIntegrations();
+  assert.equal((await openAlerts())[0]?.id, opened.id);
+  assert.equal((await readClientBusinessHealth(client, closedBusinessHealthRange(client, now, 30), now)).comparisonAvailable, false);
+
+  const ahead = { ...client, reportingTimezone: 'Australia/Sydney' };
+  await prisma.client.update({ where: { id: client.id }, data: { reportingTimezone: ahead.reportingTimezone } });
+  await prisma.integration.update({ where: { id: metaId }, data: { sourceTimezone: 'America/Denver' } });
+  await syncAllIntegrations();
+  assert.equal((await openAlerts())[0]?.id, opened.id);
+  const lagged = await readClientBusinessHealth(ahead, closedBusinessHealthRange(ahead, now, 30), now);
+  assert.equal(lagged.comparisonAvailable, false);
+  assert.equal(lagged.actualMetaRoas, null);
+  assert.deepEqual(requested, { since: dayOffset(-31), until: dayOffset(-2) });
+
+  // The next run retries the missing day after it closes in the account timezone.
+  omitLatest = false;
+  now.setUTCHours(8);
+  await syncAllIntegrations();
+  assert.deepEqual(requested, { since: dayOffset(-30), until: dayOffset(-1) });
+  assert.deepEqual(await openAlerts(), []);
+  assert.equal((await readClientBusinessHealth(ahead, closedBusinessHealthRange(ahead, now, 30), now)).actualMetaRoas, '1.8');
+});
+
+for (const [reportingTimezone, accountTimezone] of [
+  ['Australia/Sydney', 'America/Denver'],
+  ['America/Denver', 'Australia/Sydney'],
+]) {
+  test(`break-even opens and recovers on consecutive 02:00 UTC runs for ${reportingTimezone} / ${accountTimezone}`, async t => {
+    const { syncAllIntegrations } = await import('../sync-scheduler.js');
+    const firstRun = '2026-11-18';
+    const now = new Date(firstRun + 'T02:00:00Z');
+    t.mock.method(Date, 'now', () => now.getTime());
+    const client = { id: 'client-a', reportingTimezone };
+    await addScheduledMeta(t, accountTimezone);
+    await prisma.shopifyCredential.update({
+      where: { integrationId }, data: { encryptedAccessToken: encryptSecret('test-token') },
+    });
+    await prisma.client.update({ where: { id: client.id }, data: { reportingTimezone } });
+    const expense = await prisma.clientExpense.create({ data: {
+      clientId: client.id, name: 'Handling', type: 'PER_ORDER_FLAT', amount: '30', startDate: addDays(firstRun, -31),
+    } });
+    const alerts = { clientId: client.id, metricKey: 'break_even_roas' };
+    t.after(async () => {
+      await prisma.clientExpense.delete({ where: { id: expense.id } });
+      await prisma.notification.deleteMany({ where: alerts });
+    });
+    const requests: { since: string; until: string }[] = [];
+    const shopFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname !== 'graph.facebook.com') {
+        const response = await shopFetch(input, init);
+        if (!String(init?.body).includes('BusinessHealthOrders')) return response;
+        const body = await response.json();
+        body.data.orders.nodes[0].createdAt = '2026-11-15T15:00:00Z';
+        return Response.json(body);
+      }
+      const range = JSON.parse(url.searchParams.get('time_range')!);
+      requests.push(range);
+      const data = [];
+      for (let day = range.since; day <= range.until; day = addDays(day, 1)) {
+        // The recovery day becomes usable at the third run, when Denver closes it.
+        data.push(metaDay(day, day === firstRun ? '350' : '18'));
+      }
+      return Response.json({ data });
+    };
+
+    for (let run = 0; run < 4; run++) {
+      now.setUTCDate(18 + run);
+      requests.length = 0;
+      await syncAllIntegrations();
+      const { read } = await prisma.businessHealthSnapshot.findUniqueOrThrow({ where: { clientId: client.id } });
+      const health = read as { from: string; to: string; comparisonAvailable: boolean };
+      const through = addDays(firstRun, run - 2);
+      assert.equal(health.comparisonAvailable, true);
+      assert.deepEqual({ from: health.from, to: health.to }, { from: addDays(through, -29), to: through });
+      const [alert, ...duplicates] = await prisma.notification.findMany({ where: alerts });
+      assert.equal(duplicates.length, 0);
+      assert.ok(alert);
+      assert.equal(alert.sourceAt.toISOString(), firstRun + 'T02:00:00.000Z');
+      assert.equal(alert.resolvedAt?.toISOString() ?? null, run < 2 ? null : '2026-11-20T02:00:00.000Z');
+      assert.deepEqual(requests, [{
+        since: addDays(through, -29),
+        until: accountTimezone === 'America/Denver' ? through : addDays(through, 1),
+      }]);
+    }
+  });
+}
+
+test('scheduled Meta sync preserves the origin/main account-day Overview totals across client timezones', async t => {
+  const { syncAllIntegrations } = await import('../sync-scheduler.js');
+  const { syncMetaInsightsFor } = await import('../meta-resolvers.js');
+  const now = new Date(today + 'T02:00:00Z');
+  t.mock.method(Date, 'now', () => now.getTime());
+  const metaId = await addScheduledMeta(t);
+  const integration = await prisma.integration.findUniqueOrThrow({ where: { id: metaId } });
+  // origin/main requests the last 30 closed account days, regardless of the client's timezone.
+  const accountRange = closedDayRange(now.getTime(), integration.sourceTimezone, 30);
+  const requests: typeof accountRange[] = [];
+  const shopFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname !== 'graph.facebook.com') return shopFetch(input, init);
+    const range = JSON.parse(url.searchParams.get('time_range')!);
+    requests.push(range);
+    const data = [];
+    for (let day = range.since; day <= range.until; day = addDays(day, 1)) data.push(metaDay(day));
+    return Response.json({ data });
+  };
+  const overview = (from: string, to: string) => request(`query($from: String!, $to: String!) {
+    clientOverview(clientId: "client-a", from: $from, to: $to) { totals { spend metaRevenue } }
+  }`, 'member', { from, to });
+  for (const reportingTimezone of ['America/Denver', 'Australia/Sydney', 'UTC']) {
+    await prisma.client.update({ where: { id: 'client-a' }, data: { reportingTimezone } });
+    requests.length = 0;
+    await syncMetaInsightsFor(integration, 30, false, now);
+    assert.deepEqual(requests, [accountRange]);
+    const baseline = await overview(accountRange.since, accountRange.until);
+    const latestDay = await overview(accountRange.until, accountRange.until);
+    assert.deepEqual(latestDay, { data: { clientOverview: { totals: { spend: 10, metaRevenue: 18 } } } });
+    await prisma.metric.deleteMany({ where: { integrationId: metaId } });
+
+    await syncAllIntegrations();
+    assert.deepEqual(await overview(accountRange.until, accountRange.until), latestDay, reportingTimezone);
+    assert.deepEqual(await overview(accountRange.since, accountRange.until), baseline, reportingTimezone);
+    await prisma.metric.deleteMany({ where: { integrationId: metaId } });
+  }
+});
+
+test('scheduled Meta sync imports an account day that closes while the run is in progress', async t => {
+  const { syncAllIntegrations } = await import('../sync-scheduler.js');
+  const tz = 'America/St_Johns';
+  // The run starts just before the account's midnight and reaches Meta just after it.
+  const later = Date.parse(localMidnightInstant(today, tz)) + 30 * 60_000;
+  const started = later - 60 * 60_000;
+  let calls = 0;
+  t.mock.method(Date, 'now', () => (calls++ === 0 ? started : later));
+  await addScheduledMeta(t, tz);
+  const expected = closedDayRange(later, tz, 30);
+  assert.notEqual(expected.until, closedDayRange(started, tz, 30).until);
+  const untils: string[] = [];
+  const shopFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname !== 'graph.facebook.com') return shopFetch(input, init);
+    const range = JSON.parse(url.searchParams.get('time_range')!);
+    untils.push(range.until);
+    const data = [];
+    for (let day = range.since; day <= range.until; day = addDays(day, 1)) data.push(metaDay(day));
+    return Response.json({ data });
+  };
+  try {
+    await syncAllIntegrations();
+  } finally {
+    globalThis.fetch = shopFetch;
+  }
+  // origin/main reads the clock when each account's sync starts, so it imports the newly closed day.
+  assert.deepEqual(untils, [expected.until]);
 });
 
 test('a completed install starts the store\'s first sync', async () => {

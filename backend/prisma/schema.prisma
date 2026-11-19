@@ -218,6 +218,7 @@ model Client {
   expenses          ClientExpense[]
   productSettings   ProductSetting[]
   businessDefault   ClientBusinessDefault?
+  businessHealthSnapshot BusinessHealthSnapshot?
   notifications     Notification[]
   stockAlertRules   StockAlertRule[]
 
@@ -252,6 +253,7 @@ model Integration {
   client            Client             @relation(fields: [clientId], references: [id], onDelete: Restrict)
   metrics           Metric[]
   shopifyCredential ShopifyCredential?
+  businessHealthMetaSync BusinessHealthMetaSync?
   emailCredential   EmailCredential?
   emailActivities   EmailActivity[]
 
@@ -452,8 +454,44 @@ model ClientExpense {
   updatedAt DateTime    @updatedAt
   client    Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
   creator   User?       @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+  replacement ClientExpenseReplacement? @relation("OriginalExpense")
+  replaces    ClientExpenseReplacement? @relation("SuccessorExpense")
 
   @@index([clientId, startDate])
+}
+
+model ClientExpenseReplacement {
+  originalId  String        @id
+  successorId String        @unique
+  // Keep the requested terms even if the successor is ended or replaced later.
+  terms       Json
+  original    ClientExpense @relation("OriginalExpense", fields: [originalId], references: [id], onDelete: Cascade)
+  successor   ClientExpense @relation("SuccessorExpense", fields: [successorId], references: [id], onDelete: Cascade)
+}
+
+model BusinessHealthSnapshot {
+  clientId          String   @id
+  client            Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  reportingTimezone String
+  computedAt        DateTime
+  runwayAvailable   Boolean
+  comparisonAvailable Boolean
+  lowRunwayCount    Int
+  belowBreakEven    Boolean
+  isEstimate        Boolean
+  // Latest computed reads and per-variant units sold. No order rows are stored.
+  read              Json
+  breakEvenInputs   Json?
+}
+
+model BusinessHealthMetaSync {
+  integrationId String      @id
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  from          String
+  to            String
+  succeeded     Boolean
+  // Covered account-day labels and money values from the latest live sync.
+  days          Json
 }
 
 model ProductSetting {
@@ -485,18 +523,28 @@ model ClientBusinessDefault {
 // configuration only: they are read by the scheduled check, never by metric imports.
 // productKey is the Shopify product or variant id; "" is the client-wide rule every variant
 // falls back to. An empty string rather than NULL keeps one row per key in one unique index.
+enum AlertRuleType {
+  STOCK_UNITS
+  STOCK_RUNWAY
+  BREAK_EVEN_ROAS
+}
+
+// Alert rules are configuration read by the scheduled check. For stock-unit rules, productKey
+// is a Shopify product or variant ID. The empty key is the client-wide rule for each type.
 model StockAlertRule {
   id             String   @id @default(cuid())
   clientId       String
   productKey     String   @default("")
-  thresholdUnits Int
+  type           AlertRuleType @default(STOCK_UNITS)
+  // Only unit-based rules have a configured unit threshold. Business Health derives its thresholds.
+  thresholdUnits Int?
   // A disabled rule stays visible but opens no new alerts.
   enabled        Boolean  @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   client         Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
 
-  @@unique([clientId, productKey])
+  @@unique([clientId, type, productKey])
   @@index([clientId, enabled])
 }
 

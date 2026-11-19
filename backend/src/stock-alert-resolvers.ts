@@ -5,7 +5,7 @@ import { checkStockAlerts, STOCK_METRIC_TYPE } from './services/stock-alerts.js'
 import { serializeNotification } from './notification-resolvers.js';
 
 type StockRuleRow = {
-  id: string; clientId: string; productKey: string; thresholdUnits: number; enabled: boolean;
+  id: string; clientId: string; productKey: string; thresholdUnits: number | null; enabled: boolean;
   createdAt: Date; updatedAt: Date;
 };
 
@@ -36,7 +36,7 @@ export const stockAlertQueries = {
     });
     if (!client) return forbidden();
     const rows = await prisma.stockAlertRule.findMany({
-      where: { clientId: args.clientId },
+      where: { clientId: args.clientId, type: 'STOCK_UNITS' },
       // The client-wide default sorts first, then products and variants by key.
       orderBy: [{ productKey: 'asc' }, { id: 'asc' }],
       take: 500,
@@ -75,7 +75,7 @@ export const stockAlertMutations = {
     const units = thresholdUnits(args.input.thresholdUnits);
     const enabled = args.input.enabled ?? true;
     const row = await db.stockAlertRule.upsert({
-      where: { clientId_productKey: { clientId: args.clientId, productKey: key } },
+      where: { clientId_type_productKey: { clientId: args.clientId, type: 'STOCK_UNITS', productKey: key } },
       create: { clientId: args.clientId, productKey: key, thresholdUnits: units, enabled },
       update: { thresholdUnits: units, enabled },
     });
@@ -86,7 +86,7 @@ export const stockAlertMutations = {
     prisma.$transaction(async db => {
       const user = await actor(ctx, db);
       const rule = await db.stockAlertRule.findFirst({
-        where: { id: args.id, client: managedClientScope(user) }, select: { id: true },
+        where: { id: args.id, type: 'STOCK_UNITS', client: managedClientScope(user) }, select: { id: true },
       });
       if (!rule) return forbidden();
       await db.stockAlertRule.delete({ where: { id: rule.id } });
