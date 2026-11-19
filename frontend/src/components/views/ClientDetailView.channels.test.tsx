@@ -182,6 +182,7 @@ beforeEach(() => {
   overviewLoading = false;
   overviewError = null;
   clientsLoading = false;
+  localStorage.removeItem('channelsync:overview-chart');
 
   mockUseAuth.mockReturnValue({ isAdmin: true });
   mockUseRules.mockReturnValue({ rules: { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 } });
@@ -492,13 +493,21 @@ describe('ClientDetailView', () => {
     // The row opens the tab that holds that account's data.
     await user.click(within(aside).getByRole('button', { name: /act_…7465/ }));
     expect(window.location.search).toContain('tab=ads');
+    await user.click(screen.getByRole('tab', { name: 'Overview' }));
+    await user.click(within(screen.getByRole('complementary')).getByRole('button', { name: /move-fwd-brand-a/ }));
+    expect(window.location.search).toContain('tab=inventory');
   });
 
-  it('shows the selected range on Daily metrics and adds Blended CPA per day', async () => {
+  it('shows the selected range on Daily metrics and adds Blended CPA per day once picked for the chart', async () => {
     const user = userEvent.setup();
     render(<ClientDetailView clientId="client-1" />);
 
     expect(screen.getByText('Last 30 days')).toBeInTheDocument();
+    // The table's columns follow the chart's series; Blended CPA is not on by default.
+    expect(screen.queryByRole('columnheader', { name: 'Blended CPA' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Series/ }));
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'Blended CPA' }));
+    await user.keyboard('{Escape}');
     expect(screen.getByRole('columnheader', { name: 'Blended CPA' })).toBeInTheDocument();
     // Oct 15: $100 spend / 8 orders; Oct 16: $120 / 10.
     expect(screen.getByText('$12.50')).toBeInTheDocument();
