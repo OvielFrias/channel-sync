@@ -1,25 +1,30 @@
 import { useState } from 'react';
+import { useMutation, useQuery } from '@apollo/client/react';
 import { X } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { ROUTES } from '@/lib/routes';
+import { GET_ONBOARDING_STATE, UPDATE_ONBOARDING } from '@/lib/graphql';
 import { Link } from '@/components/ui/link';
 
-function storageKey(userId: string): string {
-  return `channel-sync:getting-started:${userId}`;
-}
+type OnboardingData = {
+  onboardingState?: {
+    dismissedAt: string | null;
+    completedAt: string | null;
+  };
+};
 
 export function GettingStartedPrompt() {
   const { user } = useAuth();
-  const [visible, setVisible] = useState(() => {
-    if (!user) return false;
-    return localStorage.getItem(storageKey(user.id)) !== 'dismissed';
-  });
+  const [dismissedLocally, setDismissedLocally] = useState(false);
+  const { data } = useQuery<OnboardingData>(GET_ONBOARDING_STATE, { skip: !user });
+  const [updateOnboarding] = useMutation(UPDATE_ONBOARDING);
+  const dismissed = dismissedLocally || !!data?.onboardingState?.dismissedAt || !!data?.onboardingState?.completedAt;
 
-  if (!user || !visible) return null;
+  if (!user || dismissed) return null;
 
   const dismiss = () => {
-    localStorage.setItem(storageKey(user.id), 'dismissed');
-    setVisible(false);
+    setDismissedLocally(true);
+    void updateOnboarding({ variables: { dismissed: true }, refetchQueries: [GET_ONBOARDING_STATE] });
   };
 
   return (

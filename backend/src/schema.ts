@@ -579,6 +579,13 @@ export const typeDefs = /* GraphQL */ `
     edges: [NotificationEdge!]!
     pageInfo: NotificationPageInfo!
   }
+  type OnboardingState {
+    tutorialVersion: Int!
+    dismissedAt: String
+    completedAt: String
+    restartedAt: String
+    lastStep: Int!
+  }
   input NotificationFilter {
     severity: [NotificationSeverity!]
     clientId: ID
@@ -644,6 +651,7 @@ export const typeDefs = /* GraphQL */ `
     clientBusinessDefaults(clientId: ID!): ClientBusinessDefaults
     notifications(first: Int, after: String, filter: NotificationFilter): NotificationPage!
     notificationUnreadCount(filter: NotificationFilter): Int!
+    onboardingState: OnboardingState!
     # Low-stock thresholds the caller may read: client-wide and per-product rules.
     stockAlertRules(clientId: ID!): [StockAlertRule!]!
     # Open (unresolved) stock alerts, for the dashboard cards. Same authorization as notifications.
@@ -711,6 +719,7 @@ export const typeDefs = /* GraphQL */ `
     markNotificationRead(id: ID!, read: Boolean!): Notification!
     markAllNotificationsRead(filter: NotificationFilter): Int!
     dismissNotification(id: ID!): Notification!
+    updateOnboarding(dismissed: Boolean, completed: Boolean, restart: Boolean, lastStep: Int): OnboardingState!
     seedDemoData: Boolean!
     addClientExpense(clientId: ID!, input: ClientExpenseInput!): ClientExpense!
     endClientExpense(id: ID!, endDate: String!): ClientExpense!
