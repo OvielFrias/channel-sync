@@ -544,6 +544,9 @@ export const typeDefs = /* GraphQL */ `
     revenue: Float!
     orders: Float!
     sessions: Float
+    emailRevenue: Float      # null when the client has no email integration or no stored row for the day
+    emailOrders: Float
+    emailSends: Int          # campaigns sent that day (reporting timezone); null without an email integration
   }
 
   type ClientOverviewTotals {
@@ -562,6 +565,14 @@ export const typeDefs = /* GraphQL */ `
     ctr: Float
     cpm: Float
     conversionRate: Float
+    emailRevenue: Float      # null when no day in the range has stored email totals
+    emailOrders: Float
+  }
+
+  type OverviewEmailSend {
+    date: String!            # YYYY-MM-DD in the client's reporting timezone
+    name: String
+    activityId: ID!
   }
 
   type ClientChannelSummary {
@@ -583,7 +594,9 @@ export const typeDefs = /* GraphQL */ `
     isMock: Boolean!
     hasShopify: Boolean!
     hasMeta: Boolean!
+    hasEmail: Boolean!
     days: [ClientOverviewDay!]!
+    emailCampaigns: [OverviewEmailSend!]!
     totals: ClientOverviewTotals!
     previousTotals: ClientOverviewTotals!
     channels: [ClientChannelSummary!]!
