@@ -1,7 +1,7 @@
-import { ApolloClient } from '@apollo/client';
+import { ApolloClient, gql } from '@apollo/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApolloClient } from './apollo';
-import { GET_CLIENTS, GET_DATASETS, LOGIN } from './graphql';
+import { GET_ALERT_RULES, GET_CLIENTS, GET_DATASETS, LOGIN, UPDATE_ALERT_RULES } from './graphql';
 import { ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY, resetSessionForTests } from './session';
 
 function operation(query: string): string {
@@ -18,6 +18,55 @@ function json(body: unknown, status = 200): Response {
     headers: { 'content-type': status === 401 ? 'text/plain' : 'application/json' },
   });
 }
+
+it('sends cached alert rules as mutation input without their cache metadata', async () => {
+  const rules = { roasDrop: 20, merFloor: 2, cpaCeiling: 35, stockDays: 14 };
+  const cached = { ...rules, __typename: 'AlertRules' };
+  const client = createApolloClient();
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.operationName === 'GetAlertRules') return json({ data: { alertRules: cached } });
+    return json({ data: { updateAlertRules: cached } });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    await client.query({ query: GET_ALERT_RULES });
+    const data = client.readQuery<{ alertRules: typeof cached }>({ query: GET_ALERT_RULES });
+    expect(data?.alertRules).toEqual(cached);
+    await client.mutate({ mutation: UPDATE_ALERT_RULES, variables: { input: data?.alertRules } });
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).variables).toEqual({ input: rules });
+    expect(client.readQuery({ query: GET_ALERT_RULES })).toEqual({ alertRules: cached });
+  } finally {
+    client.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('removes metadata from nested mutation input arrays while preserving field values', async () => {
+  const client = createApolloClient();
+  const mutation = gql`
+    mutation SaveNested($inputs: [NestedInput!]!, $dataJson: String!) {
+      saveNested(inputs: $inputs, dataJson: $dataJson)
+    }
+  `;
+  const item = { __typename: 'Item', type: 'rule', typename: '__typename', enabled: false, count: 0, note: null };
+  const dataJson = '{"__typename":"user data"}';
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+    json({ data: { saveNested: true } }),
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    await client.mutate({ mutation, variables: { inputs: [{ __typename: 'Group', items: [item] }], dataJson } });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).variables).toEqual({
+      inputs: [{ items: [{ type: 'rule', typename: '__typename', enabled: false, count: 0, note: null }] }],
+      dataJson,
+    });
+    expect(item.__typename).toBe('Item');
+  } finally {
+    client.stop();
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('auth refresh link', () => {
   let client: ApolloClient;

@@ -29,8 +29,10 @@ const AUTH_FIELDS = new Set(['me', 'login', 'signup', 'refresh']);
 
 type Args = Record<string, any>;
 const today = () => new Date().toISOString().slice(0, 10);
-// Root field -> [GraphQL type of the answer, sample answer]. Every Query field in the schema has one.
+// Root field -> [GraphQL type of the answer, sample answer].
 export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
+  // A standalone session check is forwarded and masked. Mixed queries stay local.
+  me: ['User', () => null],
   clients: ['Client', () => demoClients],
   users: ['UserSummary', () => demoUsers],
   alertRules: ['AlertRules', () => demoAlertRules],

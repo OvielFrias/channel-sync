@@ -1,4 +1,4 @@
-import { gql } from '@apollo/client';
+import { gql, type TypedDocumentNode } from '@apollo/client';
 
 export const ME = gql`
   query Me {
@@ -11,7 +11,22 @@ export const ME = gql`
   }
 `;
 
-export const GET_ONBOARDING_STATE = gql`
+type OnboardingState = {
+  tutorialVersion: number;
+  dismissedAt: string | null;
+  completedAt: string | null;
+  restartedAt: string | null;
+  lastStep: number;
+};
+
+export type OnboardingUpdate = {
+  dismissed?: boolean;
+  completed?: boolean;
+  restart?: boolean;
+  lastStep?: number;
+};
+
+export const GET_ONBOARDING_STATE: TypedDocumentNode<{ onboardingState: OnboardingState }> = gql`
   query GetOnboardingState {
     onboardingState {
       tutorialVersion
@@ -23,7 +38,10 @@ export const GET_ONBOARDING_STATE = gql`
   }
 `;
 
-export const UPDATE_ONBOARDING = gql`
+export const UPDATE_ONBOARDING: TypedDocumentNode<
+  { updateOnboarding: OnboardingState },
+  OnboardingUpdate
+> = gql`
   mutation UpdateOnboarding($dismissed: Boolean, $completed: Boolean, $restart: Boolean, $lastStep: Int) {
     updateOnboarding(dismissed: $dismissed, completed: $completed, restart: $restart, lastStep: $lastStep) {
       tutorialVersion
