@@ -8,16 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { EMAIL_FORMATS, EMAIL_INTENTS } from './email-insights';
-
-/** Approved tags. Before someone reviews the email: Claude's suggestions, or the guesses from its content. */
-function currentTags(row: EmailActivityStats, products: ShopifyProduct[]) {
-  if (row.reviewed) return { format: row.format, intent: row.intent, productIds: row.productIds, suggested: false, byClaude: false };
-  const byClaude = row.suggestedBy === 'claude';
-  // Claude picks products; the content guess has only the product pages the email links to.
-  const productIds = byClaude ? row.suggestedProductIds
-    : products.filter((product) => row.linkHandles.includes(product.handle.toLowerCase())).map((product) => product.id);
-  return { format: row.suggestedFormat, intent: row.suggestedIntent, productIds, suggested: true, byClaude };
-}
+import { currentTags } from './email-table';
 
 /** Who approved a reviewed email's tags, and whether through Claude. Null when the email is unreviewed or it was not recorded. */
 function approvedBy(row: EmailActivityStats) {

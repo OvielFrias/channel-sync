@@ -100,11 +100,11 @@ describe('EmailTab', () => {
     const [campaigns, automations] = screen.getAllByRole('table');
     const campaignRows = within(campaigns).getAllByRole('row').slice(1);
     expect(campaignRows.map((row) => row.textContent)).toEqual([
-      'October SaleOct 2, 2026VIP, NewsletterBlue MugDesignedOffersuggested$900.0018', 'C2$0.000',
+      'October SaleOct 2, 2026VIP, NewsletterBlue MugDesignedOffersuggested$900.0018$0.90', 'C2$0.000—',
     ]);
     expect(screen.getByRole('heading', { name: 'Automations (flows)' })).toBeInTheDocument();
     const automationRows = within(automations).getAllByRole('row').slice(1);
-    expect(automationRows.map((row) => row.textContent)).toEqual(['WelcomePlain textStory$500.5010', 'Abandoned Cart$120.003']);
+    expect(automationRows.map((row) => row.textContent)).toEqual(['WelcomePlain textStory$500.5010$1.251', 'Abandoned Cart$120.003—']);
   });
 
   it('shows each account, its own currency, and an unsynced account without numbers', () => {
@@ -236,5 +236,84 @@ describe('EmailTab', () => {
     render(<EmailTab clientId="client-1" />);
     expect(screen.getByText(/No Klaviyo or Omnisend account is connected to this client/)).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
+
+  describe('sorting and filtering', () => {
+    // Four campaigns: one approved, one Claude suggestion, one rules guess, one with nothing to sort on.
+    const campaigns = () => [
+      email('A', 'Spring Story', '100', '2', { sentAt: '2026-04-01T15:00:00.000Z', recipients: '1000',
+        format: 'plain-text', intent: 'story', productIds: ['gid://shopify/Product/2'], reviewed: true }),
+      email('B', 'big Sale', '300', '9', { sentAt: '2026-06-01T15:00:00.000Z', recipients: '10000',
+        suggestedBy: 'claude', suggestedFormat: 'designed', suggestedIntent: 'offer', suggestedProductIds: ['gid://shopify/Product/1'] }),
+      email('C', 'Care Guide', '50', '1', { sentAt: '2026-05-01T15:00:00.000Z', recipients: '100',
+        suggestedBy: 'rules', suggestedFormat: 'plain-text', suggestedIntent: 'educational', linkHandles: ['blue-mug'] }),
+      email('D', null, '0', '0'),
+    ];
+    const names = () => within(screen.getAllByRole('table')[0]).getAllByRole('row').slice(1)
+      .map((row) => row.querySelector('td')?.textContent);
+
+    beforeEach(() => { accounts = [performance({ campaigns: campaigns(), automations: [] })]; });
+
+    it('sorts by revenue first, then by the column clicked, toggling direction, with empty values last', async () => {
+      render(<EmailTab clientId="client-1" />);
+      expect(names()).toEqual(['big Sale', 'Spring Story', 'Care Guide', 'D']);
+      const sortBy = (label: string) => userEvent.click(within(screen.getAllByRole('table')[0]).getByRole('button', { name: label }));
+      await sortBy('Name');
+      expect(names()).toEqual(['big Sale', 'Care Guide', 'Spring Story', 'D']);
+      await sortBy('Name');
+      expect(names()).toEqual(['Spring Story', 'Care Guide', 'big Sale', 'D']);
+      await sortBy('Sent');
+      expect(names()).toEqual(['big Sale', 'Care Guide', 'Spring Story', 'D']);
+      // Revenue per recipient: 0.5, 0.1, 0.03; D has no recipients.
+      await sortBy('Rev / recipient');
+      expect(names()).toEqual(['Care Guide', 'Spring Story', 'big Sale', 'D']);
+      expect(within(screen.getAllByRole('table')[0]).getByRole('columnheader', { name: /Rev \/ recipient/ }))
+        .toHaveAttribute('aria-sort', 'descending');
+      await sortBy('Rev / recipient');
+      expect(names()).toEqual(['big Sale', 'Spring Story', 'Care Guide', 'D']);
+    });
+
+    it('filters by name, review status, format, intent and product, and clears', async () => {
+      render(<EmailTab clientId="client-1" />);
+      const user = userEvent.setup();
+      await user.type(screen.getAllByLabelText('Search emails')[0], 'SALE');
+      expect(names()).toEqual(['big Sale']);
+      expect(screen.getByText('1 of 4 emails')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+      expect(names()).toHaveLength(4);
+      expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
+
+      const filter = (label: string, value: string) => user.selectOptions(screen.getAllByLabelText(label)[0], value);
+      await filter('Filter by review status', 'claude');
+      expect(names()).toEqual(['big Sale']);
+      await filter('Filter by review status', 'needs-review');
+      expect(names()).toEqual(['big Sale', 'Care Guide', 'D']);
+      await filter('Filter by review status', 'approved');
+      expect(names()).toEqual(['Spring Story']);
+      await filter('Filter by review status', 'all');
+
+      // Tag filters use approved tags, or the suggestions (and linked products) before review.
+      await filter('Filter by format', 'plain-text');
+      expect(names()).toEqual(['Spring Story', 'Care Guide']);
+      await filter('Filter by intent', 'educational');
+      expect(names()).toEqual(['Care Guide']);
+      await filter('Filter by format', 'any');
+      await filter('Filter by intent', 'none');
+      expect(names()).toEqual(['D']);
+      await filter('Filter by intent', 'any');
+      await filter('Filter by product', 'gid://shopify/Product/1');
+      expect(names()).toEqual(['big Sale', 'Care Guide']);
+      await filter('Filter by product', 'none');
+      expect(names()).toEqual(['D']);
+      await user.type(screen.getAllByLabelText('Search emails')[0], 'nothing like this');
+      expect(screen.getByText('No emails match these filters.')).toBeInTheDocument();
+    });
+
+    it('offers only products that are tagged or suggested on the table\'s emails', () => {
+      accounts = [performance({ campaigns: [campaigns()[0]], automations: [] })];
+      render(<EmailTab clientId="client-1" />);
+      const options = within(screen.getAllByLabelText('Filter by product')[0]).getAllByRole('option').map((o) => o.textContent);
+      expect(options).toEqual(['Any product', 'Tea Set', 'No product']);
+    });
   });
 });
