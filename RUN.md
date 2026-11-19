@@ -125,6 +125,32 @@ ALLOW_DEMO_SEED=true bun run seed:demo
 Existing local setups must re-run `make setup` from the repo root to backfill
 ALLOW_DEMO_SEED. Without that explicit development flag, seeding fails closed.
 
+### GraphQL fuzz tests
+
+From the repository root, run:
+
+```bash
+cd backend
+npm ci
+npx prisma generate
+npm run test:fuzz
+```
+
+The suite creates, migrates, and removes a temporary SQLite database with
+fixture accounts. It sends malformed variables through the GraphQL HTTP
+endpoint and checks the response and database contents after each request.
+The pull request workflow runs the same command.
+
+The default seed is `93`. A failure prints its seed, case ID, account, GraphQL
+operation, and variables. Use the same checkout and substitute the values from
+the failure to rerun it from `backend`:
+
+```bash
+GRAPHQL_FUZZ_SEED=93 GRAPHQL_FUZZ_CASE=resolver.updateClient.timezone npm run test:fuzz
+```
+
+Omit `GRAPHQL_FUZZ_CASE` to rerun the whole suite with that seed.
+
 ---
 
 ## 6. Shopify Setup in the Browser

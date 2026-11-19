@@ -25,8 +25,11 @@ export function timezone(value: string): string {
 
 // Inclusive YYYY-MM-DD day range for stored daily stats, at most 366 days apart.
 export function dayRange(from: string, to: string): void {
-  const isDate = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text);
-  if (!isDate(from) || !isDate(to) || from > to || Date.parse(to) - Date.parse(from) > 366 * 86_400_000) {
+  const fromMs = Date.parse(from + 'T00:00:00Z');
+  const toMs = Date.parse(to + 'T00:00:00Z');
+  const isDate = (text: string, ms: number) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(text) && Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === text;
+  if (!isDate(from, fromMs) || !isDate(to, toMs) || fromMs > toMs || toMs - fromMs > 366 * 86_400_000) {
     badInput('from and to must be YYYY-MM-DD dates, from <= to, at most 366 days apart');
   }
 }

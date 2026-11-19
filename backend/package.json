@@ -10,6 +10,7 @@
     "prisma:migrate": "prisma migrate dev",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
+    "test:fuzz": "tsx scripts/fuzz-graphql.ts",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
     "shopify:register": "tsx scripts/register-shopify-app.ts",    "seed:demo": "tsx scripts/seed-demo.ts",
     "mcp:schema": "tsx scripts/print-schema.ts"

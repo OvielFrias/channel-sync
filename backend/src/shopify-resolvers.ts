@@ -1,6 +1,6 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, admin, badInput, clientScope, forbidden, managedClient, managedClientScope, timezone } from './access.js';
+import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient, managedClientScope, timezone } from './access.js';
 import { safeIntegration } from './client-resolvers.js';
 import { stripInvisible } from './services/email-text.js';
 import {
@@ -81,11 +81,7 @@ export const shopifyQueries = {
       where: { id: args.integrationId, platform: 'shopify', client: clientScope(user) }, select: { id: true },
     });
     if (!integration) return forbidden();
-    const isDate = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text);
-    if (!isDate(args.from) || !isDate(args.to) || args.from > args.to
-        || Date.parse(args.to) - Date.parse(args.from) > 366 * 86_400_000) {
-      return badInput('from and to must be YYYY-MM-DD dates, from <= to, at most 366 days apart');
-    }
+    dayRange(args.from, args.to);
     const rows = await prisma.metric.findMany({
       where: { integrationId: integration.id, granularity: 'day', isMock: false, metricKey: { in: DAILY_KEYS },
         sourceKey: { gte: 'day:' + args.from, lte: 'day:' + args.to } },

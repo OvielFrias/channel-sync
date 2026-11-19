@@ -1,0 +1,25 @@
+name: GraphQL fuzz
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  graphql-fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run test:fuzz
