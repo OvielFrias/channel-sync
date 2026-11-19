@@ -143,10 +143,10 @@ async function tagEmails(ctx: Context, user: Actor, items: TagItem[], mode: TagM
       for (const { item, productIds, ids, pending } of ready) {
         if (!visible) { done(item.activityId, 'REJECTED', UNAVAILABLE); continue; }
         if (pending.length && !storesKept) { done(item.activityId, 'REJECTED', 'Connected stores changed. Retry the edit.'); continue; }
-        const format = item.format ?? null, intent = item.intent ?? null;
         const tags = mode === 'APPROVE'
-          ? { format, intent, productIds: JSON.stringify(ids), reviewedAt: new Date() }
-          : { suggestedFormat: format, suggestedIntent: intent, suggestedProductIds: JSON.stringify(ids), suggestedBy: 'claude' };
+          ? { format: item.format ?? null, intent: item.intent ?? null, productIds: JSON.stringify(ids), reviewedAt: new Date() }
+          // Prisma leaves undefined fields untouched and writes explicit nulls.
+          : { suggestedFormat: item.format, suggestedIntent: item.intent, suggestedProductIds: JSON.stringify(ids), suggestedBy: 'claude' };
         // Unchanged approved products, so the ones skipped above are still on the email; unreviewed unless replacing.
         const saved = await db.emailActivity.updateMany({
           where: { id: item.activityId, integration: { clientId }, productIds, ...(replaceReviewed ? {} : { reviewedAt: null }) },
