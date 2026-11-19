@@ -486,16 +486,21 @@ What `deploy-api.sh` does for MCP, so no one handles the key or runs commands on
 
 - **Signing key.** If `.env.production` has no `MCP_OAUTH_SIGNING_KEY` line, it makes an RSA
   key before any app container is recreated, the same way as "Make the first key" in
-  [backend/docs/mcp-oauth-keys.md](backend/docs/mcp-oauth-keys.md). It appends the line, sets
-  the file to mode 600, and prints `Created the MCP sign-in key in .env.production`. The key is
-  never printed or logged, and an existing line is never replaced. The backend is recreated so
-  it reads the key. If `openssl` is missing or fails, it prints a warning and the deploy goes
-  on with sign-in off.
+  [backend/docs/mcp-oauth-keys.md](backend/docs/mcp-oauth-keys.md) (PKCS8 DER, base64). It
+  writes the file with the new line as mode 600 and renames it over the old one, then prints
+  `Created the MCP sign-in key in .env.production`. The key is never printed or logged, and an
+  existing line is never replaced. The backend is recreated so it reads the key, and so is a
+  running backend that lacks a key the file has (an earlier deploy added it and then failed).
+  If the backend does not start with a key this deploy made, the line is removed again and the
+  backend is started without it, and the deploy fails; the next deploy makes a new key. If
+  `openssl` is missing or fails, or the line exists with an empty value, it prints a warning
+  and the deploy goes on with sign-in off.
 - **Caddy.** Caddy mounts its Caddyfile as a single file. The deploy replaces that file and the
   running container keeps reading the old one, so the deploy recreates Caddy whenever the
   Caddyfiles differ from the ones it was last recreated with (a checksum in
-  `~/channelsync-releases/caddyfile.cksum`). A failure there prints a warning and keeps the
-  release; the next deploy tries again.
+  `~/channelsync-releases/caddyfile.cksum`). It first runs `caddy validate` on the new
+  Caddyfile in a one-off container and skips the recreate if that fails. A failure there prints
+  a warning and keeps the release; the next deploy tries again.
 - **Issuer inside the network.** `compose.prod.yml` gives Caddy a network alias of
   `CHANNELSYNC_DOMAIN`, so the MCP container fetches the issuer's metadata and keys from Caddy
   directly, without the server routing its own public address back to itself.

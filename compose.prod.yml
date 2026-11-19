@@ -78,6 +78,7 @@ services:
     # The mcp container fetches the issuer's metadata and keys from https://CHANNELSYNC_DOMAIN.
     # This alias resolves that name to Caddy inside the network, so it does not depend on the host
     # routing its own public address back to itself. Caddy serves it with its real certificate.
+    # Unset, the alias is localhost, which containers resolve from /etc/hosts first, so it has no effect.
     networks:
       default:
         aliases:

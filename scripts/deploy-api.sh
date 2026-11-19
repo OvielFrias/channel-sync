@@ -9,8 +9,8 @@
 # Steps: make the MCP sign-in key if .env.production has none, back up the database, unpack the
 # new code over ~/channelsync (keeping .env, .env.production and .production-state), rebuild and
 # restart the API and frontend, and wait for their healthchecks. If the new release fails to start,
-# the previous release is put back. Then recreate Caddy if its Caddyfiles changed and start the MCP
-# server; both only warn if they fail. Migrations the new release already applied are not undone;
+# the previous release is put back, and a key this run made is removed again. Then recreate Caddy if
+# its Caddyfiles changed and validate, and start the MCP server; both only warn if they fail. Migrations the new release already applied are not undone;
 # the backup taken first is the way back for data. Sending the running commit again skips the
 # backup and the release and runs the rest, so a re-run finishes the setup.
 set -eu
@@ -43,7 +43,8 @@ production() { sh "$APP/scripts/production.sh" "$@"; }
 # Claude sign-in needs MCP_OAUTH_SIGNING_KEY in .env.production. A deploy that finds no such line
 # makes a key, as backend/docs/mcp-oauth-keys.md describes, before any app container is recreated.
 # The key only goes through files, pipes and redirects: it is never printed, logged or passed as an
-# argument. An existing line is never replaced.
+# argument. An existing line is never replaced. The new file is written beside the old one and
+# renamed over it, so it is mode 600 from the start and a failed write leaves no partial line.
 make_signing_key() (
   umask 077
   dir=$(mktemp -d "$APP/.mcp-key.XXXXXX") || exit 1
@@ -51,17 +52,22 @@ make_signing_key() (
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out "$dir/key.der" 2>/dev/null \
+  # genpkey writes DER keys as PKCS#1, and the backend loads only PKCS8, so the key is converted.
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out "$dir/rsa.der" 2>/dev/null \
+    && openssl pkcs8 -topk8 -nocrypt -inform DER -in "$dir/rsa.der" -outform DER -out "$dir/key.der" 2>/dev/null \
     && { printf '\nMCP_OAUTH_SIGNING_KEY='; base64 < "$dir/key.der" | tr -d '\n'; printf '\n'; } > "$dir/line" \
     && grep -q '^MCP_OAUTH_SIGNING_KEY=.' "$dir/line" \
-    && cat "$dir/line" >> "$ENV_FILE" \
-    && chmod 600 "$ENV_FILE"
+    && cat "$ENV_FILE" "$dir/line" > "$dir/env" \
+    && mv "$dir/env" "$ENV_FILE"
 )
+key_set() { grep -q '^MCP_OAUTH_SIGNING_KEY=.*[^[:space:]]' "$ENV_FILE"; }
 key_added=
 if [ ! -f "$ENV_FILE" ]; then
   echo "Warning: $ENV_FILE is missing, so no MCP sign-in key was made" >&2
-elif grep -q '^MCP_OAUTH_SIGNING_KEY=' "$ENV_FILE"; then
+elif key_set; then
   :
+elif grep -q '^MCP_OAUTH_SIGNING_KEY=' "$ENV_FILE"; then
+  echo 'Warning: MCP_OAUTH_SIGNING_KEY is empty in .env.production, so Claude sign-in stays off; delete that line and deploy again to make a key' >&2
 elif ! command -v openssl >/dev/null 2>&1; then
   echo 'Warning: openssl is not installed, so no MCP sign-in key was made; Claude sign-in stays off' >&2
 elif make_signing_key; then
@@ -70,8 +76,24 @@ elif make_signing_key; then
 else
   echo 'Warning: making the MCP sign-in key failed; Claude sign-in stays off' >&2
 fi
-# A backend container that was made before the key existed must not be kept, even if its image is unchanged.
-recreate=${key_added:+--force-recreate}
+# A key this run added is taken out again if the backend does not start with it, so a key the backend
+# refuses cannot keep the API down. The next deploy makes a new one.
+drop_new_key() {
+  [ -n "$key_added" ] || return 0
+  key_added=
+  if { grep -v '^MCP_OAUTH_SIGNING_KEY=' "$ENV_FILE" > "$ENV_FILE.next"; [ "$?" -le 1 ]; } && mv "$ENV_FILE.next" "$ENV_FILE"; then
+    echo 'Removed the new MCP sign-in key; the next deploy makes another' >&2
+  else
+    rm -f "$ENV_FILE.next"
+    echo "Warning: the new MCP sign-in key could not be removed from $ENV_FILE" >&2
+  fi
+}
+# The backend is recreated, even with an unchanged image, when it was started without the key in the
+# file: a key this run added, or one an earlier run added before it failed. The check reads only
+# whether the variable is set inside the container.
+backend_has_key() { production exec -T backend sh -c 'test -n "${MCP_OAUTH_SIGNING_KEY:-}"' 2>/dev/null; }
+recreate=
+if [ -n "$key_added" ] || { [ -f "$ENV_FILE" ] && key_set && ! backend_has_key; }; then recreate=--force-recreate; fi
 
 release() (
   # The images copy these files in and run as a non-root user, so code must stay world-readable.
@@ -91,8 +113,13 @@ release() (
 
 if [ "$previous" = "$commit" ]; then
   echo "Already running $commit"
-  if [ -n "$key_added" ] && ! production up -d --no-build --wait --force-recreate backend; then
-    echo 'The backend did not start again with the new MCP sign-in key' >&2
+  if [ -n "$recreate" ] && ! production up -d --no-build --wait --force-recreate backend; then
+    echo 'The backend did not start again with the MCP sign-in key' >&2
+    if [ -n "$key_added" ]; then
+      drop_new_key
+      production up -d --no-build --wait --force-recreate backend \
+        || echo 'The backend did not start without the key either; the API needs attention' >&2
+    fi
     exit 1
   fi
 else
@@ -105,6 +132,7 @@ else
     printf '%s\n' "$commit" > "$APP/DEPLOYED_COMMIT"
   else
     echo "Release $commit failed to start" >&2
+    drop_new_key
     if [ -n "$previous" ] && [ -f "$RELEASES/$previous.tar.gz" ]; then
       echo "Putting back $previous. Its database backup is /data/backups/before-$commit.db" >&2
       release "$previous" || echo "Rollback to $previous also failed; the API needs attention" >&2
@@ -115,11 +143,15 @@ fi
 
 # Caddy mounts its Caddyfile as a single file. The release replaces that file and the running
 # container keeps reading the old one, so Caddy is recreated whenever the Caddyfiles differ from
-# the ones it was last recreated with. A failure only warns. The checksum is saved only on success,
-# so the next deploy tries again. Caddy goes first because MCP reaches the issuer through it.
+# the ones it was last recreated with. The new Caddyfile is validated in a one-off container first,
+# because --wait cannot see a Caddy that exits on a bad config. A failure only warns. The checksum is
+# saved only on success, so the next deploy tries again. Caddy goes first because MCP reaches the
+# issuer through it.
 caddy_sum=$(cat "$APP"/caddy/Caddyfile.* 2>/dev/null | cksum)
 if [ "$caddy_sum" != "$(cat "$RELEASES/caddyfile.cksum" 2>/dev/null || :)" ]; then
-  if production up -d --no-deps --force-recreate --wait caddy; then
+  if ! production run --rm -T --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; then
+    echo "Warning: the new Caddyfile did not validate, so Caddy keeps the old one for $commit" >&2
+  elif production up -d --no-deps --force-recreate --wait caddy; then
     printf '%s\n' "$caddy_sum" > "$RELEASES/caddyfile.cksum"
     echo 'Recreated Caddy to load the new Caddyfile'
   else

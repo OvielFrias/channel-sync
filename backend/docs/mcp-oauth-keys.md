@@ -40,18 +40,22 @@ the file straight away.
 The deploy does this. When `.env.production` has no `MCP_OAUTH_SIGNING_KEY` line,
 `scripts/deploy-api.sh` runs the steps below before it recreates the app containers, deletes the
 DER file even if a step fails, prints `Created the MCP sign-in key in .env.production` without the
-value, and recreates the backend so it reads the key. It never replaces an existing line. If
-`openssl` is missing, it warns and the deploy goes on with sign-in off. `RUN.md` has the details,
-including the second deploy the first release needs.
+value, and recreates the backend so it reads the key. It never replaces an existing line. If the
+backend does not start with the new key, the deploy removes that line again and starts the backend
+without it. If `openssl` is missing, or the line exists with an empty value, it warns and the
+deploy goes on with sign-in off. `RUN.md` has the details, including the second deploy the first
+release needs.
 
-To do it by hand instead, on the server, next to `.env.production`. The leading `\n` keeps the new
-line separate if the file does not end with a newline; a blank line is harmless.
+To do it by hand instead, on the server, next to `.env.production`. `genpkey` writes DER keys as
+PKCS#1, so `pkcs8 -topk8` converts the key to the PKCS8 the backend loads. The leading `\n` keeps
+the new line separate if the file does not end with a newline; a blank line is harmless.
 
 ```sh
 umask 077
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out mcp-oauth-key.der
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out mcp-oauth-rsa.der
+openssl pkcs8 -topk8 -nocrypt -inform DER -in mcp-oauth-rsa.der -outform DER -out mcp-oauth-key.der
 printf '\nMCP_OAUTH_SIGNING_KEY=%s\n' "$(base64 < mcp-oauth-key.der | tr -d '\n')" >> .env.production
-rm mcp-oauth-key.der
+rm mcp-oauth-rsa.der mcp-oauth-key.der
 chmod 600 .env.production
 ```
 

@@ -14,11 +14,32 @@ export TEST_LOG=$TMP/calls
 export COPYFILE_DISABLE=1
 mkdir -p "$TMP/bin" "$APP/scripts" "$TMP/src/scripts" "$TMP/src/caddy"
 
-# The stub records every call. TEST_FAIL_CADDY makes the Caddy recreate fail.
+# What backend/scripts/production-init.mjs checks before the backend starts: the key line loads as a
+# PKCS8 DER RSA key of at least 2048 bits. Exits 1 if the file has no key line.
+cat > "$TMP/key-ok.mjs" <<'NODE'
+import { readFileSync } from 'node:fs';
+import { createPrivateKey } from 'node:crypto';
+const line = readFileSync(process.argv[2], 'utf8').split('\n').find((l) => l.startsWith('MCP_OAUTH_SIGNING_KEY='));
+let key;
+try { key = createPrivateKey({ key: Buffer.from(line.slice(22).trim(), 'base64'), format: 'der', type: 'pkcs8' }); } catch {}
+process.exit(key?.asymmetricKeyType === 'rsa' && key.asymmetricKeyDetails.modulusLength >= 2048 ? 0 : 1);
+NODE
+export TEST_KEY_OK=$TMP/key-ok.mjs
+
+# The stub records every call. Starting the backend fails, as production-init does, when the env file
+# has a key line the backend cannot load. TEST_BACKEND_NO_KEY makes the running backend lack the key,
+# TEST_FAIL_CADDY_VALIDATE makes the Caddyfile invalid and TEST_FAIL_CADDY makes the Caddy recreate fail.
 cat > "$TMP/bin/docker" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >> "$TEST_LOG"
-case " $* " in *' --force-recreate --wait caddy '*) [ -z "${TEST_FAIL_CADDY:-}" ] || exit 1;; esac
+env_file=$CHANNELSYNC_APP_DIR/.env.production
+case " $* " in
+  *' up '*' backend '*)
+    if grep -q '^MCP_OAUTH_SIGNING_KEY=' "$env_file" && ! node "$TEST_KEY_OK" "$env_file"; then exit 1; fi;;
+  *' exec -T backend sh -c test -n '*) [ -z "${TEST_BACKEND_NO_KEY:-}" ] || exit 1;;
+  *' caddy validate '*) [ -z "${TEST_FAIL_CADDY_VALIDATE:-}" ] || exit 1;;
+  *' --force-recreate --wait caddy '*) [ -z "${TEST_FAIL_CADDY:-}" ] || exit 1;;
+esac
 exit 0
 STUB
 # flock is Linux-only; elsewhere a stub stands in. The lock is not under test here.
@@ -60,6 +81,10 @@ D=dddddddddddddddddddddddddddddddddddddddd
 E=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 F=ffffffffffffffffffffffffffffffffffffffff
 G=0000000000000000000000000000000000000000
+H=1111111111111111111111111111111111111111
+I=2222222222222222222222222222222222222222
+J=3333333333333333333333333333333333333333
+K=4444444444444444444444444444444444444444
 
 # First deploy with no key: one key line, mode 600, a valid PKCS8 DER RSA key, never shown.
 caddyfile 'first routes'
@@ -67,15 +92,20 @@ deploy "$A" || fail 'first deploy failed'
 test "$(keys)" = 1 || fail 'the first deploy did not add exactly one key line'
 grep -qx 'CREDENTIAL_ENCRYPTION_KEY=fixture' "$ENV_FILE" || fail 'the key was joined onto the last line'
 test "$(ls -l "$ENV_FILE" | cut -c1-10)" = '-rw-------' || fail '.env.production is not mode 600'
-sed -n 's/^MCP_OAUTH_SIGNING_KEY=//p' "$ENV_FILE" | openssl base64 -d -A | openssl pkey -inform DER -noout \
-  || fail 'the key is not a DER private key'
+node "$TEST_KEY_OK" "$ENV_FILE" || fail 'the key is not a PKCS8 DER RSA key of 2048 bits that the backend can load'
 test "$(grep -c 'Created the MCP sign-in key' "$TMP/output")" = 1 || fail 'the deploy did not say once that it made a key'
 key_hidden 'the first deploy'
 no_leftovers 'the first deploy'
 called ' up -d --wait --force-recreate backend frontend caddy$' || fail 'the backend was not recreated with the new key'
+called ' run --rm -T --no-deps caddy caddy validate ' || fail 'the Caddyfile was not validated before the recreate'
 called ' up -d --no-deps --force-recreate --wait caddy$' || fail 'Caddy was not recreated on the first deploy'
 called ' --profile mcp up -d --no-deps --wait mcp$' || fail 'MCP was not started'
 echo 'PASS: the first deploy makes one key, mode 600, never printed, and recreates the backend and Caddy.'
+
+# The key check above rejects a PKCS#1 key, which is what `openssl genpkey -outform DER` writes.
+node -e "const {generateKeyPairSync}=require('crypto');process.stdout.write('MCP_OAUTH_SIGNING_KEY='+generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1',format:'der'},publicKeyEncoding:{type:'spki',format:'der'}}).privateKey.toString('base64')+'\n')" > "$TMP/pkcs1.env"
+if node "$TEST_KEY_OK" "$TMP/pkcs1.env"; then fail 'the key check accepted a PKCS#1 key'; fi
+echo 'PASS: the key check rejects a PKCS#1 key, as the backend does.'
 
 # The next deploy keeps the key and recreates nothing it does not need to.
 cp "$ENV_FILE" "$TMP/env-before"
@@ -106,6 +136,47 @@ key_hidden 'the redeploy'
 no_leftovers 'the redeploy'
 echo 'PASS: redeploying the running commit makes a missing key and recreates the backend to read it.'
 
+# An earlier run added the key but never got the backend recreated (it failed or was cut off in
+# between). The backend lacks the key, so it is recreated, on a redeploy and on a release.
+cp "$ENV_FILE" "$TMP/env-before"
+(export TEST_BACKEND_NO_KEY=1; deploy "$B") || fail 'redeploy with a key the backend lacks failed'
+cmp -s "$ENV_FILE" "$TMP/env-before" || fail 'the redeploy changed .env.production'
+called ' up -d --no-build --wait --force-recreate backend$' || fail 'the redeploy did not recreate a backend that lacks the key'
+(export TEST_BACKEND_NO_KEY=1; deploy "$H") || fail 'deploy with a key the backend lacks failed'
+called ' up -d --wait --force-recreate backend frontend caddy$' || fail 'the release did not recreate a backend that lacks the key'
+echo 'PASS: a backend started without the key in .env.production is recreated to read it.'
+
+# A key the backend refuses (a PKCS#1 key here, from an openssl whose pkcs8 step does nothing) is
+# removed again and the backend is started without it, on a redeploy and on a failed release that
+# is rolled back. The next deploy makes a good key.
+mkdir "$TMP/pkcs1-openssl"
+cat > "$TMP/pkcs1-openssl/openssl" <<'STUB'
+#!/bin/sh
+if [ "$1" = pkcs8 ]; then
+  while [ "$#" -gt 0 ]; do case "$1" in -in) in=$2;; -out) out=$2;; esac; shift; done
+  exec cp "$in" "$out"
+fi
+exec "$REAL_OPENSSL" "$@"
+STUB
+chmod +x "$TMP/pkcs1-openssl/openssl"
+REAL_OPENSSL=$(command -v openssl)
+export REAL_OPENSSL
+drop_key
+deploy "$H" "$TMP/pkcs1-openssl:$PATH" && fail 'a redeploy with a refused key reported success'
+test "$(keys)" = 0 || fail 'the redeploy kept a key the backend refused'
+said 'Removed the new MCP sign-in key' || fail 'the redeploy did not say it removed the key'
+test "$(grep -c ' up -d --no-build --wait --force-recreate backend$' "$TEST_LOG")" = 2 || fail 'the backend was not started again without the key'
+if said 'the API needs attention'; then fail 'the backend did not start again without the key'; fi
+no_leftovers 'a refused key'
+deploy "$I" "$TMP/pkcs1-openssl:$PATH" && fail 'a release with a refused key reported success'
+test "$(keys)" = 0 || fail 'the failed release kept a key the backend refused'
+said "Putting back $H" || fail 'the failed release was not rolled back'
+if said 'the API needs attention'; then fail 'the rollback did not start'; fi
+test "$(cat "$TMP/releases/current")" = "$H" || fail 'the failed release changed the current commit'
+deploy "$I" || fail 'the deploy after a refused key failed'
+{ test "$(keys)" = 1 && node "$TEST_KEY_OK" "$ENV_FILE"; } || fail 'the deploy after a refused key did not make a good key'
+echo 'PASS: a key the backend refuses is removed again and the backend runs without it until the next deploy.'
+
 # A changed Caddyfile recreates Caddy. A failed recreate warns, keeps the release, and is tried again.
 caddyfile 'second routes'
 (export TEST_FAIL_CADDY=1; deploy "$C") || fail 'a failed Caddy recreate failed the deploy'
@@ -118,6 +189,15 @@ said 'Recreated Caddy' || fail 'the Caddy recreate was not reported'
 deploy "$E" || fail 'deploy with unchanged Caddyfiles failed'
 if called 'force-recreate'; then fail 'Caddy was recreated again for the same Caddyfiles'; fi
 echo 'PASS: Caddy is recreated when its Caddyfiles change; a failure warns and is retried by the next deploy.'
+
+# A Caddyfile that does not validate leaves the running Caddy alone, and the next deploy tries again.
+caddyfile 'third routes'
+(export TEST_FAIL_CADDY_VALIDATE=1; deploy "$J") || fail 'an invalid Caddyfile failed the deploy'
+said 'the new Caddyfile did not validate' || fail 'an invalid Caddyfile gave no warning'
+if called 'force-recreate --wait caddy'; then fail 'Caddy was recreated with an invalid Caddyfile'; fi
+deploy "$K" || fail 'deploy after an invalid Caddyfile failed'
+called ' up -d --no-deps --force-recreate --wait caddy$' || fail 'Caddy was not recreated once the Caddyfile validated'
+echo 'PASS: an invalid Caddyfile is not loaded, and the next deploy tries again.'
 
 # Without openssl the deploy carries on with sign-in off.
 drop_key
@@ -147,3 +227,12 @@ said 'making the MCP sign-in key failed' || fail 'no warning about the failed ke
 cmp -s "$ENV_FILE" "$TMP/env-before" || fail '.env.production changed when openssl failed'
 no_leftovers 'a failed key'
 echo 'PASS: a failed key leaves no DER file and no partial line, and the deploy continues.'
+
+# An empty key line is left as it is, with a warning, so sign-in being off is not silent.
+printf 'MCP_OAUTH_SIGNING_KEY=\n' >> "$ENV_FILE"
+cp "$ENV_FILE" "$TMP/env-before"
+deploy "$G" || fail 'the deploy failed with an empty key line'
+said 'MCP_OAUTH_SIGNING_KEY is empty' || fail 'no warning about the empty key line'
+cmp -s "$ENV_FILE" "$TMP/env-before" || fail '.env.production changed with an empty key line'
+if called 'force-recreate'; then fail 'the backend was recreated for an empty key line'; fi
+echo 'PASS: an empty key line is kept and reported.'
