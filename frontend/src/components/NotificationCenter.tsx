@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { Bell, Check } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { useDemoMode } from '@/context/DemoModeContext';
 import {
   GET_NOTIFICATIONS,
   MARK_ALL_NOTIFICATIONS_READ,
@@ -26,6 +27,7 @@ export function NotificationCenter() {
   const [readState, setReadState] = useState<'ALL' | 'UNREAD' | 'READ'>('ALL');
   const [clientId, setClientId] = useState('ALL');
   const { isLoggedIn } = useAuth();
+  const { on: presenting } = useDemoMode();
   const notificationFilter = useMemo(() => ({
     includeDismissed: false,
     ...(severity !== 'ALL' ? { severity: [severity] } : {}),
@@ -145,7 +147,7 @@ export function NotificationCenter() {
                     <Link
                       href={notification.destination?.path || ROUTES.clientDetail(notification.clientId)}
                       onClick={() => {
-                        if (!notification.read) {
+                        if (!presenting && !notification.read) {
                           void markRead({ variables: { id: notification.id, read: true } });
                         }
                         setOpen(false);

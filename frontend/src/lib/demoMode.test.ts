@@ -121,10 +121,20 @@ describe('presentation mode', () => {
     expect(node.destination).toEqual({ __typename: 'NotificationDestination', clientId: alert!.clientId, path: `/clients/${alert!.clientId}` });
     expect(result.data.notificationUnreadCount).toBe(1);
 
-    const other = await run(documents.GET_NOTIFICATIONS, { first: 25, filter: { clientId: demoClients[0].id, read: true } }, true);
+    const other = await run(documents.GET_NOTIFICATIONS, { first: 25, filter: { clientId: demoClients[0].id } }, true);
     expect(other.data.notifications.edges).toEqual([]);
     expect(other.data.notificationUnreadCount).toBe(0);
     expect(forwarded).toHaveLength(0);
+  });
+
+  it.each([
+    { label: 'All', read: undefined, count: 1 },
+    { label: 'Unread', read: false, count: 1 },
+    { label: 'Read', read: true, count: 0 },
+  ])('counts the unread sample notifications shown for $label', async ({ read, count }) => {
+    const { data } = await run(documents.GET_NOTIFICATIONS, { first: 25, filter: { read } }, true);
+    expect(data.notifications.edges).toHaveLength(count);
+    expect(data.notificationUnreadCount).toBe(count);
   });
 
   it('refuses an unknown query rather than forwarding it', async () => {
