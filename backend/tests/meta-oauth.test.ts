@@ -141,6 +141,30 @@ test('an unknown, expired or replayed state is rejected before any Graph call', 
   assert.equal(await storedToken(), null);
 });
 
+test('a manager demoted during Meta verification cannot finish the OAuth callback', async t => {
+  const started = await request('mutation { startMetaOAuth }', 'admin');
+  const state = new URL(started.data.startMetaOAuth).searchParams.get('state')!;
+  const where = { userId_organizationId: { userId: 'admin', organizationId: 'org-move-fwd' } };
+  const graphFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+    if (new URL(String(args[0])).pathname.endsWith('/me')) {
+      await prisma.organizationMembership.update({ where, data: { role: 'ANALYST' } });
+    }
+    return graphFetch(...args);
+  });
+  try {
+    const response = await callback({ code: 'auth-code', state });
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), STATE_ERROR);
+    assert.deepEqual(graphCalls.map(call => call.url.pathname), [
+      '/v26.0/oauth/access_token', '/v26.0/oauth/access_token', '/v26.0/me',
+    ]);
+    assert.equal(await storedToken(), null);
+  } finally {
+    await prisma.organizationMembership.update({ where, data: { role: 'OWNER' } });
+  }
+});
+
 test('a state works once: replaying it, even with a different code, is rejected', async () => {
   const state = await newState();
   assert.equal((await callback({ code: 'admin-code', state })).headers.get('location'),

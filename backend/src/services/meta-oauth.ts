@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { GraphQLError } from 'graphql';
 import { badInput } from '../access.js';
 import { hashToken } from '../auth.js';
 import { prisma } from '../prisma.js';
@@ -93,6 +94,8 @@ export async function completeMetaOAuth(query: URLSearchParams): Promise<string>
     await saveMetaToken(initiator.userId, initiator.organizationId, long.token, long.expiresIn ? new Date(Date.now() + long.expiresIn * 1000) : null);
     return `${settings}?meta=connected`;
   } catch (error) {
+    // Losing access during the exchange invalidates the state just as it would before the exchange.
+    if (error instanceof GraphQLError && error.extensions.code === 'FORBIDDEN') return fail('state');
     console.error('Meta OAuth callback failed:', error);
     return fail('exchange');
   }
