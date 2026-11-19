@@ -1,8 +1,8 @@
-# ChannelSync Prototype
+# ChannelSync
 
 **ChannelSync: Unified Marketing Analytics and Multi-Client Intelligence Platform**
 
-This is the prototype deliverable for ChannelSync, connecting external e-commerce data sources (Shopify, Meta Ads) into a unified agency dashboard with dynamic threshold rules and anomaly detection.
+ChannelSync connects each client's Shopify store, Meta Ads account, and Klaviyo or Omnisend email platform into one agency dashboard. It ranks which clients need attention, tracks stock and Business Health (stock runway and break-even ROAS), alerts on low stock and margin problems, tags email campaigns for insights, and can be used from Claude through an MCP connector. It runs as a hosted, invitation-only, multi-organization web app.
 
 ```
  ██████╗ ██╗  ██╗ █████╗ ███╗   ██╗███╗   ██╗███████╗██╗     ███████╗██╗   ██╗███╗   ██╗ ██████╗
@@ -83,13 +83,11 @@ Migration `20261015000000_refresh_sessions` gives each existing token its own
 session ID and preserves existing logins. Apply migrations before running this
 backend version. Downgrading requires restoring the pre-upgrade database backup.
 
-Frontend session orchestration and wiring the logout mutation into the UI are
-tracked separately in #47. The frontend should still coordinate in-flight
-refreshes, send the newest token on logout, and discard late refresh responses
-after logout. A retained older token from the same session can also revoke it.
-Read the latest token from shared `localStorage` immediately before each refresh
-and coordinate refreshes across tabs with Web Locks or `BroadcastChannel`:
-a tab refreshing a stale in-memory token after 60 seconds revokes every tab's session.
+The frontend (#47) coordinates in-flight refreshes across tabs, reads the latest
+token from shared `localStorage` before each refresh, sends the newest token on
+logout, and discards late refresh responses after logout. A tab refreshing a stale
+in-memory token more than 60 seconds after rotation would revoke every tab's session,
+so keep that coordination in place when changing session code.
 
 ### 1. Run both Backend and Frontend
 
@@ -169,7 +167,7 @@ after a person approves it in the app's tag editor.
 
 ## Features & UI Testing Capabilities
 
-The prototype UI provides dedicated screens to verify all backend connectors, stubs, and models:
+The app's main screens, plus developer screens for checking connectors and models:
 
 1. **Multi-Client Overview (`/`)**
    - Investigation queue: one entry per client with breached values and thresholds, spend exposure, latest data age, data cautions, and a deterministic next check. Performance severity comes first, followed by data-only checks; each severity groups by currency and ranks by spend within that currency (unknown/mixed currencies last, then name/ID ties). Spend is exposure, not estimated loss.
@@ -177,7 +175,7 @@ The prototype UI provides dedicated screens to verify all backend connectors, st
    - KPI strip: Aggregate Ad Spend, Blended Store Revenue, Blended ROAS, Clients Requiring Attention.
    - Client Portfolio Health grid: Live status pills (`STABLE`, `ACTION NEEDED`, `STOCK WARNING`).
    - Cross-Platform Performance Overlay: Interactive Recharts chart comparing Meta ad spend against Shopify revenue.
-   - Alerts & Anomaly Feed: Rule-driven alerts flagging ROAS drops, CPA spikes, and stock runway limits.
+   - Alerts & Anomaly Feed: Rule-driven alerts flagging ROAS drops and CPA spikes. Persisted low-stock, stock-runway, and break-even ROAS alerts appear in the notification bell.
    - Dynamic Threshold Sliders: Live re-evaluation of client health when modifying ROAS Drop %, CPA Ceiling, or Stock Warning days.
 
 2. **Client Accounts (`clients`)**
@@ -185,6 +183,9 @@ The prototype UI provides dedicated screens to verify all backend connectors, st
    - Inspect connected Shopify stores and Meta Ads accounts per client.
    - Enable / disable integration toggles.
    - Add new client accounts or platform connections (Admin only).
+   - **Email tab:** Klaviyo or Omnisend revenue and orders, email previews, product and style tagging, and Insights grouped by tag.
+   - **Business Health tab:** stock runway per variant against reorder lead time, break-even ROAS next to actual Meta ROAS, and cost coverage.
+   - **Expenses & product settings:** per-order, percentage, and monthly expenses, fallback unit costs, and lead times.
 
 3. **Cross-Platform Trends (`trends`)**
    - Deep-dive multi-metric overlay timeline (Shopify Revenue, Meta Ad Spend, Conversion Value, ROAS, CPA, Clicks).
