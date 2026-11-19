@@ -35,7 +35,7 @@ beforeEach(() => {
     clientName: 'Claude', redirectHost: 'claude.ai', scopes: ['mcp'],
     expiresAt: '2026-11-13T19:00:00.000Z', consentToken: 'csrf-1',
   };
-  approve.mockResolvedValue({ data: { approveOAuthAuthorization: 'https://claude.ai/api/mcp/auth_callback?code=c1&state=s1' } });
+  approve.mockResolvedValue({ data: { approveOAuthAuthorization: 'https://api.example.test/oauth/complete?request=req-1&approval=a1' } });
   deny.mockResolvedValue({ data: { denyOAuthAuthorization: 'https://claude.ai/api/mcp/auth_callback?error=access_denied&state=s1' } });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -53,11 +53,11 @@ describe('OAuthConsentView', () => {
     expect(screen.getByText(/Signed in as alice@example.test/)).toBeInTheDocument();
   });
 
-  it('approves with the consent token and sends the browser back with the code', async () => {
+  it('approves with the consent token and sends the browser to the API to finish there', async () => {
     render(<OAuthConsentView />);
     await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
     expect(approve).toHaveBeenCalledWith({ variables: { id: 'req-1', consentToken: 'csrf-1' } });
-    expect(assign).toHaveBeenCalledWith('https://claude.ai/api/mcp/auth_callback?code=c1&state=s1');
+    expect(assign).toHaveBeenCalledWith('https://api.example.test/oauth/complete?request=req-1&approval=a1');
     expect(screen.getByRole('button', { name: 'Allow' })).toBeDisabled();
   });
 

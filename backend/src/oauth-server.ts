@@ -10,7 +10,7 @@ import { frontendPublicUrl } from './services/public-url.js';
 // PKCE S256, public clients from dynamic registration, rotating refresh tokens. Apollo MCP
 // checks the access tokens and forwards them to GraphQL (context.ts).
 
-export const CODE_TTL_MS = 60_000;
+const CODE_TTL_MS = 60_000;
 // Long enough to sign in to the app and read the consent page.
 const REQUEST_TTL_MS = 10 * 60_000;
 // Used codes stay a day so a late second use still revokes what the first one issued.
@@ -21,6 +21,12 @@ const REFRESH_IDLE_MS = 14 * 86_400_000;
 const GRANT_TTL_MS = 30 * 86_400_000;
 const MAX_BODY_BYTES = 16 * 1024;
 const CLAUDE_CALLBACKS = ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'];
+
+const NO_STORE = { 'Cache-Control': 'no-store', Pragma: 'no-cache' };
+// The completion URL carries the approval's secret: keep it out of caches, frames and Referer headers.
+const PAGE_HEADERS = {
+  ...NO_STORE, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'", 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
+};
 
 class OAuthError extends Error {
   constructor(readonly code: string, description: string, readonly status = 400, readonly retryAfter = 0) {
@@ -160,6 +166,27 @@ async function register(req: http.IncomingMessage, res: http.ServerResponse) {
   });
 }
 
+// The consent page is on the app's domain, so the approval itself cannot see a cookie of the API's.
+// /oauth/authorize sets this one instead, and /oauth/complete gives the code only to a browser that
+// has it: a consent link sent to someone else gets them an error page, not the sender a code.
+// __Host- needs Path=/, so the narrower Path=/oauth is only used without HTTPS.
+function consentCookieName(requestId: string): string {
+  return `${process.env.NODE_ENV === 'production' ? '__Host-' : ''}mcp_consent_${requestId}`;
+}
+
+function consentCookie(requestId: string, value: string, maxAgeSeconds: number): string {
+  const secure = process.env.NODE_ENV === 'production';
+  return `${consentCookieName(requestId)}=${value}; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}; ${secure ? 'Secure; Path=/' : 'Path=/oauth'}`;
+}
+
+function readCookie(req: http.IncomingMessage, name: string): string {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const at = part.indexOf('=');
+    if (at > 0 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim();
+  }
+  return '';
+}
+
 async function authorize(req: http.IncomingMessage, res: http.ServerResponse, url: URL, issuer: string, audience: string) {
   const params = url.searchParams;
   const clientId = params.get('client_id') ?? '';
@@ -185,16 +212,50 @@ async function authorize(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (params.get('resource') !== audience) return fail('invalid_target', 'resource must be ' + audience);
   if (scope && scope.split(' ').some(item => item !== MCP_SCOPE)) return fail('invalid_scope', 'The only scope is ' + MCP_SCOPE);
   const now = Date.now();
+  const nonce = randomBytes(32).toString('base64url');
   const request = await prisma.oAuthCode.create({
     data: {
       id: randomBytes(18).toString('base64url'), clientId, redirectUri, codeChallenge: challenge, state,
-      resource: audience, scope: MCP_SCOPE, expiresAt: new Date(now + REQUEST_TTL_MS),
+      resource: audience, scope: MCP_SCOPE, browserHash: hashToken(nonce), expiresAt: new Date(now + REQUEST_TTL_MS),
     },
   });
   // After the insert, so the new request keeps an old, unused client from being pruned under it.
   await prune(now);
   // The user signs in, if needed, and decides on the app's own consent page.
-  res.writeHead(302, { Location: `${frontendPublicUrl() ?? issuer}/consent?request=${request.id}` }).end();
+  res.writeHead(302, {
+    Location: `${frontendPublicUrl() ?? issuer}/consent?request=${request.id}`,
+    'Set-Cookie': consentCookie(request.id, nonce, REQUEST_TTL_MS / 1000),
+  }).end();
+}
+
+const NOT_FINISHED = '<!doctype html><meta charset="utf-8"><title>Sign-in not finished</title>'
+  + '<p>This sign-in could not be finished in this browser, and nothing was connected. Start connecting again '
+  + 'from Claude, and approve it in the browser that Claude opens.</p>';
+
+// The browser lands here after Allow on the consent page. The code is issued only if it carries the
+// cookie of the browser that started the request and the approval's one-time secret.
+async function complete(req: http.IncomingMessage, res: http.ServerResponse, url: URL, issuer: string) {
+  throttle(req, 'complete', 30);
+  const id = url.searchParams.get('request') ?? '';
+  const nonce = readCookie(req, consentCookieName(id));
+  const approval = url.searchParams.get('approval') ?? '';
+  const now = new Date();
+  const where = {
+    id, userId: { not: null }, codeHash: null, expiresAt: { gt: now }, browserHash: hashToken(nonce), approvalHash: hashToken(approval),
+  };
+  const request = nonce && approval ? await prisma.oAuthCode.findFirst({ where }) : null;
+  const code = randomBytes(32).toString('base64url');
+  const issued = request && await prisma.oAuthCode.updateMany({
+    where, data: { codeHash: hashToken(code), expiresAt: new Date(now.getTime() + CODE_TTL_MS) },
+  });
+  if (!request || issued?.count !== 1) {
+    res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8', ...PAGE_HEADERS }).end(NOT_FINISHED);
+    return;
+  }
+  res.writeHead(302, {
+    Location: withParams(request.redirectUri, { code, state: request.state, iss: issuer }),
+    'Set-Cookie': consentCookie(id, '', 0), ...PAGE_HEADERS,
+  }).end();
 }
 
 type Grant = { id: string; userId: string; clientId: string; expiresAt: Date };
@@ -258,7 +319,6 @@ function rotateRefreshToken(form: URLSearchParams, clientId: string) {
   });
 }
 
-const NO_STORE = { 'Cache-Control': 'no-store', Pragma: 'no-cache' };
 
 async function token(req: http.IncomingMessage, res: http.ServerResponse, audience: string) {
   const form = await readForm(req);
@@ -296,7 +356,7 @@ export async function handleOAuthRequest(req: http.IncomingMessage, res: http.Se
   const route = `${req.method} ${url.pathname}`;
   if (![
     'GET /.well-known/oauth-authorization-server', 'GET /oauth/jwks', 'POST /oauth/register',
-    'GET /oauth/authorize', 'POST /oauth/token', 'POST /oauth/revoke',
+    'GET /oauth/authorize', 'GET /oauth/complete', 'POST /oauth/token', 'POST /oauth/revoke',
   ].includes(route)) return false;
   const tokenRoute = route === 'POST /oauth/token' || route === 'POST /oauth/revoke';
   try {
@@ -311,6 +371,7 @@ export async function handleOAuthRequest(req: http.IncomingMessage, res: http.Se
     else if (route === 'GET /oauth/jwks') sendJson(res, 200, mcpJwks(config.key));
     else if (route === 'POST /oauth/register') await register(req, res);
     else if (route === 'GET /oauth/authorize') await authorize(req, res, url, config.issuer, config.audience);
+    else if (route === 'GET /oauth/complete') await complete(req, res, url, config.issuer);
     else if (route === 'POST /oauth/token') await token(req, res, config.audience);
     else await revoke(req, res);
   } catch (error) {

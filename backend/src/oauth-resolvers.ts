@@ -4,7 +4,7 @@ import { prisma } from './prisma.js';
 import type { Context } from './context.js';
 import { actor, badInput } from './access.js';
 import { hashToken, jwtSecret, mcpOAuth } from './auth.js';
-import { CODE_TTL_MS, withParams } from './oauth-server.js';
+import { withParams } from './oauth-server.js';
 
 // The consent page and Settings > Connected apps. Claude's own tokens may not use any of this,
 // so it can never approve or extend its own access.
@@ -63,19 +63,17 @@ export const oauthQueries = {
 };
 
 export const oauthMutations = {
-  // Returns the client's redirect with a 60-second code; only the code's hash is stored.
+  // Records the approval and returns the API's one-time completion URL, not a code: the code is
+  // issued there, and only to the browser that started the request (oauth-server.ts, complete).
   approveOAuthAuthorization: async (_: unknown, args: { id: string; consentToken: string }, ctx: Context) => {
     const user = await appUser(ctx);
     checkConsentToken(args.id, user.id, args.consentToken);
     const issuer = mcpOAuth()?.issuer;
-    const request = await prisma.oAuthCode.findFirst({ where: pending(args.id) });
-    if (!request || !issuer) return badInput(EXPIRED);
-    const code = randomBytes(32).toString('base64url');
-    const approved = await prisma.oAuthCode.updateMany({
-      where: pending(args.id), data: { userId: user.id, codeHash: hashToken(code), expiresAt: new Date(Date.now() + CODE_TTL_MS) },
-    });
+    if (!issuer) return badInput(EXPIRED);
+    const approval = randomBytes(32).toString('base64url');
+    const approved = await prisma.oAuthCode.updateMany({ where: pending(args.id), data: { userId: user.id, approvalHash: hashToken(approval) } });
     if (approved.count !== 1) return badInput(EXPIRED);
-    return withParams(request.redirectUri, { code, state: request.state, iss: issuer });
+    return withParams(issuer + '/oauth/complete', { request: args.id, approval });
   },
   denyOAuthAuthorization: async (_: unknown, args: { id: string; consentToken: string }, ctx: Context) => {
     const user = await appUser(ctx);
