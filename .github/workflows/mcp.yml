@@ -39,6 +39,9 @@ jobs:
       - name: Production compose and Caddy files are valid
         run: sh tests/self-host-config.sh
 
+      - name: The deploy script makes the sign-in key and reloads Caddy (stubbed Docker)
+        run: sh tests/deploy-setup.sh
+
       - name: Build the MCP image
         run: docker build -t channelsync-mcp:ci MCP
 
