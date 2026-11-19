@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import {
   GET_CLIENTS,
@@ -89,6 +89,44 @@ function Notice({ text }: { text: string }) {
     >
       {text}
     </p>
+  );
+}
+
+/**
+ * The tab bar fills the page width. On narrow screens it scrolls sideways: the selected tab is scrolled into view
+ * and each edge fades while tabs are hidden past it.
+ */
+function ClientTabsList({ activeTab, children }: { activeTab: TabKey; children: ReactNode }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [hidden, setHidden] = useState({ left: false, right: false });
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const active = list.querySelector<HTMLElement>('[data-state=active]');
+    if (active) list.scrollLeft = active.offsetLeft - (list.clientWidth - active.offsetWidth) / 2;
+    const update = () => {
+      const left = list.scrollLeft > 1;
+      const right = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+      setHidden((was) => (was.left === left && was.right === right ? was : { left, right }));
+    };
+    update();
+    list.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      list.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [activeTab]);
+
+  return (
+    <TabsList ref={listRef} aria-label="Client data tabs"
+      className={cn('w-full overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+        hidden.left && hidden.right && '[mask-image:linear-gradient(to_right,transparent,black_15%,black_85%,transparent)]',
+        hidden.left && !hidden.right && '[mask-image:linear-gradient(to_right,transparent,black_15%)]',
+        !hidden.left && hidden.right && '[mask-image:linear-gradient(to_right,black_85%,transparent)]')}>
+      {children}
+    </TabsList>
   );
 }
 
@@ -303,7 +341,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         onValueChange={(tab) => updateSearch({ tab })}
         className="flex min-h-0 flex-1 flex-col gap-4"
       >
-        <TabsList aria-label="Client data tabs" className="max-w-full overflow-x-auto">
+        <ClientTabsList activeTab={activeTab}>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="orders" className="inline-flex items-center gap-1.5">
             Orders
@@ -321,7 +359,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
           <TabsTrigger value="business-health">Business Health</TabsTrigger>
           <TabsTrigger value="business-settings">Expenses &amp; product settings</TabsTrigger>
           <TabsTrigger value="notes">Notes</TabsTrigger>
-        </TabsList>
+        </ClientTabsList>
 
         <TabsContent value="overview" className="mt-0 flex min-h-0 flex-1 flex-col">
           {overview ? (
@@ -361,14 +399,14 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
           <EmailTab clientId={client.id} />
         </TabsContent>
 
-        <TabsContent value="business-health" className="mt-0">
+        <TabsContent value="business-health" className="mt-0 min-h-0 flex-1 overflow-y-auto">
           {businessHealthQuery.error ? <p role="alert" className="text-sm text-destructive">Could not load Business Health.</p>
             : businessHealth ? <BusinessHealthTab health={businessHealth}
               openSettings={(missingCost) => updateSearch({ tab: 'business-settings', missingCost })} />
             : <Skeleton className="h-40 w-full" />}
         </TabsContent>
 
-        <TabsContent value="business-settings" className="mt-0">
+        <TabsContent value="business-settings" className="mt-0 min-h-0 flex-1 overflow-y-auto">
           {businessHealthQuery.error && <p role="alert" className="mb-2 text-sm text-destructive">Could not load Shopify product data.</p>}
           <BusinessSettingsTab key={clientId} clientId={clientId} today={today} canWrite={canDelete}
             health={businessHealth} healthLoading={businessHealthQuery.loading} missingCost={searchParams.get('missingCost') === '1'}

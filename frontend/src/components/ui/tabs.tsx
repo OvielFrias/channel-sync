@@ -17,7 +17,9 @@ function TabsList({ className, ...props }: React.ComponentProps<typeof TabsPrimi
     <TabsPrimitive.List
       data-slot="tabs-list"
       className={cn(
-        "inline-flex h-9 w-fit items-stretch gap-4 border-b text-muted-foreground",
+        // The baseline is an inset shadow, not a border, so the list can scroll sideways without clipping the
+        // active underline or growing a vertical scrollbar. shrink-0 keeps a height-capped page from squeezing it.
+        "inline-flex h-9 w-fit shrink-0 items-stretch gap-4 text-muted-foreground shadow-[inset_0_-1px_0_var(--color-border)]",
         className
       )}
       {...props}
@@ -33,7 +35,7 @@ function TabsTrigger({
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
       className={cn(
-        "-mb-px inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-0 text-sm text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:border-primary data-[state=active]:font-medium data-[state=active]:text-foreground [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
+        "inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-0 text-sm text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:border-primary data-[state=active]:font-medium data-[state=active]:text-foreground [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
         className
       )}
       {...props}
