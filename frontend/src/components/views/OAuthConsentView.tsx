@@ -49,8 +49,8 @@ export function OAuthConsentView() {
       const target = allow
         ? (await approve({ variables })).data?.approveOAuthAuthorization
         : (await deny({ variables })).data?.denyOAuthAuthorization;
-      // Stay disabled while the browser leaves. Allow goes to the API's /oauth/complete, which issues the
-      // code only in the browser that started the sign-in; Deny goes straight back to the app.
+      // Stay disabled while the browser leaves. The API clears its consent cookie and sends the
+      // browser to the client's callback, with a code on success or access_denied on denial.
       if (target) window.location.assign(target);
     } catch (err) {
       setFailure(err instanceof Error ? err.message : 'Something went wrong.');

@@ -85,6 +85,8 @@ model OAuthCode {
   browserHash   String?
   // SHA-256 of the one-time secret in the completion URL approval returned.
   approvalHash  String?
+  // SHA-256 of the one-time secret used to finish a denial on the API's origin.
+  denialHash    String?
   userId        String?
   user          User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
   codeHash      String?     @unique
@@ -108,6 +110,8 @@ model OAuthGrant {
   clientId      String
   client        OAuthClient         @relation(fields: [clientId], references: [id], onDelete: Cascade)
   scope         String
+  // The host (including a non-default port) from the approved redirect URI.
+  redirectHost  String?
   expiresAt     DateTime
   lastUsedAt    DateTime?
   createdAt     DateTime            @default(now())

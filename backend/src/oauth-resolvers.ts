@@ -26,7 +26,7 @@ function checkConsentToken(requestId: string, userId: string, token: string) {
   }
 }
 
-const pending = (id: string) => ({ id, codeHash: null, userId: null, expiresAt: { gt: new Date() } });
+const pending = (id: string) => ({ id, codeHash: null, userId: null, denialHash: null, expiresAt: { gt: new Date() } });
 const EXPIRED = 'This sign-in request has expired or was already used. Start again from Claude.';
 const redirectHost = (uri: string) => new URL(uri).host;
 
@@ -51,7 +51,7 @@ export const oauthQueries = {
     return grants.map(grant => ({
       id: grant.id,
       clientName: grant.client.name,
-      redirectHost: redirectHost((JSON.parse(grant.client.redirectUris) as string[])[0]),
+      redirectHost: grant.redirectHost ?? 'unknown host',
       createdAt: grant.createdAt.toISOString(),
       lastUsedAt: grant.lastUsedAt?.toISOString() ?? null,
     }));
@@ -78,10 +78,12 @@ export const oauthMutations = {
   denyOAuthAuthorization: async (_: unknown, args: { id: string; consentToken: string }, ctx: Context) => {
     const user = await appUser(ctx);
     checkConsentToken(args.id, user.id, args.consentToken);
-    const request = await prisma.oAuthCode.findFirst({ where: pending(args.id) });
-    if (!request) return badInput(EXPIRED);
-    await prisma.oAuthCode.deleteMany({ where: pending(args.id) });
-    return withParams(request.redirectUri, { error: 'access_denied', state: request.state, iss: mcpOAuth()?.issuer });
+    const issuer = mcpOAuth()?.issuer;
+    if (!issuer) return badInput(EXPIRED);
+    const denial = randomBytes(32).toString('base64url');
+    const denied = await prisma.oAuthCode.updateMany({ where: pending(args.id), data: { denialHash: hashToken(denial) } });
+    if (denied.count !== 1) return badInput(EXPIRED);
+    return withParams(issuer + '/oauth/deny', { request: args.id, denial });
   },
   revokeConnectedApp: async (_: unknown, args: { id: string }, ctx: Context) => {
     const user = await appUser(ctx);
