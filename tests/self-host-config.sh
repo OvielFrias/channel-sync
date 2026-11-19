@@ -56,6 +56,14 @@ for limit in 'mem_limit: "?(256m|268435456)"?' 'cpus: "?0?\.5"?' 'pids_limit: "?
 done
 echo 'PASS: the mcp service has memory, CPU and pid limits.'
 
+# The mcp container reaches the issuer at CHANNELSYNC_DOMAIN through Caddy's alias on the Compose
+# network, not through the host's public address.
+caddy_service=$(CHANNELSYNC_MODE=split CHANNELSYNC_DOMAIN=api.example.com CHANNELSYNC_APP_DOMAIN=web.example.com \
+  compose --profile caddy config | awk '/^  caddy:$/ {on = 1; next} /^  [^ ]/ {on = 0} on')
+printf '%s\n' "$caddy_service" | awk '/^    networks:$/ {n = 1; next} /^    [^ ]/ {n = 0} n' \
+  | grep -qE '^ +- "?api\.example\.com"?$' || { echo 'FAIL: caddy has no network alias for CHANNELSYNC_DOMAIN' >&2; exit 1; }
+echo 'PASS: caddy answers to CHANNELSYNC_DOMAIN inside the Compose network.'
+
 # The proxies, run for real. A stub backend answers every request with its path and the
 # X-Forwarded-For it received. Requests are sent from inside the stub's own container.
 docker network create "$NET" >/dev/null

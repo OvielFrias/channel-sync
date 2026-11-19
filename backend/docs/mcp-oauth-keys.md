@@ -26,6 +26,8 @@ marks the request as MCP. This key is separate from `JWT_SECRET`, which signs th
 
 Apollo starts only when both are set, and it fetches `${MCP_ISSUER_URL}/.well-known/oauth-authorization-server`
 and the JWKS over that URL. The MCP container must be able to reach the server's own public domain.
+With the bundled Caddy, `compose.prod.yml` gives Caddy a network alias of `CHANNELSYNC_DOMAIN`, so
+that name resolves to Caddy inside the Compose network.
 Caddy routes `/oauth/*` and `/.well-known/oauth-authorization-server` on `CHANNELSYNC_DOMAIN` to the
 backend in all three modes. With your own proxy, MCP sign-in is not supported as shipped (see
 `SELF_HOSTING.md`).
@@ -36,8 +38,15 @@ the file straight away.
 
 ## Make the first key
 
-On the server, next to `.env.production`. The leading `\n` keeps the new line separate if the file
-does not end with a newline; a blank line is harmless.
+The deploy does this. When `.env.production` has no `MCP_OAUTH_SIGNING_KEY` line,
+`scripts/deploy-api.sh` runs the steps below before it recreates the app containers, deletes the
+DER file even if a step fails, prints `Created the MCP sign-in key in .env.production` without the
+value, and recreates the backend so it reads the key. It never replaces an existing line. If
+`openssl` is missing, it warns and the deploy goes on with sign-in off. `RUN.md` has the details,
+including the second deploy the first release needs.
+
+To do it by hand instead, on the server, next to `.env.production`. The leading `\n` keeps the new
+line separate if the file does not end with a newline; a blank line is harmless.
 
 ```sh
 umask 077

@@ -6,17 +6,20 @@
 # The workflow sends the commit as the SSH command and a `git archive` tarball on stdin.
 # The copy that runs is the one already on the server, from the previous deploy.
 #
-# Steps: back up the database, unpack the new code over ~/channelsync (keeping
-# .env, .env.production and .production-state), rebuild and restart the API and
-# frontend, and wait for their healthchecks. If the new release fails to start, the previous release is
-# put back. Then start the MCP server, which only warns if it fails. Migrations the new release
-# already applied are not undone; the backup taken first is the way back for data.
+# Steps: make the MCP sign-in key if .env.production has none, back up the database, unpack the
+# new code over ~/channelsync (keeping .env, .env.production and .production-state), rebuild and
+# restart the API and frontend, and wait for their healthchecks. If the new release fails to start,
+# the previous release is put back. Then recreate Caddy if its Caddyfiles changed and start the MCP
+# server; both only warn if they fail. Migrations the new release already applied are not undone;
+# the backup taken first is the way back for data. Sending the running commit again skips the
+# backup and the release and runs the rest, so a re-run finishes the setup.
 set -eu
 umask 077
 
 APP=${CHANNELSYNC_APP_DIR:-$HOME/channelsync}
 RELEASES=${CHANNELSYNC_RELEASES_DIR:-$HOME/channelsync-releases}
 KEEP_BACKUPS=${CHANNELSYNC_KEEP_BACKUPS:-14}
+ENV_FILE=$APP/.env.production
 
 commit=${SSH_ORIGINAL_COMMAND:-${1:-}}
 case "$commit" in
@@ -34,12 +37,41 @@ gzip -t "$incoming.part"
 mv "$incoming.part" "$incoming"
 
 previous=$(cat "$RELEASES/current" 2>/dev/null || true)
-if [ "$previous" = "$commit" ]; then echo "Already running $commit"; exit 0; fi
 
 production() { sh "$APP/scripts/production.sh" "$@"; }
 
-echo "Backing up the database before $commit"
-production exec -T backend node scripts/production-backup.mjs "/data/backups/before-$commit.db"
+# Claude sign-in needs MCP_OAUTH_SIGNING_KEY in .env.production. A deploy that finds no such line
+# makes a key, as backend/docs/mcp-oauth-keys.md describes, before any app container is recreated.
+# The key only goes through files, pipes and redirects: it is never printed, logged or passed as an
+# argument. An existing line is never replaced.
+make_signing_key() (
+  umask 077
+  dir=$(mktemp -d "$APP/.mcp-key.XXXXXX") || exit 1
+  trap 'rm -rf "$dir"' 0
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out "$dir/key.der" 2>/dev/null \
+    && { printf '\nMCP_OAUTH_SIGNING_KEY='; base64 < "$dir/key.der" | tr -d '\n'; printf '\n'; } > "$dir/line" \
+    && grep -q '^MCP_OAUTH_SIGNING_KEY=.' "$dir/line" \
+    && cat "$dir/line" >> "$ENV_FILE" \
+    && chmod 600 "$ENV_FILE"
+)
+key_added=
+if [ ! -f "$ENV_FILE" ]; then
+  echo "Warning: $ENV_FILE is missing, so no MCP sign-in key was made" >&2
+elif grep -q '^MCP_OAUTH_SIGNING_KEY=' "$ENV_FILE"; then
+  :
+elif ! command -v openssl >/dev/null 2>&1; then
+  echo 'Warning: openssl is not installed, so no MCP sign-in key was made; Claude sign-in stays off' >&2
+elif make_signing_key; then
+  key_added=1
+  echo 'Created the MCP sign-in key in .env.production'
+else
+  echo 'Warning: making the MCP sign-in key failed; Claude sign-in stays off' >&2
+fi
+# A backend container that was made before the key existed must not be kept, even if its image is unchanged.
+recreate=${key_added:+--force-recreate}
 
 release() (
   # The images copy these files in and run as a non-root user, so code must stay world-readable.
@@ -54,20 +86,45 @@ release() (
   done
   find "$staging" -maxdepth 1 -type f -exec cp -p {} "$APP/" \; \
     && production build backend frontend \
-    && production up -d --wait backend frontend caddy
+    && production up -d --wait $recreate backend frontend caddy
 )
 
-echo "Deploying $commit"
-if release "$commit"; then
-  printf '%s\n' "$commit" > "$RELEASES/current"
-  printf '%s\n' "$commit" > "$APP/DEPLOYED_COMMIT"
-else
-  echo "Release $commit failed to start" >&2
-  if [ -n "$previous" ] && [ -f "$RELEASES/$previous.tar.gz" ]; then
-    echo "Putting back $previous. Its database backup is /data/backups/before-$commit.db" >&2
-    release "$previous" || echo "Rollback to $previous also failed; the API needs attention" >&2
+if [ "$previous" = "$commit" ]; then
+  echo "Already running $commit"
+  if [ -n "$key_added" ] && ! production up -d --no-build --wait --force-recreate backend; then
+    echo 'The backend did not start again with the new MCP sign-in key' >&2
+    exit 1
   fi
-  exit 1
+else
+  echo "Backing up the database before $commit"
+  production exec -T backend node scripts/production-backup.mjs "/data/backups/before-$commit.db"
+
+  echo "Deploying $commit"
+  if release "$commit"; then
+    printf '%s\n' "$commit" > "$RELEASES/current"
+    printf '%s\n' "$commit" > "$APP/DEPLOYED_COMMIT"
+  else
+    echo "Release $commit failed to start" >&2
+    if [ -n "$previous" ] && [ -f "$RELEASES/$previous.tar.gz" ]; then
+      echo "Putting back $previous. Its database backup is /data/backups/before-$commit.db" >&2
+      release "$previous" || echo "Rollback to $previous also failed; the API needs attention" >&2
+    fi
+    exit 1
+  fi
+fi
+
+# Caddy mounts its Caddyfile as a single file. The release replaces that file and the running
+# container keeps reading the old one, so Caddy is recreated whenever the Caddyfiles differ from
+# the ones it was last recreated with. A failure only warns. The checksum is saved only on success,
+# so the next deploy tries again. Caddy goes first because MCP reaches the issuer through it.
+caddy_sum=$(cat "$APP"/caddy/Caddyfile.* 2>/dev/null | cksum)
+if [ "$caddy_sum" != "$(cat "$RELEASES/caddyfile.cksum" 2>/dev/null || :)" ]; then
+  if production up -d --no-deps --force-recreate --wait caddy; then
+    printf '%s\n' "$caddy_sum" > "$RELEASES/caddyfile.cksum"
+    echo 'Recreated Caddy to load the new Caddyfile'
+  else
+    echo "Warning: Caddy was not recreated for $commit; check that the site answers" >&2
+  fi
 fi
 
 # The MCP server is a separate step after the app is healthy: its failure is reported, never fatal,
