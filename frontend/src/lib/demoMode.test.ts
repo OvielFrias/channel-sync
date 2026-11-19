@@ -11,7 +11,13 @@ import {
   isDemoMode,
   storeDemoMode,
 } from './demoMode';
-import { demoClientOverview, demoClients, demoClientsOverview, demoInventory, demoMetaInsights, demoShopifyOrders, demoStockAlertRules, demoStockAlerts, seededRandom } from './demoData';
+import {
+  demoBusinessHealth, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoInventory, demoMetaInsights, demoMetrics,
+  demoShopifyOrders, demoStockAlertRules, demoStockAlerts, seededRandom,
+} from './demoData';
+import { demoEmailContent, demoEmailInsights, demoEmailPerformance, demoShopifyProducts } from './demoEmail';
+import { addDays, demoDay, BRANDS, isoDay } from './demoBrands';
+import { METRIC_OPTIONS } from './metric-options';
 import { evaluateHealth } from './client-health';
 
 const REAL = { data: { clients: [{ id: 'real-1', name: 'Real Client Inc' }] } };
@@ -245,5 +251,216 @@ describe('sample data', () => {
       [false, 20],
     ]);
     expect(rules.every((rule) => rule.clientId === alert.clientId)).toBe(true);
+  });
+});
+
+describe('sample data on every screen', () => {
+  const now = Date.parse('2026-11-19T18:00:00Z');
+  const copperleaf = demoClients.find((client) => client.name.startsWith('Copperleaf'))!.id;
+  const TAGGERS = ['presenter@example.com', 'analyst.one@example.com', 'analyst.two@example.com'];
+  // Legitimately empty: the session check is forwarded, and an invite or a Claude sign-in request needs a real link.
+  const NULL_FIELDS = new Set(['me', 'invitation', 'oauthAuthorizationRequest']);
+
+  beforeEach(() => {
+    forwarded = [];
+  });
+
+  it('answers every query root field in lib/graphql.ts with non-empty sample data', async () => {
+    const today = isoDay(Date.now());
+    const variables = {
+      clientId: copperleaf, integrationId: 'demo-shopify-copperleaf-coffee', metricKey: 'order_revenue', granularity: 'event',
+      attributionKey: 'none', currency: 'USD', from: addDays(today, -30), to: addDays(today, -1), first: 25, limit: 100,
+      activityId: demoEmailPerformance(copperleaf)[0].campaigns[0].activityId, metric: 'REVENUE_PER_RECIPIENT', id: 'x', token: 'x',
+    };
+    const empty: string[] = [];
+    for (const [name, doc] of QUERY_DOCUMENTS) {
+      if (topLevelFields(doc).every((field) => field === 'me')) continue;
+      const result = await run(doc, variables, true);
+      expect(result.errors, name).toBeUndefined();
+      for (const field of topLevelFields(doc)) {
+        const value = result.data[field];
+        if (NULL_FIELDS.has(field)) expect(value, `${name}.${field}`).toBeNull();
+        else if (value == null || (Array.isArray(value) && value.length === 0)) empty.push(`${name}.${field}`);
+      }
+    }
+    expect(empty).toEqual([]);
+    expect(forwarded).toHaveLength(0);
+  });
+
+  it('tags the email answers with their GraphQL types', async () => {
+    const { data } = await run(documents.GET_CLIENT_EMAIL_INSIGHTS, { clientId: copperleaf, metric: 'REVENUE' }, true);
+    const [insights] = data.clientEmailInsights;
+    expect(insights.__typename).toBe('EmailInsights');
+    expect(insights.groups[0].__typename).toBe('EmailInsightGroup');
+    expect(insights.groups[0].rows[0].__typename).toBe('EmailInsightRow');
+    expect(insights.untriedCombinations[0].__typename).toBe('EmailUntriedCombination');
+    const performance = await run(documents.GET_CLIENT_EMAIL_PERFORMANCE, { clientId: copperleaf }, true);
+    expect(performance.data.clientEmailPerformance[0].automations[0].__typename).toBe('EmailActivityStats');
+    const today = isoDay(Date.now());
+    const overview = await run(documents.GET_CLIENT_OVERVIEW, { clientId: copperleaf, from: addDays(today, -60), to: today }, true);
+    expect(overview.data.clientOverview.emailCampaigns[0].__typename).toBe('OverviewEmailSend');
+  });
+
+  it.each(demoClients.map((client) => [client.name, client.id]))('fills the Email tab for %s', (_, clientId) => {
+    const [account] = demoEmailPerformance(clientId, null, null, now);
+    expect([account.windowFrom, account.windowTo, account.from, account.to]).toEqual(['2025-11-19', '2026-11-18', '2025-11-19', '2026-11-18']);
+    expect(account.campaigns.length).toBeGreaterThanOrEqual(45);
+    expect(account.campaigns.length).toBeLessThanOrEqual(70);
+    expect(account.automations.length).toBeGreaterThanOrEqual(6);
+    expect(account.automations.length).toBeLessThanOrEqual(9);
+    expect(account.automations.every((flow) => flow.sentAt === null && flow.audiences.length === 0)).toBe(true);
+    for (const campaign of account.campaigns) {
+      const recipients = Number(campaign.recipients);
+      const rate = (value: string | null) => Number(value) / recipients;
+      expect(campaign.audiences.length, campaign.name!).toBeGreaterThan(0);
+      expect(rate(campaign.opens), campaign.name!).toBeGreaterThan(0.3);
+      expect(rate(campaign.opens), campaign.name!).toBeLessThan(0.6);
+      expect(rate(campaign.clicks), campaign.name!).toBeGreaterThan(0.005);
+      expect(rate(campaign.clicks), campaign.name!).toBeLessThan(0.04);
+      expect(rate(campaign.revenue), campaign.name!).toBeGreaterThan(0.03);
+      expect(rate(campaign.revenue), campaign.name!).toBeLessThan(1.2);
+    }
+    // Approved through the app and through Claude, suggested by Claude, and rule guesses still to review.
+    const rows = [...account.campaigns, ...account.automations];
+    const states = new Set(rows.map((row) => (row.reviewed ? `approved via ${row.taggedVia}` : row.suggestedBy)));
+    expect(states).toEqual(new Set(['approved via app', 'approved via claude', 'claude', 'rules']));
+    expect(rows.filter((row) => row.reviewed).every((row) => TAGGERS.includes(row.taggedBy!) && row.format && row.intent)).toBe(true);
+    expect(rows.filter((row) => !row.reviewed).every((row) => row.format == null && row.productIds.length === 0)).toBe(true);
+
+    const [insights] = demoEmailInsights(clientId, 'REVENUE_PER_RECIPIENT', now);
+    expect([insights.from, insights.to]).toEqual([account.windowFrom, account.windowTo]);
+    expect(insights.groups.map((group) => group.by)).toEqual(['MONTH', 'TYPE', 'FORMAT', 'INTENT', 'PRODUCT', 'SEGMENT']);
+    expect(insights.groups.every((group) => group.rows.length > 0 && group.rows.every((row) => row.sends > 0))).toBe(true);
+    expect(insights.winningCombinations.length).toBeGreaterThan(0);
+    expect(insights.winningCombinations.every((row) => row.sends >= 2 && row.value != null)).toBe(true);
+    expect(insights.untriedCombinations.length).toBeGreaterThan(0);
+    expect(insights.untriedCombinations.every((idea) => idea.firstSends > 0 && idea.secondSends > 0)).toBe(true);
+    // Months run in date order; grouping by type counts every campaign and flow once.
+    const months = insights.groups[0].rows.map((row) => row.key);
+    expect(months).toEqual([...months].sort());
+    expect(insights.groups[1].rows.reduce((sum, row) => sum + row.sends, 0)).toBe(rows.length);
+
+    const linked = account.campaigns.find((campaign) => campaign.linkHandles.length > 0)!;
+    const html = demoEmailContent(linked.activityId, now)!;
+    for (const handle of linked.linkHandles) expect(html).toContain(`/products/${handle}"`);
+    expect(html).not.toMatch(/<script|\son\w+=/i);
+    expect(demoEmailContent(account.automations[0].activityId, now)).toContain('<html>');
+    expect(demoEmailContent('unknown-activity', now)).toBeNull();
+  });
+
+  it('limits email totals and campaigns to the requested range and always lists automations', () => {
+    const clientId = demoClients[0].id;
+    const [all] = demoEmailPerformance(clientId, null, null, now);
+    const [ranged] = demoEmailPerformance(clientId, '2026-05-01', '2026-05-31', now);
+    expect([ranged.from, ranged.to, ranged.windowFrom, ranged.windowTo]).toEqual(['2026-05-01', '2026-05-31', all.windowFrom, all.windowTo]);
+    const inMay = (sentAt: string | null) => sentAt!.slice(0, 10) >= '2026-05-01' && sentAt!.slice(0, 10) <= '2026-05-31';
+    const sentInMay = all.campaigns.filter((campaign) => inMay(campaign.sentAt));
+    expect(sentInMay.length).toBeGreaterThan(0);
+    expect(ranged.campaigns.map((c) => c.activityId).sort()).toEqual(sentInMay.map((c) => c.activityId).sort());
+    expect(ranged.automations).toEqual(all.automations);
+    expect(Number(ranged.revenue)).toBeGreaterThan(0);
+    expect(Number(ranged.revenue)).toBeLessThan(Number(all.revenue));
+    expect(Number(ranged.orders)).toBeLessThan(Number(all.orders));
+    // Before the synced window nothing is stored, so the totals are unknown rather than zero.
+    const [before] = demoEmailPerformance(clientId, '2025-01-01', '2025-01-31', now);
+    expect([before.revenue, before.orders, before.campaigns]).toEqual([null, null, []]);
+  });
+
+  it.each([
+    ['the last 30 days', '2026-10-20', '2026-11-18'],
+    ['a range ending today', '2026-11-01', '2026-11-19'],
+    ['a custom spring range', '2026-02-10', '2026-04-03'],
+    ['the whole synced window', '2025-11-19', '2026-11-18'],
+  ])('keeps the overview email fields equal to the email account over %s', (_, from, to) => {
+    for (const client of demoClients) {
+      const overview = demoClientOverview(client.id, from, to, now)!;
+      const [email] = demoEmailPerformance(client.id, from, to, now);
+      expect(overview.hasEmail).toBe(true);
+      expect(overview.totals.emailRevenue).toBeCloseTo(Number(email.revenue), 2);
+      expect(overview.totals.emailOrders).toBe(Number(email.orders));
+      expect(overview.emailCampaigns!.map((send) => send.activityId).sort()).toEqual(email.campaigns.map((c) => c.activityId!).sort());
+      expect(overview.days.reduce((sum, day) => sum + (day.emailSends ?? 0), 0)).toBe(email.campaigns.length);
+      const summary = demoClientsOverview(from, to, now).find((row) => row.clientId === client.id)!;
+      expect(summary.totals.emailRevenue).toBe(overview.totals.emailRevenue);
+    }
+  });
+
+  it('leaves today’s email numbers unreported and keeps email a believable share of sales', () => {
+    for (const client of demoClients) {
+      const today = demoClientOverview(client.id, '2026-11-19', '2026-11-19', now)!.days[0];
+      expect([today.emailRevenue, today.emailOrders, today.emailSends]).toEqual([null, null, 0]);
+      for (const [from, to] of [['2025-11-19', '2026-11-18'], ['2026-10-20', '2026-11-18']]) {
+        const { totals } = demoClientOverview(client.id, from, to, now)!;
+        const share = totals.emailRevenue! / totals.revenue;
+        expect(share, `${client.name} ${from}`).toBeGreaterThan(0.2);
+        expect(share, `${client.name} ${from}`).toBeLessThan(0.35);
+      }
+    }
+  });
+
+  it('uses the same Shopify product and variant GIDs in Inventory, Business Health, Product settings and email tags', () => {
+    for (const client of demoClients) {
+      const slug = client.id.replace('demo-client-', '');
+      const inventory = demoInventory(`demo-shopify-${slug}`).items;
+      const variants = new Set(inventory.map((item) => item.variantId));
+      expect(inventory.length).toBeLessThanOrEqual(25); // one page of the Inventory tab
+      expect([...variants].every((id) => /^gid:\/\/shopify\/ProductVariant\/\d+$/.test(id))).toBe(true);
+      const health = demoBusinessHealth(client.id, '2026-10-20', '2026-11-18', now);
+      expect(health.stockRunway.map((row) => row.variantId).sort()).toEqual([...variants].sort());
+      const settings = FIXTURES.clientProductSettings[1]({ clientId: client.id }) as { productKey: string }[];
+      expect(settings.length).toBeGreaterThan(0);
+      expect(settings.every((setting) => variants.has(setting.productKey))).toBe(true);
+
+      const products = demoShopifyProducts(client.id);
+      expect(products.length).toBeGreaterThanOrEqual(8);
+      expect(products.length).toBeLessThanOrEqual(12);
+      expect(new Set(products.map((product) => product.id))).toEqual(new Set(inventory.map((item) => item.productId)));
+      const ruleKeys = demoStockAlertRules(client.id).map((rule) => rule.productKey).filter(Boolean);
+      expect(ruleKeys.every((key) => products.some((product) => product.id === key))).toBe(true);
+      const ids = new Set(products.map((product) => product.id));
+      const handles = new Set(products.map((product) => product.handle));
+      const [email] = demoEmailPerformance(client.id, null, null, now);
+      for (const row of [...email.campaigns, ...email.automations]) {
+        expect([...row.productIds, ...row.suggestedProductIds].every((id) => ids.has(id)), row.name!).toBe(true);
+        expect(row.linkHandles.every((handle) => handles.has(handle)), row.name!).toBe(true);
+      }
+    }
+  });
+
+  it('prorates fixed expenses over the requested range', () => {
+    const clientId = demoClients[0].id;
+    expect(demoBusinessHealth(clientId, '2026-11-01', '2026-11-30', now).fixedExpenses).toBe('1450');
+    // Half of June and half of July, while the agency retainer still ran in June.
+    expect(demoBusinessHealth(clientId, '2026-06-16', '2026-07-15', now).fixedExpenses).toBe('2926.6129');
+  });
+
+  it('filters notes to the requested range', () => {
+    const clientId = demoClients[0].id;
+    expect(demoClientNotes(clientId, null, null, now)).toHaveLength(4);
+    const recent = demoClientNotes(clientId, '2026-11-01T00:00:00.000Z', '2026-11-19T00:00:00.000Z', now);
+    expect(recent.map((note) => note.title)).toEqual(['Vitamin C Brightening Serum launch', 'Product page layout test']);
+  });
+
+  it.each(METRIC_OPTIONS)('returns Metrics explorer rows for $key', (option) => {
+    const integrationId = `demo-${option.platform === 'meta_ads' ? 'meta' : 'shopify'}-northwind-botanicals`;
+    const rows = demoMetrics({ integrationId, metricKey: option.key, granularity: option.granularity, attributionKey: option.attributionKey,
+      currency: option.currency, from: '2026-11-01', to: '2026-11-18', limit: 100 }, now);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((row) => row.metricKey === option.key && row.granularity === option.granularity)).toBe(true);
+    expect(rows.every((row) => Number(row.valueScaled) >= 0)).toBe(true);
+    if (option.granularity === 'event') expect(rows.every((row) => /^(order|refund):\d+$/.test(row.sourceKey))).toBe(true);
+    const starts = rows.map((row) => row.periodStart);
+    expect(starts).toEqual([...starts].sort().reverse());
+  });
+
+  it('adds a day’s order events up to that day’s sales', () => {
+    const day = '2026-11-10';
+    const vars = { integrationId: 'demo-shopify-copperleaf-coffee', granularity: 'event', from: day, to: day, limit: 1000 };
+    const sales = demoDay(BRANDS[1], day, now);
+    const orders = demoMetrics({ ...vars, metricKey: 'order_revenue' }, now);
+    expect(orders).toHaveLength(sales.orders);
+    expect(orders.reduce((sum, row) => sum + Number(row.valueScaled), 0) / 100).toBeCloseTo(sales.revenue, 0);
+    expect(demoMetrics({ ...vars, metricKey: 'refund_amount' }, now).length).toBeGreaterThan(0);
+    expect(demoMetrics({ ...vars, metricKey: 'ad_spend' }, now)).toEqual([]);
   });
 });

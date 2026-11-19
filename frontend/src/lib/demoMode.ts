@@ -6,11 +6,13 @@
 import { map, of, type Observable } from 'rxjs';
 import type { DocumentNode, FieldNode, OperationDefinitionNode, ValueNode } from 'graphql';
 import {
-  demoBusinessHealth, demoAllIntegrations, demoAlertRules, demoAppSettings, demoClientNotes, demoClientOverview, demoClients, demoClientsOverview, demoDatasets,
-  demoIntegrations, demoInventory, demoJobs, demoMetaAdAccounts, demoMetaConnection, demoMetaDailyStats, demoMetaInsights,
-  demoMetrics, demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup,
+  DEMO_MCP_CONNECTOR_URL, demoBusinessHealth, demoAllIntegrations, demoAlertRules, demoAppSettings, demoClientExpenses, demoClientNotes,
+  demoClientOverview, demoClients, demoClientsOverview, demoConnectedApps, demoDatasets, demoIntegrations, demoInventory, demoJobs,
+  demoMetaAdAccounts, demoMetaConnection, demoMetaDailyStats, demoMetaInsights, demoMetrics, demoOrganizationInvites,
+  demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup,
   demoNotifications, demoStockAlertRules, demoStockAlerts, demoUsers,
 } from './demoData';
+import { demoEmailContent, demoEmailInsights, demoEmailPerformance, demoShopifyProducts } from './demoEmail';
 
 import { closedDateRange, reportingToday } from './date-range';
 
@@ -47,11 +49,7 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
       lowRunwayCount: health.stockRunway.filter(row => row.belowLeadTime).length,
     };
   })],
-  clientExpenses: ['ClientExpense', args => [
-    { id: `${args.clientId}-monthly`, name: 'Subscriptions', type: 'FIXED_MONTHLY', amount: '180', startDate: '2026-01-01', endDate: null },
-    { id: `${args.clientId}-order`, name: 'Fulfillment', type: 'PER_ORDER_FLAT', amount: '3.50', startDate: '2026-01-01', endDate: null },
-    { id: `${args.clientId}-percent`, name: 'Processing', type: 'PER_ORDER_PERCENT', amount: '2.9', startDate: '2026-01-01', endDate: null },
-  ]],
+  clientExpenses: ['ClientExpense', args => demoClientExpenses(args.clientId)],
   clientProductSettings: ['ProductSetting', args => demoBusinessHealth(args.clientId, today(), today()).stockRunway.flatMap(row =>
     row.fallbackUnitCost == null && row.variantLeadTimeDays == null ? [] : [{
       id: `${args.clientId}-setting-${row.variantId}`, clientId: args.clientId, productKey: row.variantId,
@@ -64,19 +62,18 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   clientBusinessDefaults: ['ClientBusinessDefaults', args => ({ clientId: args.clientId, defaultLeadTimeDays: 14 })],
   clientOverview: ['ClientOverview', args => demoClientOverview(args.clientId, args.from, args.to)],
   clientsOverview: ['ClientOverviewSummary', args => demoClientsOverview(args.from, args.to)],
-  clientNotes: ['ClientNote', args => demoClientNotes(args.clientId)],
+  clientNotes: ['ClientNote', args => demoClientNotes(args.clientId, args.from, args.to)],
   integrations: ['Integration', args => demoIntegrations(args.clientId)],
   allIntegrations: ['Integration', () => demoAllIntegrations()],
-  // The sample brands have no Klaviyo or Omnisend account, so the Email tab shows its not-connected note.
-  clientEmailPerformance: ['EmailPerformance', () => []],
-  clientEmailInsights: ['EmailInsights', () => []],
-  clientShopifyProducts: ['ShopifyProduct', () => []],
-  emailActivityContent: ['String', () => null],
+  clientEmailPerformance: ['EmailPerformance', args => demoEmailPerformance(args.clientId, args.from, args.to)],
+  clientEmailInsights: ['EmailInsights', args => demoEmailInsights(args.clientId, args.metric ?? undefined)],
+  clientShopifyProducts: ['ShopifyProduct', args => demoShopifyProducts(args.clientId)],
+  emailActivityContent: ['String', args => demoEmailContent(args.activityId)],
   shopifySetup: ['ShopifySetup', () => demoShopifySetup],
   metrics: ['Metric', args => demoMetrics(args)],
   organizations: ['Organization', () => demoOrganizations],
   organizationMembers: ['OrganizationMember', () => demoOrganizationMembers],
-  organizationInvites: ['OrganizationInvite', () => []],
+  organizationInvites: ['OrganizationInvite', () => demoOrganizationInvites()],
   invitation: ['InvitationPreview', () => null],
   datasets: ['Dataset', () => demoDatasets],
   jobs: ['AnalysisJob', () => demoJobs],
@@ -98,15 +95,18 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   // The presenter has finished the tour, so it does not open over the sample data.
   onboardingState: ['OnboardingState', () => ({ tutorialVersion: 1, dismissedAt: null, completedAt: '2026-01-01T00:00:00.000Z', restartedAt: null, lastStep: 0 })],
   stockAlertRules: ['StockAlertRule', args => demoStockAlertRules(args.clientId)],
-  // Claude connections belong to the presenter, so none are shown and none can be approved here.
+  // A sample Claude connection is listed; no real sign-in request can be shown or approved here.
   oauthAuthorizationRequest: ['OAuthAuthorizationRequest', () => null],
-  connectedApps: ['ConnectedApp', () => []],
-  mcpConnectorUrl: ['String', () => null],
+  connectedApps: ['ConnectedApp', () => demoConnectedApps()],
+  mcpConnectorUrl: ['String', () => DEMO_MCP_CONNECTOR_URL],
 };
 const TOTALS = { totals: 'ClientOverviewTotals', previousTotals: 'ClientOverviewTotals' };
 const NESTED: Record<string, Record<string, string>> = {
   ClientBusinessHealth: { stockRunway: 'BusinessHealthStockRunway' },
-  ClientOverview: { ...TOTALS, days: 'ClientOverviewDay', channels: 'ClientChannelSummary' },
+  ClientOverview: { ...TOTALS, days: 'ClientOverviewDay', channels: 'ClientChannelSummary', emailCampaigns: 'OverviewEmailSend' },
+  EmailPerformance: { campaigns: 'EmailActivityStats', automations: 'EmailActivityStats' },
+  EmailInsights: { groups: 'EmailInsightGroup', winningCombinations: 'EmailInsightRow', untriedCombinations: 'EmailUntriedCombination' },
+  EmailInsightGroup: { rows: 'EmailInsightRow' },
   ClientOverviewSummary: TOTALS,
   ShopifyInventoryPage: { items: 'ShopifyInventoryItem' },
   NotificationPage: { edges: 'NotificationEdge', pageInfo: 'NotificationPageInfo' },
