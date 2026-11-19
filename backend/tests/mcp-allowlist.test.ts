@@ -43,6 +43,8 @@ const realFetch = globalThis.fetch;
 after(async () => { globalThis.fetch = realFetch; await server.stop(); await extended.stop(); await prisma.$disconnect(); });
 
 let shopifyCalls = 0;
+const productTitle = 'Field\u200b Jack\u00adet\u{e007f}';
+const variantTitle = 'Size \u202eS';
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   const { query } = JSON.parse(String(init?.body)) as { query: string };
@@ -51,11 +53,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const pageInfo = { hasNextPage: false, endCursor: null };
   if (query.includes('query TagProducts')) return Response.json({ data: { nodes: [{ id: 'gid://shopify/Product/10' }] } });
   if (query.includes('query Products')) {
-    return Response.json({ data: { products: { nodes: [{ id: 'gid://shopify/Product/10', title: 'Field Jacket', handle: 'field-jacket' }], pageInfo } } });
+    return Response.json({ data: { products: { nodes: [{ id: 'gid://shopify/Product/10', title: productTitle, handle: 'field-jacket' }], pageInfo } } });
   }
   return Response.json({ data: { products: { pageInfo, nodes: [{
-    id: 'gid://shopify/Product/10', title: 'Field Jacket',
-    variants: { nodes: [{ id: 'gid://shopify/ProductVariant/101', title: 'Size S', sku: 'SKU-101', inventoryQuantity: 2, inventoryItem: { tracked: true } }], pageInfo: { hasNextPage: false } },
+    id: 'gid://shopify/Product/10', title: productTitle,
+    variants: { nodes: [{ id: 'gid://shopify/ProductVariant/101', title: variantTitle, sku: 'SKU-101', inventoryQuantity: 2, inventoryItem: { tracked: true } }], pageInfo: { hasNextPage: false } },
   }] } } });
 }) as typeof fetch;
 
@@ -81,7 +83,8 @@ await prisma.shopifyCredential.create({ data: { integrationId: 'shop-a', encrypt
 await prisma.stockAlertRule.create({ data: { clientId: 'client-a', productKey: '', thresholdUnits: 5 } });
 const email = await prisma.emailActivity.create({ data: {
   integrationId: 'mail-a', kind: 'campaign', sourceId: 'C1', name: 'June Sale', sentAt: new Date(DAY + 'T10:00:00Z'),
-  contentHtml: '<p>20% off the field jacket</p>',
+  contentHtml: '<div hidden><a href="https://shop.example/products/internal">Hidden promo</a></div>'
+    + '<p style="display:none">Hidden preheader</p><p>20% off the fie\ufeffld jacket</p>',
 } });
 
 const claude = (userId: string): Context => ({ userId, mcp: { grantId: 'grant-1', clientId: 'claude' } });
@@ -160,6 +163,41 @@ test('TagEmails passes the list for a Claude token and records the user and Clau
   const row = await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } });
   assert.deepEqual([row.suggestedBy, row.suggestedProductIds, row.taggedByUserId, row.taggedVia, row.reviewedAt],
     ['claude', '["gid://shopify/Product/10"]', 'analyst-a', 'claude', null]);
+});
+
+test('GetEmail drops hidden markup and strips invisible characters from visible copy', async () => {
+  const query = readFileSync(new URL('GetEmail.graphql', operations), 'utf8');
+  const result = await request(query, claude('analyst-a'), { variables: VARIABLES.GetEmail });
+  assert.equal(result.errors, undefined);
+  const { text, links, productHandles } = result.data!.emailActivityText;
+  assert.deepEqual({ text, links, productHandles }, { text: '20% off the field jacket', links: [], productHandles: [] });
+});
+
+test('EmailTagOptions and InventoryStatus strip invisible characters from product titles and stored alert text for Claude', async () => {
+  const title = `Low stock: ${productTitle} — ${variantTitle}`;
+  const message = '2\u2060 left, below the 5-unit threshold\u{e0001}';
+  await prisma.notification.create({ data: {
+    clientId: 'client-a', organizationId: 'org-a', title, message, severity: 'WARNING',
+    metricType: 'inventory', metricKey: 'stock_units', sourceAt: new Date(DAY), dedupeKey: 'stock-fixture',
+  } });
+  for (const [context, expected] of [
+    [claude('analyst-a'), { productTitle: 'Field Jacket', variantTitle: 'Size S', title: 'Low stock: Field Jacket — Size S', message: '2 left, below the 5-unit threshold' }],
+    [app('analyst-a'), { productTitle, variantTitle, title, message }],
+  ] as const) {
+    const options = readFileSync(new URL('EmailTagOptions.graphql', operations), 'utf8');
+    const products = await request(options, context, { variables: VARIABLES.EmailTagOptions });
+    assert.equal(products.errors, undefined);
+    assert.deepEqual(products.data!.clientShopifyProducts, [
+      { id: 'gid://shopify/Product/10', title: expected.productTitle, handle: 'field-jacket' },
+    ]);
+    const status = readFileSync(new URL('InventoryStatus.graphql', operations), 'utf8');
+    const inventory = await request(status, context, { variables: VARIABLES.InventoryStatus });
+    assert.equal(inventory.errors, undefined);
+    const [item] = inventory.data!.shopifyInventory.items;
+    const [alert] = inventory.data!.stockAlerts;
+    assert.deepEqual([item.productTitle, item.variantTitle, alert.title, alert.message],
+      [expected.productTitle, expected.variantTitle, expected.title, expected.message]);
+  }
 });
 
 test('every entry on the list is a real root field, tagEmailActivities is the only mutation, and no subscriptions', () => {
@@ -302,6 +340,30 @@ test('aliases cannot take a Claude token over 50 tagged emails in one request', 
   const fifty = await request(two, claude('owner-a'), { variables: { a: items(25), b: items(25, 25) } });
   assert.equal(fifty.errors, undefined);
   assert.equal([...fifty.data!.a, ...fifty.data!.b].length, 50);
+});
+
+test('invalid GraphQL variables get the normal bad-input response for Claude', async () => {
+  const user = claude('analyst-a');
+  const tag = readFileSync(new URL('TagEmails.graphql', operations), 'utf8');
+  const inventory = readFileSync(new URL('InventoryStatus.graphql', operations), 'utf8');
+  const withDefault = 'mutation($items: [EmailTagItem!] = []) { tagEmailActivities(items: $items, mode: SUGGEST) { status } }';
+  const nested = 'mutation($id: ID = "default") { tagEmailActivities(items: [{ activityId: $id, productIds: [] }], mode: SUGGEST) { status } }';
+  const callsBefore = shopifyCalls;
+  const emailBefore = await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } });
+  for (const [query, variables, message] of [
+    [tag, { ...VARIABLES.TagEmails, items: [{ activityId: false, productIds: [] }] }, /^Variable "\$items" got invalid value false at "items\[0\].activityId";/],
+    [withDefault, { items: null }, /^Argument "items" of non-null type .* must not be null\.$/],
+    [nested, { id: null }, /^Argument "items" has invalid value /],
+    [inventory, { ...VARIABLES.InventoryStatus, withInventory: null }, /^Argument "if" of non-null type "Boolean!" must not be null\.$/],
+  ] as const) {
+    const result = await request(query, user, { variables });
+    assert.equal(result.errors?.[0]?.extensions.code, 'BAD_USER_INPUT');
+    assert.equal(result.status, 400);
+    assert.ok(result.data == null);
+    assert.match(result.errors![0].message, message);
+  }
+  assert.equal(shopifyCalls, callsBefore);
+  assert.deepEqual(await prisma.emailActivity.findUniqueOrThrow({ where: { id: email.id } }), emailBefore);
 });
 
 test('a Claude token gets at most 6 levels of fields', async () => {

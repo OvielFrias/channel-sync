@@ -2,6 +2,7 @@ import { prisma } from './prisma.js';
 import type { Context } from './context.js';
 import { actor, admin, badInput, clientScope, forbidden, managedClient, managedClientScope, timezone } from './access.js';
 import { safeIntegration } from './client-resolvers.js';
+import { stripInvisible } from './services/email-text.js';
 import {
   isValidShopDomain, normalizeShopDomain, platformAppConfigured, registerShopifyApp, shopifySetupInfo,
 } from './services/shopify-oauth.js';
@@ -55,7 +56,11 @@ export const shopifyQueries = {
       select: { id: true },
     });
     if (!integration) return forbidden();
-    return fetchInventoryPage(integration.id, { first: boundedInt(args.first ?? 50, 'first', 50), after: args.after });
+    const page = await fetchInventoryPage(integration.id, { first: boundedInt(args.first ?? 50, 'first', 50), after: args.after });
+    if (!ctx.mcp) return page;
+    return { ...page, items: page.items.map(item => ({
+      ...item, productTitle: stripInvisible(item.productTitle), variantTitle: stripInvisible(item.variantTitle),
+    })) };
   },
   // Products from every connected store of the client, for tagging emails. Same access rule as shopifyInventory.
   clientShopifyProducts: async (_: unknown, args: { clientId: string }, ctx: Context) => {
@@ -65,7 +70,8 @@ export const shopifyQueries = {
     const integrations = await prisma.integration.findMany({
       where: { clientId: client.id, platform: 'shopify', enabled: true }, select: { id: true },
     });
-    return (await Promise.all(integrations.map(integration => fetchProducts(integration.id)))).flat();
+    const products = (await Promise.all(integrations.map(integration => fetchProducts(integration.id)))).flat();
+    return ctx.mcp ? products.map(product => ({ ...product, title: stripInvisible(product.title) })) : products;
   },
   // Stored closed-day totals for a date range (store dates, inclusive). AOV and CVR are
   // calculated here from the stored rows and never stored themselves.
