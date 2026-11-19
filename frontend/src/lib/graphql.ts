@@ -11,6 +11,30 @@ export const ME = gql`
   }
 `;
 
+export const GET_ONBOARDING_STATE = gql`
+  query GetOnboardingState {
+    onboardingState {
+      tutorialVersion
+      dismissedAt
+      completedAt
+      restartedAt
+      lastStep
+    }
+  }
+`;
+
+export const UPDATE_ONBOARDING = gql`
+  mutation UpdateOnboarding($dismissed: Boolean, $completed: Boolean, $restart: Boolean, $lastStep: Int) {
+    updateOnboarding(dismissed: $dismissed, completed: $completed, restart: $restart, lastStep: $lastStep) {
+      tutorialVersion
+      dismissedAt
+      completedAt
+      restartedAt
+      lastStep
+    }
+  }
+`;
+
 export const SIGNUP = gql`
   mutation Signup($email: String!, $password: String!) {
     signup(email: $email, password: $password) {

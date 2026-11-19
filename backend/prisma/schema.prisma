@@ -25,6 +25,19 @@ model User {
   notificationReceipts    NotificationReceipt[]
   oauthCodes              OAuthCode[]
   oauthGrants             OAuthGrant[]
+  onboarding              UserOnboarding?
+}
+
+model UserOnboarding {
+  userId          String    @id
+  tutorialVersion Int       @default(1)
+  dismissedAt     DateTime?
+  completedAt     DateTime?
+  restartedAt     DateTime?
+  lastStep        Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model RefreshToken {

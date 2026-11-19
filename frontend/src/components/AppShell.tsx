@@ -7,12 +7,13 @@ import {
   LogOut,
   Monitor,
   Moon,
+  RotateCcw,
   Settings,
   Sparkles,
   Sun,
   UserRound,
 } from 'lucide-react';
-import { SEED_DEMO_DATA } from '@/lib/graphql';
+import { GET_ONBOARDING_STATE, SEED_DEMO_DATA, UPDATE_ONBOARDING } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
 import { useOrganization } from '@/context/OrganizationContext';
 import {
@@ -160,6 +161,7 @@ interface AccountRowProps {
 function AccountRow({ onSwitchAccount }: AccountRowProps) {
   const { user, isLoggedIn } = useAuth();
   const [seedDemo, { loading: seeding }] = useMutation(SEED_DEMO_DATA);
+  const [updateOnboarding] = useMutation(UPDATE_ONBOARDING);
 
   if (!isLoggedIn) {
     return (
@@ -190,6 +192,20 @@ function AccountRow({ onSwitchAccount }: AccountRowProps) {
         >
           <Sparkles className="size-4" />
           {seeding ? 'Seeding…' : 'Seed demo data'}
+        </Button>
+      )}
+      {isLoggedIn && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="w-full justify-start text-muted-foreground"
+          onClick={() => void updateOnboarding({
+            variables: { restart: true },
+            refetchQueries: [GET_ONBOARDING_STATE],
+          })}
+        >
+          <RotateCcw className="size-4" />
+          Restart getting started
         </Button>
       )}
     </div>

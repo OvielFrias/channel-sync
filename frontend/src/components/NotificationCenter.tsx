@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { Bell, Check } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -20,11 +20,19 @@ type NotificationsQuery = {
   notificationUnreadCount: number;
 };
 
-const notificationFilter = { includeDismissed: false };
-
 export function NotificationCenter() {
   const [open, setOpen] = useState(false);
+  const [severity, setSeverity] = useState<'ALL' | 'INFO' | 'WARNING' | 'CRITICAL'>('ALL');
+  const [readState, setReadState] = useState<'ALL' | 'UNREAD' | 'READ'>('ALL');
+  const [clientId, setClientId] = useState('ALL');
   const { isLoggedIn } = useAuth();
+  const notificationFilter = useMemo(() => ({
+    includeDismissed: false,
+    ...(severity !== 'ALL' ? { severity: [severity] } : {}),
+    ...(readState === 'UNREAD' ? { read: false } : {}),
+    ...(readState === 'READ' ? { read: true } : {}),
+    ...(clientId !== 'ALL' ? { clientId } : {}),
+  }), [severity, readState, clientId]);
   const { data, loading, error } = useQuery<NotificationsQuery>(GET_NOTIFICATIONS, {
     variables: { first: 25, filter: notificationFilter },
     skip: !isLoggedIn,
@@ -38,6 +46,8 @@ export function NotificationCenter() {
 
   const notifications = data?.notifications.edges.map(({ node }) => node) ?? [];
   const unreadCount = data?.notificationUnreadCount ?? 0;
+  const clients = [...new Map(notifications.map((item) => [item.clientId, item.clientName])).entries()]
+    .map(([id, name]) => ({ id, name }));
 
   return (
     <div className="relative">
@@ -76,6 +86,49 @@ export function NotificationCenter() {
                   <Check className="size-3.5" /> Mark all read
                 </button>
               )}
+            </div>
+            <div className="grid grid-cols-3 gap-1 pb-2">
+              <label className="text-[10px] text-muted-foreground">
+                Severity
+                <select
+                  aria-label="Filter notification severity"
+                  value={severity}
+                  onChange={(event) => setSeverity(event.target.value as typeof severity)}
+                  className="mt-1 h-7 w-full rounded-md border bg-background px-1 text-xs text-foreground"
+                >
+                  <option value="ALL">All</option>
+                  <option value="INFO">Info</option>
+                  <option value="WARNING">Warning</option>
+                  <option value="CRITICAL">Critical</option>
+                </select>
+              </label>
+              <label className="text-[10px] text-muted-foreground">
+                Read
+                <select
+                  aria-label="Filter notification read state"
+                  value={readState}
+                  onChange={(event) => setReadState(event.target.value as typeof readState)}
+                  className="mt-1 h-7 w-full rounded-md border bg-background px-1 text-xs text-foreground"
+                >
+                  <option value="ALL">All</option>
+                  <option value="UNREAD">Unread</option>
+                  <option value="READ">Read</option>
+                </select>
+              </label>
+              <label className="text-[10px] text-muted-foreground">
+                Client
+                <select
+                  aria-label="Filter notification client"
+                  value={clientId}
+                  onChange={(event) => setClientId(event.target.value)}
+                  className="mt-1 h-7 w-full rounded-md border bg-background px-1 text-xs text-foreground"
+                >
+                  <option value="ALL">All</option>
+                  {clients.map((client) => (
+                    <option key={client.id} value={client.id}>{client.name}</option>
+                  ))}
+                </select>
+              </label>
             </div>
             {loading ? (
               <p className="px-3 py-5 text-center text-xs text-muted-foreground">Loading notifications…</p>
