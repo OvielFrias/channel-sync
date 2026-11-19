@@ -88,8 +88,8 @@ describe('NotificationCenter', () => {
     expect(alertLink).toHaveTextContent('1.70x vs 2.0x floor');
     expect(alertLink).toHaveAttribute('href', '/clients/c1');
 
-    expect(alertLink).toHaveAttribute('href', '/clients/c1');
     await user.click(alertLink);
+    expect(apolloState.markRead).toHaveBeenCalledTimes(1);
     expect(apolloState.markRead).toHaveBeenCalledWith({ variables: { id: 'n1', read: true } });
   });
 
