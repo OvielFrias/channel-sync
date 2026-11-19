@@ -3,6 +3,7 @@ import { actor, badInput, clientScope, forbidden, managedClient, managedClientSc
 import { prisma } from './prisma.js';
 import { checkStockAlerts, STOCK_METRIC_TYPE } from './services/stock-alerts.js';
 import { serializeNotification } from './notification-resolvers.js';
+import { stripInvisible } from './services/email-text.js';
 
 type StockRuleRow = {
   id: string; clientId: string; productKey: string; thresholdUnits: number | null; enabled: boolean;
@@ -59,6 +60,8 @@ export const stockAlertQueries = {
     });
     return rows.map(row => serializeNotification({
       ...row,
+      title: ctx.mcp ? stripInvisible(row.title) : row.title,
+      message: ctx.mcp ? stripInvisible(row.message) : row.message,
       receipts: row.receipts.map(receipt => ({ readAt: receipt.readAt, dismissedAt: receipt.dismissedAt })),
     }));
   },

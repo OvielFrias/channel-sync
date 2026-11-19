@@ -35,6 +35,11 @@ type Fragments = Map<string, FragmentDefinitionNode>;
 const refusal = (message: string, code: string, status: number) =>
   new GraphQLError(message, { extensions: { code, http: { status } } });
 
+function markBadInput(error: GraphQLError) {
+  error.extensions.code = 'BAD_USER_INPUT';
+  if (!error.path) error.extensions.http = { status: 400 };
+}
+
 // Validation has already run, so every fragment spread names a fragment and none is cyclic.
 // Like the executor, this reads each fragment once: spreading it again adds no fields.
 function rootFields(selectionSet: SelectionSetNode, fragments: Fragments, spread = new Set<string>()): FieldNode[] {
@@ -81,14 +86,31 @@ export const mcpAllowlist: ApolloServerPlugin<Context> = {
         // Arguments are read as the executor reads them: variables, defaults, and one item given for a list.
         const tag = schema.getMutationType()?.getFields().tagEmailActivities;
         const tagging = operation.operation === 'mutation' && tag ? fields.filter(field => field.name.value === tag.name) : [];
-        const { coerced } = tagging.length ? getVariableValues(schema, operation.variableDefinitions ?? [], request.variables ?? {}) : {};
-        const items = coerced
-          ? tagging.reduce((sum, field) => sum + ((getArgumentValues(tag!, field, coerced).items as unknown[] | null)?.length ?? 0), 0) : 0;
+        const { coerced } = tagging.length
+          ? getVariableValues(schema, operation.variableDefinitions ?? [], request.variables ?? {}, { maxErrors: 50 }) : {};
+        let items = 0;
+        try {
+          // Apollo reports variable coercion errors during execution. Here, argument coercion
+          // can still fail, e.g. null passed for a variable with a default used as a required argument.
+          if (coerced) {
+            for (const field of tagging) items += (getArgumentValues(tag!, field, coerced).items as unknown[]).length;
+          }
+        } catch (error) {
+          if (error instanceof GraphQLError) markBadInput(error);
+          throw error;
+        }
         if (items > MAX_TAG_ITEMS) {
           throw refusal(`Claude can tag at most ${MAX_TAG_ITEMS} emails in one request, aliases included.`, 'BAD_USER_INPUT', 400);
         }
         if (depth(operation.selectionSet, fragments) > MAX_DEPTH) {
           throw refusal(`Claude can ask for fields at most ${MAX_DEPTH} levels deep.`, 'BAD_USER_INPUT', 400);
+        }
+      },
+      async didEncounterErrors({ errors }) {
+        // Apollo assigns BAD_USER_INPUT to variable definition errors itself. Arguments and
+        // directives that reject a variable at its point of use refer to the variable node instead.
+        for (const error of errors) {
+          if (!error.extensions.code && error.nodes?.length === 1 && error.nodes[0].kind === Kind.VARIABLE) markBadInput(error);
         }
       },
       async willSendResponse({ response }) {

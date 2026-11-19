@@ -47,6 +47,23 @@ test('a link or product handle inside a comment or script is not reported', () =
   assert.deepEqual([links, productHandles], [[], []]);
 });
 
+test('hidden attributes hide whole elements, including nested elements and images', () => {
+  const html = '<p>Before</p><div HIDDEN><div>Hidden</div><a href="/products/secret">Hidden too</a></div>'
+    + '<img hidden alt="Hidden image"><span hidden="until-found">Still hidden</span>'
+    + '<span title="hidden" data-hidden>After</span><div hidden>Unclosed hidden element';
+  assert.deepEqual(emailText(html), { text: 'Before\nAfter', links: [], productHandles: [] });
+});
+
+test('inline hiding styles are read without mistaking other attributes or CSS properties for them', () => {
+  const html = '<div style="color:red; DISPLAY : none !important"><p>Hidden</p></div>'
+    + '<p style=visibility:hidden>Hidden</p><p style="visibility:collapse">Hidden</p>'
+    + '<p style="font-size: 0">Hidden</p><p style="FONT-SIZE: .0em ! important">Hidden</p>'
+    + '<p style="font-size: 0.00%">Hidden</p><custom-email style="display: /* fallback */ none">Hidden</custom-email>'
+    + '<p style="display&#58; none">Hidden</p>'
+    + '<p data-style="display:none" style="font-size:10px; max-width:0">Visible</p>';
+  assert.equal(emailText(html).text, 'Visible');
+});
+
 test('links are capped and long text is cut', () => {
   const many = Array.from({ length: 150 }, (_, i) => `<a href="https://shop.example/${i}">${i}</a>`).join('');
   assert.equal(emailText(many).links.length, 100);
