@@ -206,6 +206,22 @@ test('a manager demoted during Meta verification cannot replace the organization
   }
 });
 
+test('a manager removed during Meta verification cannot create a connection', async t => {
+  const where = { userId_organizationId: { userId: 'owner-c', organizationId: 'org-c' } };
+  const verify = t.mock.method(globalThis, 'fetch', async () => {
+    await prisma.organizationMembership.delete({ where });
+    return Response.json({ name: 'Test account' });
+  });
+  try {
+    const result = await request('mutation { connectMeta(accessToken:"first-token") { connected } }', 'owner-c');
+    assert.equal(verify.mock.callCount(), 1);
+    assert.equal(code(result), 'FORBIDDEN');
+    assert.equal(await storedToken('org-c'), null);
+  } finally {
+    await prisma.organizationMembership.create({ data: { ...where.userId_organizationId, role: 'OWNER' } });
+  }
+});
+
 test('the OAuth state is bound to its organization', async () => {
   await prisma.appSetting.create({ data: { id: 'instance', metaAppId: '123', encryptedMetaAppSecret: encryptSecret('app-secret') } });
   // A manager of two organizations has to say which one to connect.

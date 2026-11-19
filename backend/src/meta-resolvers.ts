@@ -192,11 +192,12 @@ export const metaMutations = {
   },
 
   // Linked ad accounts stay linked, but nothing syncs until the organization connects again.
-  disconnectMeta: async (_: unknown, args: { organizationId?: string }, ctx: Context) => {
-    const organization = await managedOrganization(ctx, args.organizationId);
-    await prisma.metaConnection.deleteMany({ where: { organizationId: organization.id } });
-    return true;
-  },
+  disconnectMeta: async (_: unknown, args: { organizationId?: string }, ctx: Context) =>
+    prisma.$transaction(async db => {
+      const organization = await managedOrganization(ctx, args.organizationId, db);
+      await db.metaConnection.deleteMany({ where: { organizationId: organization.id } });
+      return true;
+    }),
 
   // Uses the token of the client's own organization, which the caller must manage. An organization
   // without a connection can link nothing, and no organization can use another's token.
