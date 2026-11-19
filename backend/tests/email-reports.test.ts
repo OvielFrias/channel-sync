@@ -951,6 +951,37 @@ test('an APPROVE or SUGGEST item with no format, intent or products is rejected 
   assert.ok((await tagsOf(approve)).reviewedAt);
 });
 
+test('a products-only Claude suggestion keeps rule format and intent, and explicit nulls clear them', async () => {
+  await taggingSetup();
+  tagStore();
+  const email = await newEmail();
+  await prisma.emailActivity.update({ where: { id: email }, data: { suggestedFormat: 'designed', suggestedIntent: 'offer', suggestedBy: 'rules' } });
+
+  assert.deepEqual((await tagMany('analyst-a', 'SUGGEST', [{ activityId: email, productIds: [MUG] }]))
+    .data.tagEmailActivities, [saved(email)]);
+  const suggested = await tagsOf(email);
+  assert.deepEqual([suggested.suggestedFormat, suggested.suggestedIntent, suggested.suggestedProductIds, suggested.suggestedBy],
+    ['designed', 'offer', JSON.stringify([MUG]), 'claude']);
+
+  assert.deepEqual((await tagMany('analyst-a', 'SUGGEST', [{ activityId: email, format: null, intent: null, productIds: [MUG] }]))
+    .data.tagEmailActivities, [saved(email)]);
+  assert.deepEqual(await tagsOf(email), { ...suggested, suggestedFormat: null, suggestedIntent: null });
+});
+
+test('the app editor can explicitly clear all approved tags', async () => {
+  await taggingSetup();
+  tagStore();
+  const email = await newEmail();
+  assert.equal((await request(TAG, 'owner-a', { id: email, input: { format: 'designed', intent: 'offer', productIds: [MUG] } }))
+    .data.tagEmailActivity, true);
+
+  assert.equal((await request(TAG, 'owner-a', { id: email, input: { format: null, intent: null, productIds: [] } }))
+    .data.tagEmailActivity, true);
+  const cleared = await tagsOf(email);
+  assert.deepEqual([cleared.format, cleared.intent, cleared.productIds], [null, null, '[]']);
+  assert.ok(cleared.reviewedAt);
+});
+
 test('the Email tab and ListEmails show who approved and whether through Claude; a person\'s later edit shows the person', async () => {
   await taggingSetup();
   tagStore();
