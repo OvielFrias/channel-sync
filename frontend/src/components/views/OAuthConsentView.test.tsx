@@ -36,7 +36,7 @@ beforeEach(() => {
     expiresAt: '2026-11-13T19:00:00.000Z', consentToken: 'csrf-1',
   };
   approve.mockResolvedValue({ data: { approveOAuthAuthorization: 'https://api.example.test/oauth/complete?request=req-1&approval=a1' } });
-  deny.mockResolvedValue({ data: { denyOAuthAuthorization: 'https://claude.ai/api/mcp/auth_callback?error=access_denied&state=s1' } });
+  deny.mockResolvedValue({ data: { denyOAuthAuthorization: 'https://api.example.test/oauth/deny?request=req-1&denial=d1' } });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -61,12 +61,12 @@ describe('OAuthConsentView', () => {
     expect(screen.getByRole('button', { name: 'Allow' })).toBeDisabled();
   });
 
-  it('denies with the consent token and sends the browser back with access_denied', async () => {
+  it('denies with the consent token and sends the browser to the API to finish there', async () => {
     render(<OAuthConsentView />);
     await userEvent.click(screen.getByRole('button', { name: 'Deny' }));
     expect(deny).toHaveBeenCalledWith({ variables: { id: 'req-1', consentToken: 'csrf-1' } });
     expect(approve).not.toHaveBeenCalled();
-    expect(assign).toHaveBeenCalledWith('https://claude.ai/api/mcp/auth_callback?error=access_denied&state=s1');
+    expect(assign).toHaveBeenCalledWith('https://api.example.test/oauth/deny?request=req-1&denial=d1');
   });
 
   it('keeps the user on the page with the error when approving fails', async () => {

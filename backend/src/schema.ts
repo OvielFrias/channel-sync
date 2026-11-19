@@ -748,8 +748,7 @@ export const typeDefs = /* GraphQL */ `
     login(email: String!, password: String!): AuthPayload!
     refresh(refreshToken: String!): AuthPayload!
     logout(refreshToken: String): Boolean!
-    # Both return where to send the browser: approve to the API's one-time /oauth/complete URL, which
-    # issues the code only in the browser that started the sign-in; deny back to the app with access_denied.
+    # Both return one-time API URLs that clear the consent cookie and redirect to the client.
     approveOAuthAuthorization(id: ID!, consentToken: String!): String!
     denyOAuthAuthorization(id: ID!, consentToken: String!): String!
     revokeConnectedApp(id: ID!): Boolean!

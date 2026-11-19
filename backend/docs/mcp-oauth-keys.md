@@ -188,9 +188,21 @@ Org and role access still applies to every allowed field, through `actor()`, exa
 
 ## Rate limits
 
-Limits are kept in memory, per caller address, per minute: register 10, authorize 30, complete 30,
-token 60, revoke 30. Sign-in through `login` allows 30 attempts per address and 10 per email address every
-15 minutes. A correct password clears that email address's count, so only failures pile up.
+Limits are kept in memory, per caller IPv4 address or IPv6 /64, per minute: register 10,
+authorize 30, complete 30, deny 30, token 60, revoke 30. Sign-in through `login` allows 30 attempts
+per address or prefix and 10 per email address every 15 minutes. A correct password clears that email
+address's count, so only failures pile up.
+
+The database holds up to 10,000 registered clients and 10,000 authorization requests and codes.
+Registration and authorization each prune expired rows before admitting a new one and return 503
+if their table is still full. An unused registration with no outstanding request expires after
+a day. Client ids that have connected are kept for reconnects and count toward the registration
+ceiling. Issued codes count toward the authorization ceiling while retained for replay detection.
+
+The API uses up to five consent cookies per browser. On a new authorization it clears or reuses
+stale slots and replaces the oldest outstanding cookie if all five slots are occupied. Completion and
+denial clear that request's cookie on the API origin. Connected apps records the host and port of
+the approved callback. Connections created before this change show an unknown host.
 
 - **Which address.** The backend uses the last `X-Forwarded-For` entry. That is the caller only if the
   proxy directly in front of the backend sets it from the address it saw. Caddy does this for
@@ -215,8 +227,8 @@ token 60, revoke 30. Sign-in through `login` allows 30 attempts per address and 
 - **Memory is bounded.** The counts per address and the sign-in counts per email address are kept
   in two maps of at most 50,000 keys each. Expired windows are swept once a minute; if a map is
   still full, it starts over, which loosens its limits for a moment rather than letting a flood
-  of distinct keys use up memory. A flood of address keys, for example from rotating IPv6
-  addresses, never clears the email counts. Clearing those takes 50,000 failed sign-ins with
+  of distinct keys use up memory. A flood of address keys never clears the email counts.
+  Clearing those takes 50,000 failed sign-ins with
   distinct email addresses, and a blocked address adds no email keys.
 
 The backend never logs tokens, codes, PKCE verifiers, consent cookies, approval secrets or the

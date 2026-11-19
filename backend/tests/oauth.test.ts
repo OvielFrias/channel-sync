@@ -42,6 +42,7 @@ const { typeDefs } = await import('../src/schema.js');
 const { resolvers } = await import('../src/resolvers.js');
 const { startGraphQLServer } = await import('../src/graphql-server.js');
 const { hashPassword, hashToken, signAccessToken } = await import('../src/auth.js');
+const { MAX_OAUTH_CLIENTS, MAX_OAUTH_CODES } = await import('../src/oauth-server.js');
 
 const server = new ApolloServer<Context>({ typeDefs, resolvers });
 const { url } = await startGraphQLServer(server, 0);
@@ -121,6 +122,10 @@ function authorizeUrl(clientId: string, challenge: string, overrides: Record<str
 }
 // The consent cookie /oauth/authorize set in the browser that started each request, by request id.
 const browsers = new Map<string, string>();
+const cookieName = (cookie: string) => cookie.split('=')[0];
+const cookieNonce = (cookie: string) => cookie.split('.').at(-1)!;
+const expiredCookie = (cookie: string) =>
+  `${cookieName(cookie)}=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/oauth`;
 /** Authorizes and returns the consent request id the browser is sent to. */
 async function requestId(clientId: string, challenge: string, overrides?: Record<string, string>): Promise<string> {
   const response = await call(authorizeUrl(clientId, challenge, overrides));
@@ -129,7 +134,7 @@ async function requestId(clientId: string, challenge: string, overrides?: Record
   assert.equal(location.origin + location.pathname, 'https://app.example.test/consent');
   const id = location.searchParams.get('request')!;
   const cookie = response.headers.get('set-cookie')!.split(';')[0];
-  keep(cookie.slice(cookie.indexOf('=') + 1));
+  keep(cookieNonce(cookie));
   browsers.set(id, cookie);
   return id;
 }
@@ -160,12 +165,12 @@ async function tokenRequest(fields: Record<string, string>, ip?: string) {
   return { status: response.status, cacheControl: response.headers.get('cache-control'), body: await response.json() };
 }
 type Tokens = { access_token: string; refresh_token: string; token_type: string; expires_in: number; scope: string };
-async function signIn(clientId?: string): Promise<{ clientId: string; tokens: Tokens; grantId: string }> {
+async function signIn(clientId?: string, redirectUri = CLAUDE_CALLBACK): Promise<{ clientId: string; tokens: Tokens; grantId: string }> {
   clientId ??= await newClient();
   const { verifier, challenge } = pkce();
-  const code = (await approve(await requestId(clientId, challenge))).searchParams.get('code')!;
+  const code = (await approve(await requestId(clientId, challenge, { redirect_uri: redirectUri }))).searchParams.get('code')!;
   const result = await tokenRequest({
-    grant_type: 'authorization_code', code, redirect_uri: CLAUDE_CALLBACK, client_id: clientId, code_verifier: verifier, resource: MCP_URL,
+    grant_type: 'authorization_code', code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier, resource: MCP_URL,
   });
   assert.equal(result.status, 200);
   keep(result.body.access_token);
@@ -228,6 +233,17 @@ test('a request target that is not a URL gets 400, and the server keeps running'
   assert.equal((await call('/oauth/jwks')).status, 200);
 });
 
+test('unknown OAuth routes return 404 without executing GraphQL', async () => {
+  const query = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: '{ __typename }' }) };
+  for (const pathname of ['/oauth', '/oauth/', '/oauth/missing/nested', '/oauth/jwks']) {
+    const response = await call(pathname, query);
+    assert.equal(response.status, 404, pathname);
+    assert.deepEqual(await response.json(), { error: 'not_found' }, pathname);
+  }
+  assert.equal((await call('/oauth/missing?query=%7B__typename%7D')).status, 404);
+  assert.deepEqual(await (await call('/graphql', query)).json(), { data: { __typename: 'Query' } });
+});
+
 test('Claude signs in with PKCE and consent, and its token passes Apollo and reaches GraphQL as the user', async () => {
   const clientId = await newClient();
   const { verifier, challenge } = pkce();
@@ -245,7 +261,7 @@ test('Claude signs in with PKCE and consent, and its token passes Apollo and rea
   assert.equal(completed.status, 302);
   assert.deepEqual([completed.headers.get('cache-control'), completed.headers.get('referrer-policy')], ['no-store', 'no-referrer']);
   // The consent cookie is cleared once it has done its job.
-  assert.equal(completed.headers.get('set-cookie'), `mcp_consent_${id}=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/oauth`);
+  assert.equal(completed.headers.get('set-cookie'), expiredCookie(browsers.get(id)!));
   const back = new URL(completed.headers.get('location')!);
   const code = keep(back.searchParams.get('code')!);
   assert.equal(back.origin + back.pathname, CLAUDE_CALLBACK);
@@ -427,6 +443,49 @@ test('unused clients and unapproved requests are deleted, while connected client
   assert.deepEqual([gone.status, (await gone.json()).error], [400, 'invalid_client']);
 });
 
+test('registration and authorization enforce database-wide ceilings, even for concurrent callers', async () => {
+  const clientId = await newClient();
+  const { challenge } = pkce();
+  const clientSlots = MAX_OAUTH_CLIENTS - await prisma.oAuthClient.count() - 1;
+  const codeSlots = MAX_OAUTH_CODES - await prisma.oAuthCode.count() - 1;
+  const future = new Date(Date.now() + 60_000).toISOString();
+  try {
+    await prisma.$executeRaw`
+      WITH RECURSIVE fill(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fill WHERE n < ${clientSlots})
+      INSERT INTO OAuthClient (id, name, redirectUris)
+      SELECT 'capacity-client-' || n, 'Capacity fixture', '[]' FROM fill
+    `;
+    await prisma.$executeRaw`
+      WITH RECURSIVE fill(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fill WHERE n < ${codeSlots})
+      INSERT INTO OAuthCode (id, clientId, redirectUri, codeChallenge, state, resource, scope, expiresAt)
+      SELECT 'capacity-code-' || n, ${clientId}, ${CLAUDE_CALLBACK}, ${challenge}, '', ${MCP_URL}, 'mcp', ${future} FROM fill
+    `;
+    for (const [makeRequest, admitted] of [
+      [() => register(), 201],
+      [() => call(authorizeUrl(clientId, challenge)), 302],
+    ] as const) {
+      const responses = await Promise.all([makeRequest(), makeRequest(), makeRequest()]);
+      assert.deepEqual(responses.map(response => response.status).sort(), [admitted, 503, 503]);
+      for (const response of responses.filter(response => response.status === 503)) {
+        assert.equal((await response.json()).error, 'temporarily_unavailable');
+        assert.ok(Number(response.headers.get('retry-after')) > 0);
+        assert.equal(response.headers.get('set-cookie'), null);
+      }
+    }
+    assert.equal(await prisma.oAuthClient.count(), MAX_OAUTH_CLIENTS);
+    assert.equal(await prisma.oAuthCode.count(), MAX_OAUTH_CODES);
+    await prisma.oAuthClient.update({ where: { id: 'capacity-client-1' }, data: { createdAt: new Date(Date.now() - 2 * 86_400_000) } });
+    await prisma.oAuthCode.update({ where: { id: 'capacity-code-1' }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    assert.equal((await call(authorizeUrl(clientId, challenge))).status, 302);
+    assert.equal((await register()).status, 201);
+    assert.equal(await prisma.oAuthClient.count(), MAX_OAUTH_CLIENTS);
+    assert.equal(await prisma.oAuthCode.count(), MAX_OAUTH_CODES);
+  } finally {
+    await prisma.oAuthCode.deleteMany({ where: { id: { startsWith: 'capacity-code-' } } });
+    await prisma.oAuthClient.deleteMany({ where: { id: { startsWith: 'capacity-client-' } } });
+  }
+});
+
 test('GraphQL refuses Claude tokens with the wrong audience, issuer, algorithm, key, type, grant or times', async () => {
   const { tokens } = await signIn();
   const decoded = jwt.decode(tokens.access_token, { complete: true })!;
@@ -483,12 +542,24 @@ test('consent needs the signed-in user\'s own consent token, and deny sends acce
   }
   const pending = await prisma.oAuthCode.findUniqueOrThrow({ where: { id } });
   assert.deepEqual([pending.codeHash, pending.userId], [null, null]);
-  const denied = new URL((await graphql(DENY, { id, token: consentToken }, aliceApp)).data!.denyOAuthAuthorization);
-  assert.equal(denied.origin + denied.pathname, CLAUDE_CALLBACK);
-  assert.deepEqual([denied.searchParams.get('error'), denied.searchParams.get('state'), denied.searchParams.get('code')], ['access_denied', 'state-123', null]);
-  // A decided request is gone.
+  const denial = new URL((await graphql(DENY, { id, token: consentToken }, aliceApp)).data!.denyOAuthAuthorization);
+  assert.equal(denial.origin + denial.pathname, base + '/oauth/deny');
+  keep(denial.searchParams.get('denial')!);
+  const cookie = browsers.get(id)!;
   assert.equal((await graphql(VIEW, { id }, aliceApp)).data!.oauthAuthorizationRequest, null);
   assert.equal(errorCode(await graphql(APPROVE, { id, token: consentToken }, aliceApp)), 'BAD_USER_INPUT');
+  const forged = new URL(denial);
+  forged.searchParams.set('denial', 'wrong');
+  await assertNotFinished(await complete(forged, cookie), 'wrong denial secret');
+  const finished = await complete(denial, cookie);
+  assert.equal(finished.status, 302);
+  assert.equal(finished.headers.get('set-cookie'), expiredCookie(cookie));
+  assert.equal(finished.headers.get('referrer-policy'), 'no-referrer');
+  const denied = new URL(finished.headers.get('location')!);
+  assert.equal(denied.origin + denied.pathname, CLAUDE_CALLBACK);
+  assert.deepEqual([denied.searchParams.get('error'), denied.searchParams.get('state'), denied.searchParams.get('code')], ['access_denied', 'state-123', null]);
+  assert.equal(await prisma.oAuthCode.findUnique({ where: { id } }), null);
+  await assertNotFinished(await complete(denial, cookie), 'replayed denial', expiredCookie(cookie));
   // So is an expired one.
   const late = await requestId(clientId, challenge);
   const lateToken = keep((await graphql(VIEW, { id: late }, aliceApp)).data!.oauthAuthorizationRequest.consentToken);
@@ -498,14 +569,14 @@ test('consent needs the signed-in user\'s own consent token, and deny sends acce
 });
 
 /** The plain error page /oauth/complete shows when it issues nothing. */
-async function assertNotFinished(response: Response, name: string) {
+async function assertNotFinished(response: Response, name: string, cookie: string | null = null) {
   assert.equal(response.status, 403, name);
   assert.equal(response.headers.get('location'), null, name);
   assert.match(response.headers.get('content-type')!, /^text\/html/, name);
   assert.equal(response.headers.get('cache-control'), 'no-store', name);
   assert.equal(response.headers.get('referrer-policy'), 'no-referrer', name);
   assert.match(response.headers.get('content-security-policy')!, /frame-ancestors 'none'/, name);
-  assert.equal(response.headers.get('set-cookie'), null, name);
+  assert.equal(response.headers.get('set-cookie'), cookie, name);
   assert.match(await response.text(), /could not be finished in this browser.*Do not send this page's address to anyone; start connecting again from Claude/, name);
 }
 
@@ -544,14 +615,14 @@ test('the real completion URL opened without the right cookie ends the request, 
     const id = await requestId(clientId, challenge);
     const attacker = browsers.get(id)!;
     const completion = await allow(id);
-    const named = `mcp_consent_${id}=`;
+    const named = `${cookieName(attacker)}=${id}.`;
     const cookie = {
       'no cookie': undefined,
       'wrong cookie': named + keep(randomBytes(32).toString('base64url')),
-      "another request's cookie": browsers.get(other)!.replace(`mcp_consent_${other}=`, named),
+      "another request's cookie": browsers.get(other),
     }[name];
-    await assertNotFinished(await complete(completion, cookie), name);
-    await assertNotFinished(await complete(completion, attacker), `${name}, then the right cookie and secret`);
+    await assertNotFinished(await complete(completion, cookie), name, name === 'wrong cookie' ? expiredCookie(cookie!) : null);
+    await assertNotFinished(await complete(completion, attacker), `${name}, then the right cookie and secret`, expiredCookie(attacker));
     assert.equal(await prisma.oAuthCode.findUnique({ where: { id } }), null, name);
   }
 });
@@ -569,7 +640,7 @@ test('a completion URL works once, and not before approval or after the request 
   assert.equal(first.status, 302);
   const code = keep(new URL(first.headers.get('location')!).searchParams.get('code')!);
   const stored = (await prisma.oAuthCode.findUniqueOrThrow({ where: { id } })).codeHash;
-  await assertNotFinished(await complete(completion, browsers.get(id)), 'replayed');
+  await assertNotFinished(await complete(completion, browsers.get(id)), 'replayed', expiredCookie(browsers.get(id)!));
   assert.equal((await prisma.oAuthCode.findUniqueOrThrow({ where: { id } })).codeHash, stored);
   const exchanged = await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: CLAUDE_CALLBACK, client_id: clientId, code_verifier: verifier });
   assert.equal(exchanged.status, 200);
@@ -579,7 +650,7 @@ test('a completion URL works once, and not before approval or after the request 
   const late = await requestId(clientId, challenge);
   const lateCompletion = await allow(late);
   await prisma.oAuthCode.update({ where: { id: late }, data: { expiresAt: new Date(Date.now() - 1000) } });
-  await assertNotFinished(await complete(lateCompletion, browsers.get(late)), 'expired');
+  await assertNotFinished(await complete(lateCompletion, browsers.get(late)), 'expired', expiredCookie(browsers.get(late)!));
   assert.equal((await prisma.oAuthCode.findUniqueOrThrow({ where: { id: late } })).codeHash, null);
 });
 
@@ -587,7 +658,7 @@ test('the consent cookie is HttpOnly, SameSite=Lax and lasts as long as the requ
   const clientId = await newClient();
   const { challenge } = pkce();
   const id = await requestId(clientId, challenge);
-  const nonce = browsers.get(id)!.split('=')[1];
+  const nonce = cookieNonce(browsers.get(id)!);
   assert.equal(Buffer.from(nonce, 'base64url').length, 32);
   const row = await prisma.oAuthCode.findUniqueOrThrow({ where: { id } });
   // Only the nonce's hash is stored.
@@ -595,8 +666,8 @@ test('the consent cookie is HttpOnly, SameSite=Lax and lasts as long as the requ
   // expiresAt is set in Node and createdAt by the database, so they can differ by a few milliseconds.
   assert.ok(Math.abs(row.expiresAt.getTime() - row.createdAt.getTime() - 600_000) < 1000);
   const dev = (await call(authorizeUrl(clientId, challenge))).headers.get('set-cookie')!;
-  keep(dev.split(';')[0].split('=')[1]);
-  assert.match(dev, /^mcp_consent_[\w-]+=[\w-]{43}; HttpOnly; SameSite=Lax; Max-Age=600; Path=\/oauth$/);
+  keep(cookieNonce(dev.split(';')[0]));
+  assert.match(dev, /^mcp_consent_[0-4]=[\w-]{24}\.[\w-]{43}; HttpOnly; SameSite=Lax; Max-Age=600; Path=\/oauth$/);
   const mode = process.env.NODE_ENV;
   process.env.NODE_ENV = 'production';
   try {
@@ -604,27 +675,97 @@ test('the consent cookie is HttpOnly, SameSite=Lax and lasts as long as the requ
     const unprefixed = await call(authorizeUrl(clientId, challenge));
     const unprefixedId = new URL(unprefixed.headers.get('location')!).searchParams.get('request')!;
     const prefixed = unprefixed.headers.get('set-cookie')!.split(';')[0];
-    keep(prefixed.split('=')[1]);
+    keep(cookieNonce(prefixed));
     const unprefixedCompletion = await allow(unprefixedId);
     await assertNotFinished(await complete(unprefixedCompletion, prefixed.replace('__Host-', '')), 'unprefixed cookie in production');
-    await assertNotFinished(await complete(unprefixedCompletion, prefixed), 'the __Host- cookie after the unprefixed one');
+    await assertNotFinished(await complete(unprefixedCompletion, prefixed), 'the __Host- cookie after the unprefixed one',
+      `${cookieName(prefixed)}=; HttpOnly; SameSite=Lax; Max-Age=0; Secure; Path=/`);
     const authorized = await call(authorizeUrl(clientId, challenge));
     const production = authorized.headers.get('set-cookie')!;
     const prodId = new URL(authorized.headers.get('location')!).searchParams.get('request')!;
     const cookie = production.split(';')[0];
-    keep(cookie.split('=')[1]);
+    keep(cookieNonce(cookie));
     assert.equal(production, `${cookie}; HttpOnly; SameSite=Lax; Max-Age=600; Secure; Path=/`);
-    assert.match(cookie, new RegExp(`^__Host-mcp_consent_${prodId}=[\\w-]{43}$`));
+    assert.match(cookie, new RegExp(`^__Host-mcp_consent_[0-4]=${prodId}\\.[\\w-]{43}$`));
     // Clearing the cookie repeats its attributes.
     const completion = await allow(prodId);
     const completed = await complete(completion, cookie);
     assert.equal(completed.status, 302);
     keep(new URL(completed.headers.get('location')!).searchParams.get('code')!);
-    assert.equal(completed.headers.get('set-cookie'), `__Host-mcp_consent_${prodId}=; HttpOnly; SameSite=Lax; Max-Age=0; Secure; Path=/`);
+    assert.equal(completed.headers.get('set-cookie'), `${cookieName(cookie)}=; HttpOnly; SameSite=Lax; Max-Age=0; Secure; Path=/`);
   } finally {
     if (mode === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = mode;
   }
+});
+
+test('restarting consent bounds the cookie jar and reuses stale slots while preserving other live requests', async () => {
+  const jar = new Map<string, string>();
+  const header = () => [...jar.values()].join('; ');
+  const store = (response: Response) => {
+    for (const cookie of response.headers.getSetCookie()) {
+      const pair = cookie.split(';')[0];
+      if (cookie.includes('Max-Age=0')) jar.delete(cookieName(pair));
+      else {
+        keep(cookieNonce(pair));
+        jar.set(cookieName(pair), pair);
+      }
+    }
+  };
+  const clientId = await newClient();
+  const { challenge } = pkce();
+  const start = async () => {
+    const response = await call(authorizeUrl(clientId, challenge), { headers: { cookie: header() } });
+    assert.equal(response.status, 302);
+    store(response);
+    return new URL(response.headers.get('location')!).searchParams.get('request')!;
+  };
+  const oldest = await start();
+  await prisma.oAuthCode.update({ where: { id: oldest }, data: { createdAt: new Date(Date.now() - 1000) } });
+  const next = await start();
+  for (let i = 0; i < 3; i++) await start();
+  assert.equal(jar.size, 5);
+  const latest = await start();
+  assert.equal(jar.size, 5);
+  assert.ok(!header().includes(oldest));
+  assert.ok(header().includes(latest));
+  assert.ok(header().includes(next));
+
+  await prisma.oAuthCode.updateMany({
+    where: { clientId, id: { not: latest } }, data: { expiresAt: new Date(Date.now() - 1000) },
+  });
+  const newest = await start();
+  assert.equal(jar.size, 2);
+  const completed = await complete(await allow(latest), header());
+  assert.equal(completed.status, 302);
+  keep(new URL(completed.headers.get('location')!).searchParams.get('code')!);
+  store(completed);
+  assert.equal(jar.size, 1);
+  assert.ok(header().includes(newest));
+});
+
+test('a consent cookie issued before the slot change can still complete and is cleared', async () => {
+  const id = await requestId(await newClient(), pkce().challenge);
+  const cookie = `mcp_consent_${id}=${cookieNonce(browsers.get(id)!)}`;
+  const completed = await complete(await allow(id), cookie);
+  assert.equal(completed.status, 302);
+  keep(new URL(completed.headers.get('location')!).searchParams.get('code')!);
+  assert.equal(completed.headers.get('set-cookie'), expiredCookie(cookie));
+});
+
+test('Connected apps reports the host and port approved for each grant', async () => {
+  const clientId = await newClient([CLAUDE_CALLBACK, 'https://claude.com/api/mcp/auth_callback', 'http://localhost:3000/callback']);
+  const claude = await signIn(clientId, 'https://claude.com/api/mcp/auth_callback');
+  const local = await signIn(clientId, 'http://localhost:5000/callback');
+  const connections = async () => {
+    const result = await graphql('{ connectedApps { id redirectHost } }', {}, aliceApp);
+    return new Map<string, string>(result.data!.connectedApps.map((app: { id: string; redirectHost: string }) => [app.id, app.redirectHost]));
+  };
+  const apps = await connections();
+  assert.equal(apps.get(claude.grantId), 'claude.com');
+  assert.equal(apps.get(local.grantId), 'localhost:5000');
+  await prisma.oAuthGrant.update({ where: { id: local.grantId }, data: { redirectHost: null } });
+  assert.equal((await connections()).get(local.grantId), 'unknown host');
 });
 
 test('Settings lists the connection, Claude cannot manage it, and revoking it ends access at once', async () => {
@@ -752,7 +893,15 @@ test('over HTTP a Claude token reaches the allowlisted fields and gets 403 for e
   assert.equal((await graphql('{ connectedApps { id } }', {}, aliceApp)).errors, undefined);
 });
 
-test('rate limits answer 429 on register, authorize, complete, token and revoke, and slow sign-in attempts', async () => {
+test('rotating addresses within an IPv6 /64 shares an OAuth rate limit', async () => {
+  for (let i = 1; i <= 10; i++) {
+    assert.equal((await register([CLAUDE_CALLBACK], {}, `2001:db8::abcd:0:0:${i}`)).status, 201);
+  }
+  assert.equal((await register([CLAUDE_CALLBACK], {}, '2001:0DB8:0000:0000:abcd:0000:0000:0011')).status, 429);
+  assert.equal((await register([CLAUDE_CALLBACK], {}, '2001:db8:0:1::1')).status, 201);
+});
+
+test('rate limits answer 429 on register, authorize, complete, deny, token and revoke, and slow sign-in attempts', async () => {
   async function statuses(count: number, request: (i: number) => Promise<Response>) {
     const seen: number[] = [];
     for (let i = 0; i < count; i++) seen.push((await request(i)).status);
@@ -777,6 +926,7 @@ test('rate limits answer 429 on register, authorize, complete, token and revoke,
   const { challenge } = pkce();
   limited(await statuses(31, () => call(authorizeUrl(clientId, challenge), { ip: '203.0.113.2' })));
   limited(await statuses(31, () => call('/oauth/complete?request=x&approval=y', { ip: '203.0.113.3' })));
+  limited(await statuses(31, () => call('/oauth/deny?request=x&denial=y', { ip: '203.0.113.3' })));
   limited(await statuses(61, i => call('/oauth/token', form({ grant_type: 'refresh_token', refresh_token: 'x', client_id: `any-${i}` }, '203.0.113.3'))));
   // A client_id is public, so it is not a rate-limit key: one address naming another client cannot
   // hold that client at 429 for its own requests from elsewhere. Nor can it for authorize.
