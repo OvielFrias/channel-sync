@@ -13,10 +13,14 @@ const apolloState = vi.hoisted(() => ({
   } as { notifications: { edges: { node: import('@/types').Notification }[] }; notificationUnreadCount: number },
   markRead: vi.fn(),
   markAllRead: vi.fn(),
+  variables: undefined as Record<string, unknown> | undefined,
 }));
 
 vi.mock('@apollo/client/react', () => ({
-  useQuery: () => ({ data: apolloState.data, loading: false, error: undefined }),
+  useQuery: (_query: unknown, options?: { variables?: Record<string, unknown> }) => {
+    apolloState.variables = options?.variables;
+    return { data: apolloState.data, loading: false, error: undefined };
+  },
   useMutation: (mutation: unknown) => [String(mutation).includes('MarkAll') ? apolloState.markAllRead : apolloState.markRead],
 }));
 
@@ -25,6 +29,7 @@ describe('NotificationCenter', () => {
     apolloState.data = { notifications: { edges: [] }, notificationUnreadCount: 0 };
     apolloState.markRead.mockReset();
     apolloState.markAllRead.mockReset();
+    apolloState.variables = undefined;
   });
 
   it('shows an empty state and links to the Alerts page when nothing is breached', async () => {
@@ -86,5 +91,18 @@ describe('NotificationCenter', () => {
     expect(alertLink).toHaveAttribute('href', '/clients/c1');
     await user.click(alertLink);
     expect(apolloState.markRead).toHaveBeenCalledWith({ variables: { id: 'n1', read: true } });
+  });
+
+  it('filters by severity and unread state', async () => {
+    const user = userEvent.setup();
+    render(<NotificationCenter />);
+
+    await user.click(screen.getByRole('button', { name: 'Notifications' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter notification severity' }), 'CRITICAL');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter notification read state' }), 'UNREAD');
+
+    expect(apolloState.variables).toMatchObject({
+      filter: { includeDismissed: false, severity: ['CRITICAL'], read: false },
+    });
   });
 });

@@ -52,9 +52,9 @@ make_signing_key() (
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  # genpkey writes DER keys as PKCS#1, and the backend loads only PKCS8, so the key is converted.
-  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER -out "$dir/rsa.der" 2>/dev/null \
-    && openssl pkcs8 -topk8 -nocrypt -inform DER -in "$dir/rsa.der" -outform DER -out "$dir/key.der" 2>/dev/null \
+  # genpkey -outform DER writes PKCS1 for RSA on OpenSSL 3.0, so convert to the PKCS8 the backend reads.
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$dir/key.pem" 2>/dev/null \
+    && openssl pkcs8 -topk8 -nocrypt -in "$dir/key.pem" -outform DER -out "$dir/key.der" 2>/dev/null \
     && { printf '\nMCP_OAUTH_SIGNING_KEY='; base64 < "$dir/key.der" | tr -d '\n'; printf '\n'; } > "$dir/line" \
     && grep -q '^MCP_OAUTH_SIGNING_KEY=.' "$dir/line" \
     && cat "$ENV_FILE" "$dir/line" > "$dir/env" \

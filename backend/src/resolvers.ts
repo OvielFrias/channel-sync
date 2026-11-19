@@ -22,6 +22,7 @@ import type { Context } from './context.js';
 import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
 import { actor, admin, badInput, clientScope, emailRe } from './access.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
+import { onboardingQueries, onboardingMutations } from './onboarding-resolvers.js';
 
 function needAuth(ctx: Context): string {
   if (!ctx.userId) throw new GraphQLError('Unauthorized', { extensions: { code: 'UNAUTHENTICATED' } });
@@ -86,6 +87,7 @@ export const resolvers = {
     ...notificationQueries,
     ...stockAlertQueries,
     ...oauthQueries,
+    ...onboardingQueries,
     me: async (_: unknown, __: unknown, ctx: Context) => {
       if (!ctx.userId) return null;
       const u = await prisma.user.findUnique({ where: { id: ctx.userId } });
@@ -111,6 +113,7 @@ export const resolvers = {
     ...settingsMutations,
     ...businessHealthMutations,
     ...notificationMutations,
+    ...onboardingMutations,
     ...stockAlertMutations,
     ...oauthMutations,
     signup: async (_: unknown, args: { email: string; password: string }) => {

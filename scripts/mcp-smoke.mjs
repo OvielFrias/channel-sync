@@ -2,7 +2,8 @@
 // .github/workflows/mcp.yml. The backend must allow signup, so not NODE_ENV=production.
 //   node scripts/mcp-smoke.mjs [http://127.0.0.1:8000/mcp] [http://127.0.0.1:4000]
 // The MCP URL must be the backend's MCP_PUBLIC_URL. Checks that /mcp refuses no token and an app
-// login token, signs in the way Claude does (register, PKCE, consent, token), then checks initialize,
+// login token, signs in the way Claude does (register, PKCE, consent, completion in the browser that
+// started it, token), then checks initialize,
 // the tool list, the two prompts (prompts/list and prompts/get), execute calls through to the backend (including `me`, which proves the token
 // reached it), the ListClients and TagEmails tools, that a field off the backend's allowlist is refused,
 // that execute refuses a mutation written by hand, even tagEmailActivities, which the backend allows,
@@ -90,10 +91,20 @@ const authorize = await fetch(backend + '/oauth/authorize?' + new URLSearchParam
 assert.equal(authorize.status, 302, `authorize: HTTP ${authorize.status}`);
 const requestId = new URL(authorize.headers.get('location')).searchParams.get('request');
 assert.ok(requestId, 'authorize did not send the browser to the consent page');
+// The consent cookie: only the browser that started the sign-in can complete it.
+const browserCookie = authorize.headers.get('set-cookie')?.split(';')[0];
+assert.ok(browserCookie, 'authorize did not set the consent cookie');
 const { consentToken } = (await graphql('query($id: ID!) { oauthAuthorizationRequest(id: $id) { consentToken } }', { id: requestId }, appToken))
   .oauthAuthorizationRequest;
-const back = new URL((await graphql('mutation($id: ID!, $token: String!) { approveOAuthAuthorization(id: $id, consentToken: $token) }',
-  { id: requestId, token: consentToken }, appToken)).approveOAuthAuthorization);
+const completion = (await graphql('mutation($id: ID!, $token: String!) { approveOAuthAuthorization(id: $id, consentToken: $token) }',
+  { id: requestId, token: consentToken }, appToken)).approveOAuthAuthorization;
+const completeIn = cookie => fetch(completion, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+const elsewhere = await completeIn();
+assert.equal(elsewhere.status, 403, `completion without the consent cookie: HTTP ${elsewhere.status}`);
+const completed = await completeIn(browserCookie);
+assert.equal(completed.status, 302, `completion: HTTP ${completed.status}`);
+const back = new URL(completed.headers.get('location'));
+assert.equal(back.origin + back.pathname, CALLBACK, 'completion did not send the browser back to Claude');
 const exchanged = await fetch(backend + '/oauth/token', {
   method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
   body: new URLSearchParams({

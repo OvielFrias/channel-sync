@@ -110,7 +110,7 @@ for mode in single api split; do
     -e CHANNELSYNC_DOMAIN=http://api.test -e CHANNELSYNC_APP_DOMAIN=http://web.test \
     -v "$ROOT/caddy/Caddyfile.$mode:/etc/caddy/Caddyfile:ro" caddy:2-alpine >/dev/null
   ready http://api.test/oauth/jwks
-  for path in /oauth/jwks /oauth/authorize /.well-known/oauth-authorization-server; do
+  for path in /oauth/jwks /oauth/authorize /oauth/complete /.well-known/oauth-authorization-server; do
     expect "$mode mode $path" "$(fetch "http://api.test$path")" "$path $CLIENT"
   done
   # A caller cannot pick its own address: Caddy replaces the X-Forwarded-For it sent.

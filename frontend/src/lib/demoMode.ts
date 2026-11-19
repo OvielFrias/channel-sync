@@ -65,6 +65,8 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
     return { edges: nodes.map(node => ({ cursor: node.id, node })), pageInfo: { hasNextPage: false, endCursor: nodes.at(-1)?.id ?? null } };
   }],
   notificationUnreadCount: ['Int', args => demoNotifications({ ...args.filter, read: false }).length],
+  // The presenter has finished the tour, so it does not open over the sample data.
+  onboardingState: ['OnboardingState', () => ({ tutorialVersion: 1, dismissedAt: null, completedAt: '2026-01-01T00:00:00.000Z', restartedAt: null, lastStep: 0 })],
   stockAlertRules: ['StockAlertRule', args => demoStockAlertRules(args.clientId)],
   // Claude connections belong to the presenter, so none are shown and none can be approved here.
   oauthAuthorizationRequest: ['OAuthAuthorizationRequest', () => null],

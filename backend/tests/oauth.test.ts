@@ -119,23 +119,38 @@ function authorizeUrl(clientId: string, challenge: string, overrides: Record<str
   };
   return '/oauth/authorize?' + new URLSearchParams(Object.entries(params).filter((entry): entry is [string, string] => entry[1] !== null));
 }
+// The consent cookie /oauth/authorize set in the browser that started each request, by request id.
+const browsers = new Map<string, string>();
 /** Authorizes and returns the consent request id the browser is sent to. */
 async function requestId(clientId: string, challenge: string, overrides?: Record<string, string>): Promise<string> {
   const response = await call(authorizeUrl(clientId, challenge, overrides));
   assert.equal(response.status, 302);
   const location = new URL(response.headers.get('location')!);
   assert.equal(location.origin + location.pathname, 'https://app.example.test/consent');
-  return location.searchParams.get('request')!;
+  const id = location.searchParams.get('request')!;
+  const cookie = response.headers.get('set-cookie')!.split(';')[0];
+  keep(cookie.slice(cookie.indexOf('=') + 1));
+  browsers.set(id, cookie);
+  return id;
 }
 
 const VIEW = 'query($id: ID!) { oauthAuthorizationRequest(id: $id) { clientName redirectHost scopes expiresAt consentToken } }';
 const APPROVE = 'mutation($id: ID!, $token: String!) { approveOAuthAuthorization(id: $id, consentToken: $token) }';
 const DENY = 'mutation($id: ID!, $token: String!) { denyOAuthAuthorization(id: $id, consentToken: $token) }';
-/** Alice approves on the consent page; returns the redirect the browser is sent to. */
-async function approve(id: string): Promise<URL> {
+/** Alice allows on the consent page; returns the completion URL the page sends the browser to. */
+async function allow(id: string): Promise<URL> {
   const consentToken = keep((await graphql(VIEW, { id }, aliceApp)).data!.oauthAuthorizationRequest.consentToken);
-  const result = await graphql(APPROVE, { id, token: consentToken }, aliceApp);
-  const back = new URL(result.data!.approveOAuthAuthorization);
+  const completion = new URL((await graphql(APPROVE, { id, token: consentToken }, aliceApp)).data!.approveOAuthAuthorization);
+  keep(completion.searchParams.get('approval')!);
+  return completion;
+}
+/** A browser, with the given Cookie header or none, opening the completion URL. */
+const complete = (completion: URL, cookie?: string) => call(completion.pathname + completion.search, cookie ? { headers: { cookie } } : {});
+/** Alice allows, and the browser that started the request completes it; returns Claude's callback with the code. */
+async function approve(id: string): Promise<URL> {
+  const response = await complete(await allow(id), browsers.get(id));
+  assert.equal(response.status, 302);
+  const back = new URL(response.headers.get('location')!);
   keep(back.searchParams.get('code')!);
   return back;
 }
@@ -220,7 +235,18 @@ test('Claude signs in with PKCE and consent, and its token passes Apollo and rea
   const view = (await graphql(VIEW, { id }, aliceApp)).data!.oauthAuthorizationRequest;
   keep(view.consentToken);
   assert.deepEqual([view.clientName, view.redirectHost, view.scopes], ['Claude', 'claude.ai', ['mcp']]);
-  const back = new URL((await graphql(APPROVE, { id, token: view.consentToken }, aliceApp)).data!.approveOAuthAuthorization);
+  // Allow returns the API's one-time completion URL, not the code.
+  const completion = new URL((await graphql(APPROVE, { id, token: view.consentToken }, aliceApp)).data!.approveOAuthAuthorization);
+  keep(completion.searchParams.get('approval')!);
+  assert.equal(completion.origin + completion.pathname, base + '/oauth/complete');
+  assert.equal(completion.searchParams.get('request'), id);
+  assert.equal((await prisma.oAuthCode.findUniqueOrThrow({ where: { id } })).codeHash, null);
+  const completed = await complete(completion, browsers.get(id));
+  assert.equal(completed.status, 302);
+  assert.deepEqual([completed.headers.get('cache-control'), completed.headers.get('referrer-policy')], ['no-store', 'no-referrer']);
+  // The consent cookie is cleared once it has done its job.
+  assert.equal(completed.headers.get('set-cookie'), `mcp_consent_${id}=; HttpOnly; SameSite=Lax; Max-Age=0; Path=/oauth`);
+  const back = new URL(completed.headers.get('location')!);
   const code = keep(back.searchParams.get('code')!);
   assert.equal(back.origin + back.pathname, CLAUDE_CALLBACK);
   assert.equal(back.searchParams.get('state'), 'state-123');
@@ -471,6 +497,117 @@ test('consent needs the signed-in user\'s own consent token, and deny sends acce
   assert.equal(errorCode(await graphql(APPROVE, { id: late, token: lateToken }, aliceApp)), 'BAD_USER_INPUT');
 });
 
+/** The plain error page /oauth/complete shows when it issues nothing. */
+async function assertNotFinished(response: Response, name: string) {
+  assert.equal(response.status, 403, name);
+  assert.equal(response.headers.get('location'), null, name);
+  assert.match(response.headers.get('content-type')!, /^text\/html/, name);
+  assert.equal(response.headers.get('cache-control'), 'no-store', name);
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer', name);
+  assert.match(response.headers.get('content-security-policy')!, /frame-ancestors 'none'/, name);
+  assert.equal(response.headers.get('set-cookie'), null, name);
+  assert.match(await response.text(), /could not be finished in this browser/, name);
+}
+
+test('a consent link sent to someone else gets them an error page, and the sender no code', async () => {
+  // The attacker registers with the Claude callback, authorizes in their own browser and sends Alice the consent link.
+  const clientId = await newClient();
+  const { challenge } = pkce();
+  const id = await requestId(clientId, challenge);
+  const attacker = browsers.get(id)!;
+  const completion = await allow(id);
+  const wrongCookie = attacker.slice(0, attacker.indexOf('=') + 1) + keep(randomBytes(32).toString('base64url'));
+  const otherRequest = await requestId(clientId, challenge);
+  const otherCookie = browsers.get(otherRequest)!.replace(`mcp_consent_${otherRequest}=`, `mcp_consent_${id}=`);
+  const withoutApproval = new URL(completion);
+  withoutApproval.searchParams.delete('approval');
+  const wrongApproval = new URL(completion);
+  wrongApproval.searchParams.set('approval', keep(randomBytes(32).toString('base64url')));
+  for (const [name, url, cookie] of [
+    // Alice's browser has the completion URL but not the cookie.
+    ['no cookie', completion, undefined],
+    ['wrong cookie', completion, wrongCookie],
+    ["another request's cookie", completion, otherCookie],
+    // The attacker's browser has the cookie but not the approval's secret.
+    ['no approval secret', withoutApproval, attacker],
+    ['wrong approval secret', wrongApproval, attacker],
+  ] as const) {
+    await assertNotFinished(await complete(url, cookie), name);
+  }
+  const row = await prisma.oAuthCode.findUniqueOrThrow({ where: { id } });
+  assert.deepEqual([row.codeHash, row.userId], [null, 'alice']);
+  // The consent page is used up either way: it cannot be shown or approved again.
+  assert.equal((await graphql(VIEW, { id }, aliceApp)).data!.oauthAuthorizationRequest, null);
+  // Control: the cookie and the secret together, which no one party here holds, do complete it.
+  const both = await complete(completion, attacker);
+  assert.equal(both.status, 302);
+  keep(new URL(both.headers.get('location')!).searchParams.get('code')!);
+});
+
+test('a completion URL works once, and not before approval or after the request expires', async () => {
+  const clientId = await newClient();
+  const { verifier, challenge } = pkce();
+  const id = await requestId(clientId, challenge);
+  // Before approval no approval secret exists, so a made-up one does nothing.
+  const early = new URL(base + '/oauth/complete');
+  early.search = new URLSearchParams({ request: id, approval: keep(randomBytes(32).toString('base64url')) }).toString();
+  await assertNotFinished(await complete(early, browsers.get(id)), 'before approval');
+  const completion = await allow(id);
+  const first = await complete(completion, browsers.get(id));
+  assert.equal(first.status, 302);
+  const code = keep(new URL(first.headers.get('location')!).searchParams.get('code')!);
+  const stored = (await prisma.oAuthCode.findUniqueOrThrow({ where: { id } })).codeHash;
+  await assertNotFinished(await complete(completion, browsers.get(id)), 'replayed');
+  assert.equal((await prisma.oAuthCode.findUniqueOrThrow({ where: { id } })).codeHash, stored);
+  const exchanged = await tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: CLAUDE_CALLBACK, client_id: clientId, code_verifier: verifier });
+  assert.equal(exchanged.status, 200);
+  keep(exchanged.body.access_token);
+  keep(exchanged.body.refresh_token);
+
+  const late = await requestId(clientId, challenge);
+  const lateCompletion = await allow(late);
+  await prisma.oAuthCode.update({ where: { id: late }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  await assertNotFinished(await complete(lateCompletion, browsers.get(late)), 'expired');
+  assert.equal((await prisma.oAuthCode.findUniqueOrThrow({ where: { id: late } })).codeHash, null);
+});
+
+test('the consent cookie is HttpOnly, SameSite=Lax and lasts as long as the request, with __Host- and Secure in production', async () => {
+  const clientId = await newClient();
+  const { challenge } = pkce();
+  const id = await requestId(clientId, challenge);
+  const nonce = browsers.get(id)!.split('=')[1];
+  assert.equal(Buffer.from(nonce, 'base64url').length, 32);
+  const row = await prisma.oAuthCode.findUniqueOrThrow({ where: { id } });
+  // Only the nonce's hash is stored.
+  assert.equal(row.browserHash, hashToken(nonce));
+  // expiresAt is set in Node and createdAt by the database, so they can differ by a few milliseconds.
+  assert.ok(Math.abs(row.expiresAt.getTime() - row.createdAt.getTime() - 600_000) < 1000);
+  const dev = (await call(authorizeUrl(clientId, challenge))).headers.get('set-cookie')!;
+  keep(dev.split(';')[0].split('=')[1]);
+  assert.match(dev, /^mcp_consent_[\w-]+=[\w-]{43}; HttpOnly; SameSite=Lax; Max-Age=600; Path=\/oauth$/);
+  const mode = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const authorized = await call(authorizeUrl(clientId, challenge));
+    const production = authorized.headers.get('set-cookie')!;
+    const prodId = new URL(authorized.headers.get('location')!).searchParams.get('request')!;
+    const cookie = production.split(';')[0];
+    keep(cookie.split('=')[1]);
+    assert.equal(production, `${cookie}; HttpOnly; SameSite=Lax; Max-Age=600; Secure; Path=/`);
+    assert.match(cookie, new RegExp(`^__Host-mcp_consent_${prodId}=[\\w-]{43}$`));
+    // In production only the __Host- cookie counts, and clearing it repeats its attributes.
+    const completion = await allow(prodId);
+    await assertNotFinished(await complete(completion, cookie.replace('__Host-', '')), 'unprefixed cookie in production');
+    const completed = await complete(completion, cookie);
+    assert.equal(completed.status, 302);
+    keep(new URL(completed.headers.get('location')!).searchParams.get('code')!);
+    assert.equal(completed.headers.get('set-cookie'), `__Host-mcp_consent_${prodId}=; HttpOnly; SameSite=Lax; Max-Age=0; Secure; Path=/`);
+  } finally {
+    if (mode === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = mode;
+  }
+});
+
 test('Settings lists the connection, Claude cannot manage it, and revoking it ends access at once', async () => {
   const { clientId, tokens, grantId } = await signIn();
   const list = await graphql('{ connectedApps { id clientName redirectHost createdAt lastUsedAt } mcpConnectorUrl }', {}, aliceApp);
@@ -596,7 +733,7 @@ test('over HTTP a Claude token reaches the allowlisted fields and gets 403 for e
   assert.equal((await graphql('{ connectedApps { id } }', {}, aliceApp)).errors, undefined);
 });
 
-test('rate limits answer 429 on register, authorize, token and revoke, and slow sign-in attempts', async () => {
+test('rate limits answer 429 on register, authorize, complete, token and revoke, and slow sign-in attempts', async () => {
   async function statuses(count: number, request: (i: number) => Promise<Response>) {
     const seen: number[] = [];
     for (let i = 0; i < count; i++) seen.push((await request(i)).status);
@@ -620,6 +757,7 @@ test('rate limits answer 429 on register, authorize, token and revoke, and slow 
   const clientId = await newClient();
   const { challenge } = pkce();
   limited(await statuses(31, () => call(authorizeUrl(clientId, challenge), { ip: '203.0.113.2' })));
+  limited(await statuses(31, () => call('/oauth/complete?request=x&approval=y', { ip: '203.0.113.3' })));
   limited(await statuses(61, i => call('/oauth/token', form({ grant_type: 'refresh_token', refresh_token: 'x', client_id: `any-${i}` }, '203.0.113.3'))));
   // A client_id is public, so it is not a rate-limit key: one address naming another client cannot
   // hold that client at 429 for its own requests from elsewhere. Nor can it for authorize.
@@ -727,7 +865,7 @@ test('in production without a signing key, MCP sign-in is off: 404s, no Claude a
   assert.equal(await me(tokens.access_token), 'alice');
 });
 
-test('nothing printed during these tests contains a token, code, verifier, consent token or password', () => {
+test('nothing printed during these tests contains a token, code, verifier, consent token, consent cookie, approval secret or password', () => {
   // The capture saw the server's own console output, so an empty scan would not pass by accident.
   const printed = output.join('');
   assert.match(printed, /OAuth request failed/);

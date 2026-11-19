@@ -14,8 +14,8 @@ export TEST_LOG=$TMP/calls
 export COPYFILE_DISABLE=1
 mkdir -p "$TMP/bin" "$APP/scripts" "$TMP/src/scripts" "$TMP/src/caddy"
 
-# What backend/scripts/production-init.mjs checks before the backend starts: the key line loads as a
-# PKCS8 DER RSA key of at least 2048 bits. Exits 1 if the file has no key line.
+# The key the deploy must write: the key line loads as a PKCS8 DER RSA key of at least 2048 bits,
+# as backend/scripts/production-init.mjs loads it (which also takes PKCS1). Exits 1 if there is no key line.
 cat > "$TMP/key-ok.mjs" <<'NODE'
 import { readFileSync } from 'node:fs';
 import { createPrivateKey } from 'node:crypto';
@@ -27,7 +27,7 @@ NODE
 export TEST_KEY_OK=$TMP/key-ok.mjs
 
 # The stub records every call. Starting the backend fails, as production-init does, when the env file
-# has a key line the backend cannot load. TEST_BACKEND_NO_KEY makes the running backend lack the key,
+# has a key line that fails that check. TEST_BACKEND_NO_KEY makes the running backend lack the key,
 # TEST_FAIL_CADDY_VALIDATE makes the Caddyfile invalid and TEST_FAIL_CADDY makes the Caddy recreate fail.
 cat > "$TMP/bin/docker" <<'STUB'
 #!/bin/sh
@@ -102,10 +102,10 @@ called ' up -d --no-deps --force-recreate --wait caddy$' || fail 'Caddy was not 
 called ' --profile mcp up -d --no-deps --wait mcp$' || fail 'MCP was not started'
 echo 'PASS: the first deploy makes one key, mode 600, never printed, and recreates the backend and Caddy.'
 
-# The key check above rejects a PKCS#1 key, which is what `openssl genpkey -outform DER` writes.
+# The key check above rejects a PKCS#1 key (what `openssl genpkey -outform DER` writes), so the first deploy wrote PKCS8.
 node -e "const {generateKeyPairSync}=require('crypto');process.stdout.write('MCP_OAUTH_SIGNING_KEY='+generateKeyPairSync('rsa',{modulusLength:2048,privateKeyEncoding:{type:'pkcs1',format:'der'},publicKeyEncoding:{type:'spki',format:'der'}}).privateKey.toString('base64')+'\n')" > "$TMP/pkcs1.env"
 if node "$TEST_KEY_OK" "$TMP/pkcs1.env"; then fail 'the key check accepted a PKCS#1 key'; fi
-echo 'PASS: the key check rejects a PKCS#1 key, as the backend does.'
+echo 'PASS: the key check rejects a PKCS#1 key.'
 
 # The next deploy keeps the key and recreates nothing it does not need to.
 cp "$ENV_FILE" "$TMP/env-before"
@@ -146,29 +146,29 @@ called ' up -d --no-build --wait --force-recreate backend$' || fail 'the redeplo
 called ' up -d --wait --force-recreate backend frontend caddy$' || fail 'the release did not recreate a backend that lacks the key'
 echo 'PASS: a backend started without the key in .env.production is recreated to read it.'
 
-# A key the backend refuses (a PKCS#1 key here, from an openssl whose pkcs8 step does nothing) is
+# A key the backend refuses (here from an openssl whose pkcs8 step writes junk) is
 # removed again and the backend is started without it, on a redeploy and on a failed release that
 # is rolled back. The next deploy makes a good key.
-mkdir "$TMP/pkcs1-openssl"
-cat > "$TMP/pkcs1-openssl/openssl" <<'STUB'
+mkdir "$TMP/junk-openssl"
+cat > "$TMP/junk-openssl/openssl" <<'STUB'
 #!/bin/sh
 if [ "$1" = pkcs8 ]; then
-  while [ "$#" -gt 0 ]; do case "$1" in -in) in=$2;; -out) out=$2;; esac; shift; done
-  exec cp "$in" "$out"
+  while [ "$#" -gt 0 ]; do case "$1" in -out) out=$2;; esac; shift; done
+  printf "not a key" > "$out"; exit 0
 fi
 exec "$REAL_OPENSSL" "$@"
 STUB
-chmod +x "$TMP/pkcs1-openssl/openssl"
+chmod +x "$TMP/junk-openssl/openssl"
 REAL_OPENSSL=$(command -v openssl)
 export REAL_OPENSSL
 drop_key
-deploy "$H" "$TMP/pkcs1-openssl:$PATH" && fail 'a redeploy with a refused key reported success'
+deploy "$H" "$TMP/junk-openssl:$PATH" && fail 'a redeploy with a refused key reported success'
 test "$(keys)" = 0 || fail 'the redeploy kept a key the backend refused'
 said 'Removed the new MCP sign-in key' || fail 'the redeploy did not say it removed the key'
 test "$(grep -c ' up -d --no-build --wait --force-recreate backend$' "$TEST_LOG")" = 2 || fail 'the backend was not started again without the key'
 if said 'the API needs attention'; then fail 'the backend did not start again without the key'; fi
 no_leftovers 'a refused key'
-deploy "$I" "$TMP/pkcs1-openssl:$PATH" && fail 'a release with a refused key reported success'
+deploy "$I" "$TMP/junk-openssl:$PATH" && fail 'a release with a refused key reported success'
 test "$(keys)" = 0 || fail 'the failed release kept a key the backend refused'
 said "Putting back $H" || fail 'the failed release was not rolled back'
 if said 'the API needs attention'; then fail 'the rollback did not start'; fi

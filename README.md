@@ -146,7 +146,8 @@ help tag emails. Server setup is in [RUN.md](RUN.md#mcp-server-for-claude).
 - Claude Code: `claude mcp add --transport http channelsync <url>`, then run `/mcp` in Claude Code to sign in.
 
 **Sign in and consent.** Claude opens a ChannelSync page. Sign in, check the app name and where it returns to
-(the name is whatever the app reports, so it is not verified), and approve. Claude then acts as you and sees
+(the name is whatever the app reports, so it is not verified), and approve. Approve in the browser Claude
+opened: a consent link opened anywhere else cannot finish the sign-in. Claude then acts as you and sees
 only the clients you can see.
 
 **Revoke.** Settings > Connected apps > Revoke. Access ends right away. To use Claude again, connect again.
