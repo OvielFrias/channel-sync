@@ -105,7 +105,9 @@ async function runSync(only?: string[]) {
   const syncedMeta = new Set<string>();
   for (const integration of meta) {
     const synced = await attempt(`meta ${integration.sourceAccountId}`, () =>
-      syncMetaInsightsFor(integration, SYNC_DAYS, false, reportingNow, comparisonRanges.get(integration.clientId)?.from));
+      // Read the clock per account, as Overview imports did before Business Health: an account
+      // day that closes during the run is imported. The comparison window still uses reportingNow.
+      syncMetaInsightsFor(integration, SYNC_DAYS, false, new Date(Date.now()), comparisonRanges.get(integration.clientId)?.from));
     if (synced) syncedMeta.add(integration.id);
   }
   for (const integration of email) {

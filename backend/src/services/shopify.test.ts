@@ -713,6 +713,37 @@ test('scheduled Meta sync preserves the origin/main account-day Overview totals 
   }
 });
 
+test('scheduled Meta sync imports an account day that closes while the run is in progress', async t => {
+  const { syncAllIntegrations } = await import('../sync-scheduler.js');
+  const tz = 'America/St_Johns';
+  // The run starts just before the account's midnight and reaches Meta just after it.
+  const later = Date.parse(localMidnightInstant(today, tz)) + 30 * 60_000;
+  const started = later - 60 * 60_000;
+  let calls = 0;
+  t.mock.method(Date, 'now', () => (calls++ === 0 ? started : later));
+  await addScheduledMeta(t, tz);
+  const expected = closedDayRange(later, tz, 30);
+  assert.notEqual(expected.until, closedDayRange(started, tz, 30).until);
+  const untils: string[] = [];
+  const shopFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname !== 'graph.facebook.com') return shopFetch(input, init);
+    const range = JSON.parse(url.searchParams.get('time_range')!);
+    untils.push(range.until);
+    const data = [];
+    for (let day = range.since; day <= range.until; day = addDays(day, 1)) data.push(metaDay(day));
+    return Response.json({ data });
+  };
+  try {
+    await syncAllIntegrations();
+  } finally {
+    globalThis.fetch = shopFetch;
+  }
+  // origin/main reads the clock when each account's sync starts, so it imports the newly closed day.
+  assert.deepEqual(untils, [expected.until]);
+});
+
 test('a completed install starts the store\'s first sync', async () => {
   const { syncQueueIdle } = await import('../sync-scheduler.js');
   await prisma.metric.deleteMany({ where: { integrationId } });
