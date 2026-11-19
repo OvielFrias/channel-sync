@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -102,7 +102,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="block space-y-1 text-sm font-medium"><span>{label}</span>{children}</label>;
 }
 
-export function BusinessSettingsTab({ clientId, today, canWrite, health, healthLoading, missingCost, setMissingCost, refreshHealth }: {
+export function BusinessSettingsTab({ clientId, today, canWrite, health, healthLoading, missingCost, setMissingCost, refreshHealth, focusVariant, openStock }: {
   clientId: string;
   today: string;
   canWrite: boolean;
@@ -111,6 +111,9 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
   missingCost: boolean;
   setMissingCost: (enabled: boolean) => void;
   refreshHealth: () => Promise<unknown>;
+  /** Variant GID opened from the Inventory tab: its row scrolls into view and is highlighted. */
+  focusVariant?: string | null;
+  openStock?: (variantId: string) => void;
 }) {
   const settings = useQuery<Settings>(GET_BUSINESS_SETTINGS, { variables: { clientId } });
   const [edit, setEdit] = useState<Edit | null>(null);
@@ -180,6 +183,11 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
       leadTimeDays: saved?.leadTimeDays ?? defaults ?? 14,
     };
   }).filter(row => !missingCost || missingUnitCost(row)) ?? [];
+  const focusShown = !!focusVariant && variants.some(row => row.variantId === focusVariant);
+  const focusRow = useRef<HTMLTableRowElement>(null);
+  useEffect(() => {
+    if (focusShown) focusRow.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [focusShown, focusVariant]);
   return (
     <div className="space-y-4">
       {refreshFailed && <p role="status" className="text-sm text-warning">Saved. Reload the page to see updated settings.</p>}
@@ -226,25 +234,37 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
         {!health ? healthLoading && <Skeleton className="h-16" />
           : !health.hasShopify ? <p className="text-sm text-muted-foreground">Connect Shopify to manage variants.</p>
           : !health.inventoryAvailable ? <p role="status" className="text-sm">Shopify products could not be loaded.</p>
-          : variants.length === 0 ? <p className="text-sm text-muted-foreground">{missingCost ? 'All listed variants have a cost.' : 'No product variants found.'}</p>
-          : <Table>
-            <TableHeader><TableRow>
-              <TableHead>Variant</TableHead><TableHead>Shopify cost</TableHead><TableHead>Fallback cost</TableHead>
-              <TableHead>Lead time</TableHead>{canWrite && <TableHead>Actions</TableHead>}
-            </TableRow></TableHeader>
-            <TableBody>
-              {variants.map(row => (
-                <TableRow key={row.variantId}>
-                  <TableCell className="font-medium">{variantName(row)}</TableCell>
-                  <TableCell>{row.unitCost ?? '—'}</TableCell><TableCell>{row.fallbackUnitCost ?? '—'}</TableCell>
-                  <TableCell>{row.leadTimeDays} days{row.variantLeadTimeDays == null ? ' (default)' : ''}</TableCell>
-                  {canWrite && <TableCell><Button size="sm" variant="ghost" aria-label={`Edit ${variantName(row)}`}
-                    disabled={!settings.data || settings.loading || !!settings.error}
-                    onClick={() => setEdit({ kind: 'product', variant: row })}>Edit</Button></TableCell>}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>}
+          : <>
+            {focusVariant && !focusShown && <p role="status" className="mb-3 text-sm text-muted-foreground">
+              {health.stockRunway.some(row => row.variantId === focusVariant)
+                ? 'That variant has a cost, so “Products missing a cost” hides it.'
+                : 'That variant is not in this list. Product settings list the variants Business Health reads from Shopify.'}
+            </p>}
+            {variants.length === 0 ? <p className="text-sm text-muted-foreground">{missingCost ? 'All listed variants have a cost.' : 'No product variants found.'}</p>
+            : <Table>
+              <TableHeader><TableRow>
+                <TableHead>Variant</TableHead><TableHead>Shopify cost</TableHead><TableHead>Fallback cost</TableHead>
+                <TableHead>Lead time</TableHead>{(canWrite || openStock) && <TableHead>Actions</TableHead>}
+              </TableRow></TableHeader>
+              <TableBody>
+                {variants.map(row => (
+                  <TableRow key={row.variantId} ref={row.variantId === focusVariant ? focusRow : undefined}
+                    aria-current={row.variantId === focusVariant || undefined} className={row.variantId === focusVariant ? 'row-flash' : undefined}>
+                    <TableCell className="font-medium">{variantName(row)}</TableCell>
+                    <TableCell>{row.unitCost ?? '—'}</TableCell><TableCell>{row.fallbackUnitCost ?? '—'}</TableCell>
+                    <TableCell>{row.leadTimeDays} days{row.variantLeadTimeDays == null ? ' (default)' : ''}</TableCell>
+                    {(canWrite || openStock) && <TableCell>
+                      {openStock && <Button size="sm" variant="ghost" aria-label={`Stock for ${variantName(row)}`}
+                        onClick={() => openStock(row.variantId)}>Stock</Button>}
+                      {canWrite && <Button size="sm" variant="ghost" aria-label={`Edit ${variantName(row)}`}
+                        disabled={!settings.data || settings.loading || !!settings.error}
+                        onClick={() => setEdit({ kind: 'product', variant: row })}>Edit</Button>}
+                    </TableCell>}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>}
+          </>}
       </Section>
       <Section title="Business Health alerts" description="Break-even checks use the latest 30 complete reporting days that have also closed in every Meta account.">
         {!settings.data && settings.loading ? <Skeleton className="h-12" />

@@ -39,12 +39,14 @@ const settings = (clientExpenses = [expense], productSettings: typeof savedProdu
   } },
 });
 
-function renderSettings(mocks: MockLink.MockedResponse[] = [settings()], canWrite = true, missingCost = false, cache?: InMemoryCache) {
+type VariantLinks = { focusVariant?: string; openStock?: (variantId: string) => void };
+
+function renderSettings(mocks: MockLink.MockedResponse[] = [settings()], canWrite = true, missingCost = false, cache?: InMemoryCache, links: VariantLinks = {}) {
   const refreshHealth = vi.fn().mockResolvedValue(undefined);
   render(
     <MockedProvider mocks={mocks} cache={cache}>
       <BusinessSettingsTab clientId={clientId} today={today} canWrite={canWrite} health={health}
-        healthLoading={false} missingCost={missingCost} setMissingCost={vi.fn()} refreshHealth={refreshHealth} />
+        healthLoading={false} missingCost={missingCost} setMissingCost={vi.fn()} refreshHealth={refreshHealth} {...links} />
     </MockedProvider>,
   );
   return refreshHealth;
@@ -206,5 +208,48 @@ describe('Business Health', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Ended')).toBeInTheDocument();
     expect(screen.getByText(endDate)).toBeInTheDocument();
+  });
+
+  describe('variant links', () => {
+    const variantId = (name: string) => health.stockRunway.find(row => `${row.productTitle} · ${row.variantTitle}` === name)!.variantId;
+    const rosehip = 'Rosehip Face Oil · Large';
+    const calendula = 'Calendula Cleansing Balm · Standard';
+
+    it('links each variant to its stock on the Inventory tab, also for analysts', async () => {
+      const openStock = vi.fn();
+      renderSettings([settings()], false, false, undefined, { openStock });
+      await screen.findByText('Shipping');
+      fireEvent.click(screen.getByRole('button', { name: `Stock for ${rosehip}` }));
+      expect(openStock).toHaveBeenCalledWith(variantId(rosehip));
+    });
+
+    it('scrolls to and highlights the variant opened from Inventory', async () => {
+      const scrollIntoView = vi.fn();
+      Element.prototype.scrollIntoView = scrollIntoView;
+      try {
+        renderSettings([settings()], true, false, undefined, { focusVariant: variantId(calendula) });
+        const row = screen.getByRole('row', { name: new RegExp(calendula) });
+        expect(row).toHaveAttribute('aria-current', 'true');
+        expect(row).toHaveClass('row-flash');
+        expect(screen.getAllByRole('row').filter(other => other.getAttribute('aria-current'))).toHaveLength(1);
+        expect(scrollIntoView).toHaveBeenCalledOnce();
+        expect(scrollIntoView.mock.contexts[0]).toBe(row);
+        expect(screen.queryByText(/That variant/)).toBeNull();
+      } finally {
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+      }
+    });
+
+    it('explains when the opened variant is hidden by the missing-cost filter or not listed', async () => {
+      const { unmount } = render(<MockedProvider mocks={[settings()]}>
+        <BusinessSettingsTab clientId={clientId} today={today} canWrite health={health} healthLoading={false}
+          missingCost setMissingCost={vi.fn()} refreshHealth={vi.fn()} focusVariant={variantId(calendula)} />
+      </MockedProvider>);
+      expect(screen.getByRole('status')).toHaveTextContent('That variant has a cost, so “Products missing a cost” hides it.');
+      unmount();
+      renderSettings([settings()], true, false, undefined, { focusVariant: 'gid://shopify/ProductVariant/unknown' });
+      expect(screen.getByRole('status')).toHaveTextContent('That variant is not in this list.');
+      expect(screen.queryByRole('row', { current: true })).toBeNull();
+    });
   });
 });

@@ -111,7 +111,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const { from, to } = useMemo(() => computeDateRange(activeRange), [activeRange]);
   const rangeDays = RANGE_DAYS[activeRange];
 
-  const updateSearch = (changes: { tab?: string; range?: string; missingCost?: boolean }) => {
+  const updateSearch = (changes: { tab?: string; range?: string; missingCost?: boolean; variant?: string | null }) => {
     const params = new URLSearchParams(window.location.search);
     if (changes.tab !== undefined) {
       if (changes.tab === 'overview') {
@@ -129,6 +129,9 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
     }
     if (changes.missingCost === true) params.set('missingCost', '1');
     if (changes.missingCost === false || (changes.tab && changes.tab !== 'business-settings')) params.delete('missingCost');
+    // A variant link opens one tab on that variant; any other tab switch drops it.
+    if (changes.variant) params.set('variant', changes.variant);
+    else if (changes.variant === null || changes.tab !== undefined) params.delete('variant');
     const qs = params.toString();
     replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
   };
@@ -350,7 +353,9 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         </TabsContent>
 
         <TabsContent value="inventory" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <InventoryTab integrations={shopifyIntegrations} />
+          <InventoryTab integrations={shopifyIntegrations} focusVariant={searchParams.get('variant')}
+            openProductSettings={(variant) => updateSearch({ tab: 'business-settings', variant })}
+            clearFocus={() => updateSearch({ variant: null })} />
         </TabsContent>
 
         <TabsContent value="ads" className="mt-0 flex min-h-0 flex-1 flex-col">
@@ -373,7 +378,8 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
           <BusinessSettingsTab key={clientId} clientId={clientId} today={today} canWrite={canDelete}
             health={businessHealth} healthLoading={businessHealthQuery.loading} missingCost={searchParams.get('missingCost') === '1'}
             setMissingCost={(missingCost) => updateSearch({ missingCost })}
-            refreshHealth={() => businessHealthQuery.refetch()} />
+            refreshHealth={() => businessHealthQuery.refetch()} focusVariant={searchParams.get('variant')}
+            openStock={(variant) => updateSearch({ tab: 'inventory', variant })} />
         </TabsContent>
 
         <TabsContent value="notes" className="mt-0 flex min-h-0 flex-1 flex-col">

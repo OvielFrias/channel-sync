@@ -1,16 +1,18 @@
 import { useState } from 'react';
 import { useQuery } from '@apollo/client/react';
+import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react';
 import { GET_SHOPIFY_INVENTORY } from '@/lib/graphql';
 import type { Integration, ShopifyInventoryItem, ShopifyInventoryPage } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { LOW_STOCK_THRESHOLD, shortAccountLabel } from './channel-utils';
 import {
-  isLowStock,
-  LOW_STOCK_THRESHOLD,
-  shortAccountLabel,
-} from './channel-utils';
+  filterInventory, hasInventoryFilters, NO_INVENTORY_FILTERS, sortInventory,
+  type InventoryFilters, type InventorySort, type InventorySortKey,
+} from './inventory-table';
 import { AccountSelector, ChannelStatusCard, EmptyPlatformPrompt } from './shared';
 
 function stockClass(quantity: number) {
@@ -19,17 +21,73 @@ function stockClass(quantity: number) {
   return 'tabular-nums';
 }
 
-function compareInventoryItems(a: ShopifyInventoryItem, b: ShopifyInventoryItem): number {
-  const aLow = isLowStock(a);
-  const bLow = isLowStock(b);
-  if (aLow && !bLow) return -1;
-  if (!aLow && bLow) return 1;
-  if (aLow && bLow) {
-    const qA = a.quantity ?? 0;
-    const qB = b.quantity ?? 0;
-    if (qA !== qB) return qA - qB;
-  }
-  return a.productTitle.localeCompare(b.productTitle);
+function SortHead({ label, sortKey, sort, onSort, align }: {
+  label: string; sortKey: InventorySortKey; sort: InventorySort; onSort: (sort: InventorySort) => void; align?: 'right';
+}) {
+  const dir = sort?.key === sortKey ? sort.dir : null;
+  // Every column starts ascending: A to Z, tracked first, lowest stock first.
+  const Icon = !dir ? ChevronsUpDown : dir === 'asc' ? ArrowUp : ArrowDown;
+  return (
+    <TableHead className={align === 'right' ? 'text-right' : undefined}
+      aria-sort={dir ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" onClick={() => onSort({ key: sortKey, dir: dir === 'asc' ? 'desc' : 'asc' })}
+        className={`inline-flex items-center gap-1 hover:text-foreground ${dir ? 'text-foreground' : ''}`}>
+        {label}
+        <Icon className="size-3" aria-hidden />
+      </button>
+    </TableHead>
+  );
+}
+
+function itemName(item: ShopifyInventoryItem) {
+  return item.variantTitle && item.variantTitle !== 'Default Title' ? `${item.productTitle} · ${item.variantTitle}` : item.productTitle;
+}
+
+/** Links between this tab and Business settings, both keyed by the Shopify variant GID. */
+interface VariantLinks {
+  /** Variant opened from Product settings: the table shows only that row until cleared. */
+  focusVariant?: string | null;
+  openProductSettings?: (variantId: string) => void;
+  clearFocus?: () => void;
+}
+
+function InventoryFilterBar({ filters, onChange, shown, total }: {
+  filters: InventoryFilters; onChange: (filters: InventoryFilters) => void; shown: number; total: number;
+}) {
+  const set = (patch: Partial<InventoryFilters>) => onChange({ ...filters, ...patch });
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Input
+        type="search"
+        placeholder="Search product or SKU…"
+        aria-label="Search product or SKU"
+        value={filters.search}
+        onChange={(e) => set({ search: e.target.value })}
+        className="h-8 w-48 text-xs sm:w-60"
+      />
+      <Select aria-label="Filter by stock status" value={filters.stock} className="h-8 w-40 py-1 text-xs"
+        onChange={(e) => set({ stock: e.target.value as InventoryFilters['stock'] })}>
+        <option value="all">All stock levels</option>
+        <option value="out">Out of stock</option>
+        <option value="low">Low stock (1–{LOW_STOCK_THRESHOLD})</option>
+        <option value="in">In stock</option>
+      </Select>
+      <Select aria-label="Filter by tracking" value={filters.tracking} className="h-8 w-36 py-1 text-xs"
+        onChange={(e) => set({ tracking: e.target.value as InventoryFilters['tracking'] })}>
+        <option value="all">Tracked or not</option>
+        <option value="tracked">Tracked</option>
+        <option value="untracked">Not tracked</option>
+      </Select>
+      <span className="text-xs text-muted-foreground">
+        {shown === total ? `${total} variants` : `${shown} of ${total} variants`}
+      </span>
+      {hasInventoryFilters(filters) && (
+        <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => onChange(NO_INVENTORY_FILTERS)}>
+          Clear filters
+        </Button>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -39,14 +97,19 @@ function compareInventoryItems(a: ShopifyInventoryItem, b: ShopifyInventoryItem)
 function InventoryStoreView({
   integration,
   accountSelector,
-}: {
+  otherStores,
+  focusVariant,
+  openProductSettings,
+  clearFocus,
+}: VariantLinks & {
   integration: Integration;
   accountSelector?: React.ReactNode;
+  otherStores: boolean;
 }) {
   const connected = integration.connectionStatus === 'connected';
 
-  const [search, setSearch] = useState('');
-  const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [filters, setFilters] = useState(NO_INVENTORY_FILTERS);
+  const [sort, setSort] = useState<InventorySort>(null);
   const [extraItems, setExtraItems] = useState<ShopifyInventoryItem[]>([]);
   const [currentCursor, setCurrentCursor] = useState<string | null | undefined>(undefined);
   const [moreLoading, setMoreLoading] = useState(false);
@@ -95,21 +158,22 @@ function InventoryStoreView({
   const baseItems = data?.shopifyInventory?.items ?? [];
   const rawItems = [...baseItems, ...extraItems];
 
-  let items = [...rawItems].sort(compareInventoryItems);
+  // A variant opened from Product settings replaces the filters; changing a filter shows the full list again.
+  const items = focusVariant
+    ? rawItems.filter((item) => item.variantId === focusVariant)
+    : sortInventory(filterInventory(rawItems, filters), sort);
+  const changeFilters = (next: InventoryFilters) => {
+    setFilters(next);
+    if (focusVariant) clearFocus?.();
+  };
+  const head = { sort, onSort: setSort };
+  const columns = openProductSettings ? 5 : 4;
 
-  if (lowStockOnly) {
-    items = items.filter(isLowStock);
-  }
-
-  if (search.trim()) {
-    const q = search.trim().toLowerCase();
-    items = items.filter(
-      (item) =>
-        item.productTitle.toLowerCase().includes(q) ||
-        (item.variantTitle && item.variantTitle.toLowerCase().includes(q)) ||
-        (item.sku && item.sku.toLowerCase().includes(q)),
-    );
-  }
+  const loadMoreButton = (
+    <Button variant="outline" size="sm" onClick={handleLoadMore} disabled={loading || moreLoading}>
+      {moreLoading ? 'Loading…' : 'Load more'}
+    </Button>
+  );
 
   return (
     <div className="space-y-4">
@@ -119,25 +183,22 @@ function InventoryStoreView({
           <div className="flex flex-wrap items-center gap-2">{accountSelector}</div>
 
           {connected && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                type="search"
-                placeholder="Search product or SKU…"
-                aria-label="Search product or SKU"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="h-8 w-48 text-xs sm:w-60"
-              />
-              <Button
-                size="sm"
-                variant={lowStockOnly ? 'default' : 'outline'}
-                onClick={() => setLowStockOnly(!lowStockOnly)}
-                className="h-8 text-xs shrink-0"
-              >
-                Low stock
-              </Button>
-            </div>
+            <InventoryFilterBar filters={filters} onChange={changeFilters} shown={items.length} total={rawItems.length} />
           )}
+        </div>
+      )}
+
+      {focusVariant && connected && rawItems.length > 0 && (
+        <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
+          <span>
+            {items.length > 0
+              ? 'Showing 1 variant from Product settings.'
+              : nextCursor
+                ? 'That variant is not in the products loaded so far.'
+                : `That variant was not found in this store.${otherStores ? ' It may belong to another store.' : ''}`}
+          </span>
+          {items.length === 0 && nextCursor && loadMoreButton}
+          <Button variant="ghost" size="sm" onClick={() => clearFocus?.()}>Show all</Button>
         </div>
       )}
 
@@ -171,29 +232,33 @@ function InventoryStoreView({
             <Table className="[&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
               <TableHeader className="sticky top-0 bg-background z-10 shadow-xs">
                 <TableRow>
-                  <TableHead>Product</TableHead>
-                  <TableHead>Tracked</TableHead>
-                  <TableHead className="text-right">In stock</TableHead>
+                  <SortHead label="Product" sortKey="product" {...head} />
+                  <SortHead label="SKU" sortKey="sku" {...head} />
+                  <SortHead label="Tracked" sortKey="tracked" {...head} />
+                  <SortHead label="In stock" sortKey="quantity" align="right" {...head} />
+                  {openProductSettings && <TableHead><span className="sr-only">Links</span></TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {items.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={3} className="py-6 text-center text-sm text-muted-foreground">
-                      No matching products found.
+                    <TableCell colSpan={columns} className="py-6 text-center text-sm text-muted-foreground">
+                      {focusVariant ? 'That variant is not loaded.' : 'No matching products found.'}
                     </TableCell>
                   </TableRow>
                 ) : (
                   items.map((item) => (
-                    <TableRow key={item.variantId}>
+                    <TableRow key={item.variantId} aria-current={item.variantId === focusVariant || undefined}
+                      className={item.variantId === focusVariant ? 'row-flash' : undefined}>
                       <TableCell className="font-medium">
                         {item.productTitle}
-                        {(item.variantTitle || item.sku) && (
+                        {item.variantTitle && item.variantTitle !== 'Default Title' && (
                           <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
-                            {[item.variantTitle, item.sku].filter(Boolean).join(' · ')}
+                            {item.variantTitle}
                           </span>
                         )}
                       </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">{item.sku || '—'}</TableCell>
                       <TableCell className="text-xs text-muted-foreground">
                         {item.tracked ? 'Tracked' : 'Not tracked'}
                       </TableCell>
@@ -206,6 +271,15 @@ function InventoryStoreView({
                           <span className={stockClass(item.quantity)}>{item.quantity}</span>
                         )}
                       </TableCell>
+                      {openProductSettings && (
+                        <TableCell className="text-right">
+                          <Button variant="link" size="sm" className="h-auto p-0 text-xs"
+                            aria-label={`Cost & lead time for ${itemName(item)}`}
+                            onClick={() => openProductSettings(item.variantId)}>
+                            Cost & lead time
+                          </Button>
+                        </TableCell>
+                      )}
                     </TableRow>
                   ))
                 )}
@@ -214,15 +288,11 @@ function InventoryStoreView({
           </div>
 
           {nextCursor && (
-            <div className="pt-2 text-center">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleLoadMore}
-                disabled={loading || moreLoading}
-              >
-                {moreLoading ? 'Loading…' : 'Load more'}
-              </Button>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              {loadMoreButton}
+              <span className="text-xs text-muted-foreground">
+                More products are not loaded yet. Sorting and filters cover only the {rawItems.length} loaded variants.
+              </span>
             </div>
           )}
         </div>
@@ -233,10 +303,10 @@ function InventoryStoreView({
 
 /**
  * InventoryTab: Live Shopify stock per store.
- * Supports low-stock-first ordering, low-stock filter toggle,
- * search by product or SKU, and cursor pagination.
+ * Sortable columns (low stock first by default), stock and tracking filters,
+ * search by product or SKU, cursor pagination, and links to Product settings.
  */
-export function InventoryTab({ integrations }: { integrations: Integration[] }) {
+export function InventoryTab({ integrations, ...links }: VariantLinks & { integrations: Integration[] }) {
   const shopifyIntegrations = integrations.filter((i) => i.platform === 'shopify');
 
   // Multi-account selection: per-store only, no "All"
@@ -271,6 +341,8 @@ export function InventoryTab({ integrations }: { integrations: Integration[] }) 
       key={selectedIntegration.id}
       integration={selectedIntegration}
       accountSelector={accountSelector}
+      otherStores={shopifyIntegrations.length > 1}
+      {...links}
     />
   );
 }

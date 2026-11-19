@@ -194,6 +194,16 @@
   100% { background-position: -200% 0; }
 }
 
+/* Brief highlight on a table row opened from a link on another tab. */
+@utility row-flash {
+  animation: row-flash 2.5s ease-out;
+}
+
+@keyframes row-flash {
+  0%, 40% { background-color: color-mix(in oklab, var(--accent-blue) 15%, transparent); }
+  100% { background-color: transparent; }
+}
+
 /* Native range inputs with accent-color paint past the track on Chromium; these
    rules keep the fill inside the track and the thumb inside the card. Fill and
    thumb use the primary colour, the track remainder the border colour. */
