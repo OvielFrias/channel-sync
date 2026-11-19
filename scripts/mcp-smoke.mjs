@@ -2,8 +2,9 @@
 // .github/workflows/mcp.yml. The backend must allow signup, so not NODE_ENV=production.
 //   node scripts/mcp-smoke.mjs [http://127.0.0.1:8000/mcp] [http://127.0.0.1:4000]
 // The MCP URL must be the backend's MCP_PUBLIC_URL. Checks that /mcp refuses no token and an app
-// login token, signs in the way Claude does (register, PKCE, consent, completion in the browser that
-// started it, token), then checks initialize,
+// login token, checks that a completion URL opened without the consent cookie ends its sign-in, signs in
+// the way Claude does (register, PKCE, consent, completion in the browser that started it, token), then
+// checks initialize,
 // the tool list, the two prompts (prompts/list and prompts/get), execute calls through to the backend (including `me`, which proves the token
 // reached it), the ListClients and TagEmails tools, that a field off the backend's allowlist is refused,
 // that execute refuses a mutation written by hand, even tagEmailActivities, which the backend allows,
@@ -84,24 +85,33 @@ const registered = await fetch(backend + '/oauth/register', {
 assert.equal(registered.status, 201, `register: HTTP ${registered.status}`);
 const { client_id } = await registered.json();
 const verifier = randomBytes(32).toString('base64url');
-const authorize = await fetch(backend + '/oauth/authorize?' + new URLSearchParams({
-  response_type: 'code', client_id, redirect_uri: CALLBACK, state: 'smoke', resource: url, scope: 'mcp',
-  code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-}), { redirect: 'manual' });
-assert.equal(authorize.status, 302, `authorize: HTTP ${authorize.status}`);
-const requestId = new URL(authorize.headers.get('location')).searchParams.get('request');
-assert.ok(requestId, 'authorize did not send the browser to the consent page');
-// The consent cookie: only the browser that started the sign-in can complete it.
-const browserCookie = authorize.headers.get('set-cookie')?.split(';')[0];
-assert.ok(browserCookie, 'authorize did not set the consent cookie');
-const { consentToken } = (await graphql('query($id: ID!) { oauthAuthorizationRequest(id: $id) { consentToken } }', { id: requestId }, appToken))
-  .oauthAuthorizationRequest;
-const completion = (await graphql('mutation($id: ID!, $token: String!) { approveOAuthAuthorization(id: $id, consentToken: $token) }',
-  { id: requestId, token: consentToken }, appToken)).approveOAuthAuthorization;
-const completeIn = cookie => fetch(completion, { redirect: 'manual', headers: cookie ? { cookie } : {} });
-const elsewhere = await completeIn();
+/** Starts a sign-in in a new browser and approves it as the user: the completion URL and that browser's cookie. */
+async function approvedSignIn() {
+  const authorize = await fetch(backend + '/oauth/authorize?' + new URLSearchParams({
+    response_type: 'code', client_id, redirect_uri: CALLBACK, state: 'smoke', resource: url, scope: 'mcp',
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+  }), { redirect: 'manual' });
+  assert.equal(authorize.status, 302, `authorize: HTTP ${authorize.status}`);
+  const requestId = new URL(authorize.headers.get('location')).searchParams.get('request');
+  assert.ok(requestId, 'authorize did not send the browser to the consent page');
+  // The consent cookie: only the browser that started the sign-in can complete it.
+  const cookie = authorize.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie, 'authorize did not set the consent cookie');
+  const { consentToken } = (await graphql('query($id: ID!) { oauthAuthorizationRequest(id: $id) { consentToken } }', { id: requestId }, appToken))
+    .oauthAuthorizationRequest;
+  const completion = (await graphql('mutation($id: ID!, $token: String!) { approveOAuthAuthorization(id: $id, consentToken: $token) }',
+    { id: requestId, token: consentToken }, appToken)).approveOAuthAuthorization;
+  return { completion, cookie };
+}
+const completeIn = (completion, cookie) => fetch(completion, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+// A completion URL opened without the cookie ends its sign-in, so the browser with the cookie cannot finish it after.
+const leaked = await approvedSignIn();
+const elsewhere = await completeIn(leaked.completion);
 assert.equal(elsewhere.status, 403, `completion without the consent cookie: HTTP ${elsewhere.status}`);
-const completed = await completeIn(browserCookie);
+const afterLeak = await completeIn(leaked.completion, leaked.cookie);
+assert.equal(afterLeak.status, 403, `completion with the cookie after a cookie-less attempt: HTTP ${afterLeak.status}`);
+const signIn = await approvedSignIn();
+const completed = await completeIn(signIn.completion, signIn.cookie);
 assert.equal(completed.status, 302, `completion: HTTP ${completed.status}`);
 const back = new URL(completed.headers.get('location'));
 assert.equal(back.origin + back.pathname, CALLBACK, 'completion did not send the browser back to Claude');

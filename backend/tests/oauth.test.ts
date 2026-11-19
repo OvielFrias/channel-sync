@@ -506,7 +506,7 @@ async function assertNotFinished(response: Response, name: string) {
   assert.equal(response.headers.get('referrer-policy'), 'no-referrer', name);
   assert.match(response.headers.get('content-security-policy')!, /frame-ancestors 'none'/, name);
   assert.equal(response.headers.get('set-cookie'), null, name);
-  assert.match(await response.text(), /could not be finished in this browser/, name);
+  assert.match(await response.text(), /could not be finished in this browser.*Do not send this page's address to anyone; start connecting again from Claude/, name);
 }
 
 test('a consent link sent to someone else gets them an error page, and the sender no code', async () => {
@@ -516,23 +516,13 @@ test('a consent link sent to someone else gets them an error page, and the sende
   const id = await requestId(clientId, challenge);
   const attacker = browsers.get(id)!;
   const completion = await allow(id);
-  const wrongCookie = attacker.slice(0, attacker.indexOf('=') + 1) + keep(randomBytes(32).toString('base64url'));
-  const otherRequest = await requestId(clientId, challenge);
-  const otherCookie = browsers.get(otherRequest)!.replace(`mcp_consent_${otherRequest}=`, `mcp_consent_${id}=`);
   const withoutApproval = new URL(completion);
   withoutApproval.searchParams.delete('approval');
   const wrongApproval = new URL(completion);
   wrongApproval.searchParams.set('approval', keep(randomBytes(32).toString('base64url')));
-  for (const [name, url, cookie] of [
-    // Alice's browser has the completion URL but not the cookie.
-    ['no cookie', completion, undefined],
-    ['wrong cookie', completion, wrongCookie],
-    ["another request's cookie", completion, otherCookie],
-    // The attacker's browser has the cookie but not the approval's secret.
-    ['no approval secret', withoutApproval, attacker],
-    ['wrong approval secret', wrongApproval, attacker],
-  ] as const) {
-    await assertNotFinished(await complete(url, cookie), name);
+  // The attacker's browser has the cookie but not the approval's secret, which leaves the request as it was.
+  for (const [name, url] of [['no approval secret', withoutApproval], ['wrong approval secret', wrongApproval]] as const) {
+    await assertNotFinished(await complete(url, attacker), name);
   }
   const row = await prisma.oAuthCode.findUniqueOrThrow({ where: { id } });
   assert.deepEqual([row.codeHash, row.userId], [null, 'alice']);
@@ -542,6 +532,28 @@ test('a consent link sent to someone else gets them an error page, and the sende
   const both = await complete(completion, attacker);
   assert.equal(both.status, 302);
   keep(new URL(both.headers.get('location')!).searchParams.get('code')!);
+});
+
+test('the real completion URL opened without the right cookie ends the request, so the cookie cannot finish it later', async () => {
+  const clientId = await newClient();
+  const { challenge } = pkce();
+  const other = await requestId(clientId, challenge);
+  // Alice's browser has the completion URL but not the cookie. If the attacker later gets that URL
+  // back from her, their browser, which has the cookie, still gets no code.
+  for (const name of ['no cookie', 'wrong cookie', "another request's cookie"] as const) {
+    const id = await requestId(clientId, challenge);
+    const attacker = browsers.get(id)!;
+    const completion = await allow(id);
+    const named = `mcp_consent_${id}=`;
+    const cookie = {
+      'no cookie': undefined,
+      'wrong cookie': named + keep(randomBytes(32).toString('base64url')),
+      "another request's cookie": browsers.get(other)!.replace(`mcp_consent_${other}=`, named),
+    }[name];
+    await assertNotFinished(await complete(completion, cookie), name);
+    await assertNotFinished(await complete(completion, attacker), `${name}, then the right cookie and secret`);
+    assert.equal(await prisma.oAuthCode.findUnique({ where: { id } }), null, name);
+  }
 });
 
 test('a completion URL works once, and not before approval or after the request expires', async () => {
@@ -588,6 +600,14 @@ test('the consent cookie is HttpOnly, SameSite=Lax and lasts as long as the requ
   const mode = process.env.NODE_ENV;
   process.env.NODE_ENV = 'production';
   try {
+    // In production only the __Host- cookie counts: the unprefixed one is the wrong cookie, which ends the request.
+    const unprefixed = await call(authorizeUrl(clientId, challenge));
+    const unprefixedId = new URL(unprefixed.headers.get('location')!).searchParams.get('request')!;
+    const prefixed = unprefixed.headers.get('set-cookie')!.split(';')[0];
+    keep(prefixed.split('=')[1]);
+    const unprefixedCompletion = await allow(unprefixedId);
+    await assertNotFinished(await complete(unprefixedCompletion, prefixed.replace('__Host-', '')), 'unprefixed cookie in production');
+    await assertNotFinished(await complete(unprefixedCompletion, prefixed), 'the __Host- cookie after the unprefixed one');
     const authorized = await call(authorizeUrl(clientId, challenge));
     const production = authorized.headers.get('set-cookie')!;
     const prodId = new URL(authorized.headers.get('location')!).searchParams.get('request')!;
@@ -595,9 +615,8 @@ test('the consent cookie is HttpOnly, SameSite=Lax and lasts as long as the requ
     keep(cookie.split('=')[1]);
     assert.equal(production, `${cookie}; HttpOnly; SameSite=Lax; Max-Age=600; Secure; Path=/`);
     assert.match(cookie, new RegExp(`^__Host-mcp_consent_${prodId}=[\\w-]{43}$`));
-    // In production only the __Host- cookie counts, and clearing it repeats its attributes.
+    // Clearing the cookie repeats its attributes.
     const completion = await allow(prodId);
-    await assertNotFinished(await complete(completion, cookie.replace('__Host-', '')), 'unprefixed cookie in production');
     const completed = await complete(completion, cookie);
     assert.equal(completed.status, 302);
     keep(new URL(completed.headers.get('location')!).searchParams.get('code')!);

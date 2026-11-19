@@ -229,8 +229,8 @@ async function authorize(req: http.IncomingMessage, res: http.ServerResponse, ur
 }
 
 const NOT_FINISHED = '<!doctype html><meta charset="utf-8"><title>Sign-in not finished</title>'
-  + '<p>This sign-in could not be finished in this browser, and nothing was connected. Start connecting again '
-  + 'from Claude, and approve it in the browser that Claude opens.</p>';
+  + '<p>This sign-in could not be finished in this browser, and nothing was connected. Do not send this page\'s '
+  + 'address to anyone; start connecting again from Claude, and approve it in the browser that Claude opens.</p>';
 
 // The browser lands here after Allow on the consent page. The code is issued only if it carries the
 // cookie of the browser that started the request and the approval's one-time secret.
@@ -240,15 +240,17 @@ async function complete(req: http.IncomingMessage, res: http.ServerResponse, url
   const nonce = readCookie(req, consentCookieName(id));
   const approval = url.searchParams.get('approval') ?? '';
   const now = new Date();
-  const where = {
-    id, userId: { not: null }, codeHash: null, expiresAt: { gt: now }, browserHash: hashToken(nonce), approvalHash: hashToken(approval),
-  };
+  const approved = { id, userId: { not: null }, codeHash: null, expiresAt: { gt: now }, approvalHash: hashToken(approval) };
+  const where = { ...approved, browserHash: hashToken(nonce) };
   const request = nonce && approval ? await prisma.oAuthCode.findFirst({ where }) : null;
   const code = randomBytes(32).toString('base64url');
   const issued = request && await prisma.oAuthCode.updateMany({
     where, data: { codeHash: hashToken(code), expiresAt: new Date(now.getTime() + CODE_TTL_MS) },
   });
   if (!request || issued?.count !== 1) {
+    // The real secret without this browser's cookie means the completion URL left the browser that
+    // started the request. End the request, so whoever does hold the cookie cannot finish it with that URL.
+    if (approval) await prisma.oAuthCode.deleteMany({ where: approved });
     res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8', ...PAGE_HEADERS }).end(NOT_FINISHED);
     return;
   }
