@@ -9,7 +9,7 @@ import type { InvestigationFocus } from '@/lib/investigations';
 import { useStoredState } from '@/lib/stored-state';
 import { Button } from '@/components/ui/button';
 
-const TILES = ['Revenue', 'Ad spend', 'MER', 'Blended CPA', 'Orders', 'AOV'] as const;
+const TILES = ['Revenue', 'Ad spend', 'MER', 'Blended CPA', 'Orders', 'AOV', 'Email revenue', 'Email orders'] as const;
 
 /** The saved tile choice: known labels only, in strip order, never empty. */
 function parseTiles(stored: unknown): string[] {
@@ -50,6 +50,8 @@ export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: Kp
   const cpaDelta = calcDelta(totals.blendedCpa, previousTotals?.blendedCpa);
   const ordersDelta = calcDelta(totals.orders, previousTotals?.orders);
   const aovDelta = calcDelta(totals.aov, previousTotals?.aov);
+  const emailRevenueDelta = calcDelta(totals.emailRevenue, previousTotals?.emailRevenue);
+  const emailOrdersDelta = calcDelta(totals.emailOrders, previousTotals?.emailOrders);
 
   const items: StatStripItem[] = [
     {
@@ -136,6 +138,19 @@ export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: Kp
       ),
       hint: hasShopify && aovDelta != null ? <Delta delta={aovDelta} type="normal" /> : undefined,
     },
+    // Email tiles exist only for clients with an email account; days the provider has not reported stay "—".
+    ...(overview.hasEmail ? [
+      {
+        label: 'Email revenue',
+        value: totals.emailRevenue != null ? formatCurrency(totals.emailRevenue) : '—',
+        hint: emailRevenueDelta != null ? <Delta delta={emailRevenueDelta} type="normal" /> : undefined,
+      },
+      {
+        label: 'Email orders',
+        value: totals.emailOrders != null ? totals.emailOrders.toLocaleString() : '—',
+        hint: emailOrdersDelta != null ? <Delta delta={emailOrdersDelta} type="normal" /> : undefined,
+      },
+    ] : []),
   ];
 
   // An investigation keeps its highlighted tile on screen, whatever was hidden.
@@ -157,7 +172,7 @@ export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: Kp
         <DropdownMenu.Portal>
           <DropdownMenu.Content align="end" sideOffset={4} className="z-50 min-w-44 rounded-md border bg-background p-1 shadow-md">
             <DropdownMenu.Label className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Show in summary</DropdownMenu.Label>
-            {TILES.map((tile) => (
+            {items.map(({ label: tile }) => (
               <DropdownMenu.CheckboxItem
                 key={tile}
                 checked={tiles.includes(tile)}
