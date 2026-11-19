@@ -67,7 +67,7 @@ describe('presentation mode', () => {
     expect(QUERY_DOCUMENTS.length).toBeGreaterThan(10);
     const missing = QUERY_DOCUMENTS.flatMap(([name, doc]) =>
       topLevelFields(doc)
-        .filter((field) => field !== 'me' && !FIXTURES[field])
+        .filter((field) => !FIXTURES[field])
         .map((field) => `${name}.${field}`),
     );
     expect(missing).toEqual([]);
@@ -165,6 +165,13 @@ describe('presentation mode', () => {
     expect(result.data.me).toEqual({ id: 'demo-presenter', email: 'presenter@example.com', role: 'ADMIN' });
     await run(documents.LOGIN, { email: 'a', password: 'b' }, true);
     expect(forwarded).toHaveLength(1);
+  });
+
+  it('answers a query mixing session and sample data locally', async () => {
+    const result = await run('query { me { id } clients { id } }', {}, true);
+    expect(result.data.me).toBeNull();
+    expect(result.data.clients).toHaveLength(demoClients.length);
+    expect(forwarded).toHaveLength(0);
   });
 });
 

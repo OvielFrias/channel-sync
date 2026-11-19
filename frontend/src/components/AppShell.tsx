@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useMutation } from '@apollo/client/react';
+import { useMutation, useQuery } from '@apollo/client/react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -13,8 +13,9 @@ import {
   Sun,
   UserRound,
 } from 'lucide-react';
-import { GET_ONBOARDING_STATE, SEED_DEMO_DATA, UPDATE_ONBOARDING } from '@/lib/graphql';
+import { GET_ONBOARDING_STATE, SEED_DEMO_DATA } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
+import { useDemoMode } from '@/context/DemoModeContext';
 import { useOrganization } from '@/context/OrganizationContext';
 import {
   DEVELOPER_NAV_ITEM,
@@ -26,6 +27,7 @@ import {
 } from '@/lib/routes';
 import { replaceNavigate, useRoute } from '@/lib/router';
 import { useClientsHealth } from '@/lib/use-clients-health';
+import { useUpdateOnboarding } from '@/lib/use-update-onboarding';
 import { cn } from '@/lib/utils';
 import { AuthDialog } from '@/components/AuthModal';
 import { NotificationCenter } from '@/components/NotificationCenter';
@@ -158,10 +160,13 @@ interface AccountRowProps {
   onSwitchAccount: () => void;
 }
 
-function AccountRow({ onSwitchAccount }: AccountRowProps) {
+function AccountRow({ onSwitchAccount, onRestarted }: AccountRowProps & { onRestarted?: () => void }) {
   const { user, isLoggedIn } = useAuth();
+  const { on: presenting } = useDemoMode();
   const [seedDemo, { loading: seeding }] = useMutation(SEED_DEMO_DATA);
-  const [updateOnboarding] = useMutation(UPDATE_ONBOARDING);
+  const [updateOnboarding, restart] = useUpdateOnboarding();
+  const { data } = useQuery(GET_ONBOARDING_STATE, { skip: !isLoggedIn || presenting });
+  const onboarding = data?.onboardingState;
 
   if (!isLoggedIn) {
     return (
@@ -194,19 +199,22 @@ function AccountRow({ onSwitchAccount }: AccountRowProps) {
           {seeding ? 'Seeding…' : 'Seed demo data'}
         </Button>
       )}
-      {isLoggedIn && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="w-full justify-start text-muted-foreground"
-          onClick={() => void updateOnboarding({
-            variables: { restart: true },
-            refetchQueries: [GET_ONBOARDING_STATE],
-          })}
-        >
-          <RotateCcw className="size-4" />
-          Restart getting started
-        </Button>
+      {!presenting && (onboarding?.dismissedAt || onboarding?.completedAt) && (
+        <>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start text-muted-foreground"
+            disabled={restart.loading}
+            onClick={() => {
+              void updateOnboarding({ variables: { restart: true } }).then(() => onRestarted?.(), () => {});
+            }}
+          >
+            <RotateCcw className="size-4" />
+            Restart getting started
+          </Button>
+          {restart.error && <p role="alert" className="text-xs text-destructive">Couldn’t restart the tutorial. Try again.</p>}
+        </>
       )}
     </div>
   );
@@ -427,7 +435,7 @@ function MoreSheet({ onSwitchAccount }: AccountRowProps) {
             </Link>
           )}
         </div>
-        <AccountRow onSwitchAccount={onSwitchAccount} />
+        <AccountRow onSwitchAccount={onSwitchAccount} onRestarted={() => setOpen(false)} />
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
             <ThemeToggle />
