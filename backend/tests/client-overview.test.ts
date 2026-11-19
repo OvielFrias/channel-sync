@@ -105,17 +105,18 @@ async function insertMetric(m: {
 const CLIENTS_OVERVIEW_QUERY = `query($from: String!, $to: String!) {
   clientsOverview(from: $from, to: $to) {
     clientId currency mixedCurrency isMock hasShopify hasMeta lastDataAt
-    totals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate }
-    previousTotals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate }
+    totals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate emailRevenue emailOrders }
+    previousTotals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate emailRevenue emailOrders }
   }
 }`;
 
 const OVERVIEW_QUERY = `query($clientId: ID!, $from: String!, $to: String!) {
   clientOverview(clientId: $clientId, from: $from, to: $to) {
-    clientId from to currency mixedCurrency isMock hasShopify hasMeta
-    days { date spend metaRevenue metaConversions impressions clicks revenue orders sessions }
-    totals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate }
-    previousTotals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate }
+    clientId from to currency mixedCurrency isMock hasShopify hasMeta hasEmail
+    days { date spend metaRevenue metaConversions impressions clicks revenue orders sessions emailRevenue emailOrders emailSends }
+    emailCampaigns { date name activityId }
+    totals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate emailRevenue emailOrders }
+    previousTotals { spend revenue orders metaRevenue metaConversions impressions clicks sessions mer blendedCpa aov metaRoas ctr cpm conversionRate emailRevenue emailOrders }
     channels { integrationId platform sourceAccountId spend revenue orders lastDataAt }
   }
 }`;
@@ -628,4 +629,104 @@ test('clientsOverview validation: rejects non-YYYY-MM-DD dates, inverted ranges,
   const tooLong = await request(CLIENTS_OVERVIEW_QUERY, 'owner-a', { from: '2025-01-01', to: '2026-02-01' });
   denied(tooLong);
   assert.equal(tooLong.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+});
+
+test('email: per-day totals, campaign sends in the reporting timezone, and totals; null without email', async () => {
+  await prisma.user.create({ data: { id: 'owner-email', email: 'owner-email@example.test', passwordHash: 'x' } });
+  await prisma.organization.create({ data: { id: 'org-email', name: 'Org Email' } });
+  await prisma.organizationMembership.create({ data: { userId: 'owner-email', organizationId: 'org-email', role: 'OWNER' } });
+  await prisma.client.createMany({ data: [
+    { id: 'client-email', organizationId: 'org-email', name: 'Client Email', reportingTimezone: 'America/Los_Angeles' },
+    { id: 'client-email-eur', organizationId: 'org-email', name: 'Client Email EUR', reportingTimezone: 'UTC' },
+  ] });
+  await prisma.integration.createMany({ data: [
+    { id: 'klaviyo-e', clientId: 'client-email', platform: 'klaviyo', sourceAccountId: 'kl-e', sourceTimezone: 'America/New_York', currency: 'USD', enabled: true },
+    { id: 'omnisend-e', clientId: 'client-email', platform: 'omnisend', sourceAccountId: 'om-e', sourceTimezone: 'UTC', currency: 'USD', enabled: true },
+    { id: 'klaviyo-off', clientId: 'client-email', platform: 'klaviyo', sourceAccountId: 'kl-off', sourceTimezone: 'UTC', currency: 'USD', enabled: false },
+    { id: 'klaviyo-eur', clientId: 'client-email-eur', platform: 'klaviyo', sourceAccountId: 'kl-eur', sourceTimezone: 'UTC', currency: 'EUR', enabled: true },
+  ] });
+  const emailDay = (integrationId: string, metricKey: string, day: string, value: bigint,
+    extra: { currency?: string; attributionKey?: string; isMock?: boolean } = {}) => insertMetric({
+    integrationId, metricKey, sourceKey: 'day:' + day, periodStart: day + 'T04:00:00Z', valueScaled: value * 1_000_000n / 10n,
+    attributionKey: extra.attributionKey ?? 'total', currency: extra.currency ?? (metricKey === 'email_revenue' ? 'USD' : ''),
+    isMock: extra.isMock,
+  });
+  // Values are tenths: 1005n is 100.5.
+  await emailDay('klaviyo-e', 'email_revenue', '2026-07-01', 1005n);
+  await emailDay('klaviyo-e', 'email_orders', '2026-07-01', 30n);
+  await emailDay('omnisend-e', 'email_revenue', '2026-07-01', 200n);
+  await emailDay('omnisend-e', 'email_orders', '2026-07-01', 10n);
+  // A reported zero day stays 0, not null.
+  await emailDay('klaviyo-e', 'email_revenue', '2026-07-02', 0n);
+  await emailDay('klaviyo-e', 'email_orders', '2026-07-02', 0n);
+  // Skipped: mock rows, rows in a former account currency, per-campaign rows, and disabled integrations.
+  await emailDay('klaviyo-e', 'email_revenue', '2026-07-02', 5000n, { isMock: true });
+  await emailDay('klaviyo-e', 'email_revenue', '2026-07-03', 9990n, { currency: 'EUR' });
+  await emailDay('klaviyo-e', 'email_revenue', '2026-07-01', 7770n, { attributionKey: 'campaign:abc' });
+  await emailDay('klaviyo-off', 'email_revenue', '2026-07-01', 10000n);
+  // Previous window.
+  await emailDay('klaviyo-e', 'email_revenue', '2026-06-29', 400n);
+  await emailDay('klaviyo-e', 'email_orders', '2026-06-29', 20n);
+  await emailDay('klaviyo-eur', 'email_revenue', '2026-07-01', 500n, { currency: 'EUR' });
+
+  await prisma.emailActivity.createMany({ data: [
+    { id: 'send-1', integrationId: 'klaviyo-e', kind: 'campaign', sourceId: 'c1', name: 'Summer launch', sentAt: new Date('2026-07-01T16:00:00Z') },
+    // 22:30 on July 1 in Los Angeles, though July 2 in UTC.
+    { id: 'send-2', integrationId: 'omnisend-e', kind: 'campaign', sourceId: 'c2', name: 'Late night', sentAt: new Date('2026-07-02T05:30:00Z') },
+    { id: 'send-3', integrationId: 'klaviyo-e', kind: 'campaign', sourceId: 'c3', name: null, sentAt: new Date('2026-07-04T03:00:00Z') },
+    { id: 'flow-1', integrationId: 'klaviyo-e', kind: 'automation', sourceId: 'a1', name: 'Welcome', sentAt: new Date('2026-07-02T12:00:00Z') },
+    { id: 'draft-1', integrationId: 'klaviyo-e', kind: 'campaign', sourceId: 'c4', name: 'Draft', sentAt: null },
+    // 23:00 on June 30 in Los Angeles: before the range.
+    { id: 'early-1', integrationId: 'klaviyo-e', kind: 'campaign', sourceId: 'c5', name: 'Early', sentAt: new Date('2026-07-01T06:00:00Z') },
+    { id: 'off-1', integrationId: 'klaviyo-off', kind: 'campaign', sourceId: 'c6', name: 'Disabled', sentAt: new Date('2026-07-02T18:00:00Z') },
+  ] });
+
+  const range = { from: '2026-07-01', to: '2026-07-03' };
+  const result = await request(OVERVIEW_QUERY, 'owner-email', { clientId: 'client-email', ...range });
+  noErrors(result);
+  const data = result.data?.clientOverview as Record<string, any>;
+  assert.equal(data.hasEmail, true);
+  assert.equal(data.currency, 'USD');
+  assert.equal(data.mixedCurrency, false);
+  assert.deepEqual(data.days.map((d: any) => [d.date, d.emailRevenue, d.emailOrders, d.emailSends]), [
+    ['2026-07-01', 120.5, 4, 2],
+    ['2026-07-02', 0, 0, 0],
+    ['2026-07-03', null, null, 1],
+  ]);
+  assert.deepEqual(data.emailCampaigns, [
+    { date: '2026-07-01', name: 'Summer launch', activityId: 'send-1' },
+    { date: '2026-07-01', name: 'Late night', activityId: 'send-2' },
+    { date: '2026-07-03', name: null, activityId: 'send-3' },
+  ]);
+  assert.equal(data.totals.emailRevenue, 120.5);
+  assert.equal(data.totals.emailOrders, 4);
+  assert.equal(data.previousTotals.emailRevenue, 40);
+  assert.equal(data.previousTotals.emailOrders, 2);
+  // Email integrations add no spend or Shopify revenue.
+  assert.equal(data.totals.spend, 0);
+  assert.equal(data.totals.revenue, 0);
+
+  const summaries = await request(CLIENTS_OVERVIEW_QUERY, 'owner-email', range);
+  noErrors(summaries);
+  const list = summaries.data?.clientsOverview as Array<Record<string, any>>;
+  const summary = list.find(s => s.clientId === 'client-email');
+  assert.deepEqual(summary?.totals, data.totals);
+  assert.deepEqual(summary?.previousTotals, data.previousTotals);
+  const eur = list.find(s => s.clientId === 'client-email-eur');
+  assert.equal(eur?.currency, 'EUR');
+  assert.equal(eur?.mixedCurrency, false);
+  assert.equal(eur?.totals.emailRevenue, 50);
+
+  const noEmail = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', ...range });
+  noErrors(noEmail);
+  const plain = noEmail.data?.clientOverview as Record<string, any>;
+  assert.equal(plain.hasEmail, false);
+  assert.deepEqual(plain.emailCampaigns, []);
+  for (const day of plain.days) {
+    assert.equal(day.emailRevenue, null);
+    assert.equal(day.emailOrders, null);
+    assert.equal(day.emailSends, null);
+  }
+  assert.equal(plain.totals.emailRevenue, null);
+  assert.equal(plain.previousTotals.emailOrders, null);
 });

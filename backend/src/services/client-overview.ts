@@ -4,6 +4,7 @@ import { decimalText } from '../shopify-resolvers.js';
 import { addDays, localMidnightInstant, storeDate } from './shopify-daily.js';
 
 import { isBusinessHealthSnapshotStale } from './client-business-health.js';
+import { emailPlatforms } from './email-platforms.js';
 import { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
 export { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
 
@@ -39,6 +40,11 @@ export interface ClientOverviewDay {
   revenue: number;
   orders: number;
   sessions: number | null;
+  // Null when the client has no email integration or the vendor stored no row for the day.
+  emailRevenue: number | null;
+  emailOrders: number | null;
+  // Campaigns sent that day in the reporting timezone; null without an email integration.
+  emailSends: number | null;
 }
 
 export interface ClientOverviewTotals {
@@ -57,6 +63,22 @@ export interface ClientOverviewTotals {
   ctr: number | null;
   cpm: number | null;
   conversionRate: number | null;
+  emailRevenue: number | null;
+  emailOrders: number | null;
+}
+
+/** A campaign send inside the overview range, dated in the client's reporting timezone. */
+export interface OverviewEmailSend {
+  date: string;
+  name: string | null;
+  activityId: string;
+}
+
+export interface EmailSendRow {
+  id: string;
+  integrationId: string;
+  name: string | null;
+  sentAt: Date;
 }
 
 export interface ClientChannelSummary {
@@ -78,7 +100,9 @@ export interface ClientOverviewResult {
   isMock: boolean;
   hasShopify: boolean;
   hasMeta: boolean;
+  hasEmail: boolean;
   days: ClientOverviewDay[];
+  emailCampaigns: OverviewEmailSend[];
   totals: ClientOverviewTotals;
   previousTotals: ClientOverviewTotals;
   channels: ClientChannelSummary[];
@@ -109,6 +133,10 @@ export function toClientOverviewSummary(overview: ClientOverviewResult): ClientO
     previousTotals: overview.previousTotals,
     lastDataAt: overview.lastDataAt,
   };
+}
+
+function isEmailPlatform(platform: string): boolean {
+  return (emailPlatforms as readonly string[]).includes(platform);
 }
 
 export function cleanNum(n: number): number {
@@ -164,6 +192,8 @@ export function computeTotals(days: ClientOverviewDay[]): ClientOverviewTotals {
   let clicks = 0;
   let hasSessions = false;
   let totalSessions = 0;
+  let emailRevenue: number | null = null;
+  let emailOrders: number | null = null;
 
   for (const day of days) {
     spend += day.spend;
@@ -177,6 +207,8 @@ export function computeTotals(days: ClientOverviewDay[]): ClientOverviewTotals {
       hasSessions = true;
       totalSessions += day.sessions;
     }
+    if (day.emailRevenue !== null) emailRevenue = (emailRevenue ?? 0) + day.emailRevenue;
+    if (day.emailOrders !== null) emailOrders = (emailOrders ?? 0) + day.emailOrders;
   }
 
   spend = cleanNum(spend);
@@ -212,6 +244,8 @@ export function computeTotals(days: ClientOverviewDay[]): ClientOverviewTotals {
     ctr,
     cpm,
     conversionRate,
+    emailRevenue: emailRevenue === null ? null : cleanNum(emailRevenue),
+    emailOrders: emailOrders === null ? null : cleanNum(emailOrders),
   };
 }
 
@@ -226,21 +260,27 @@ export function buildClientOverview(params: {
   metaRows: MetricRowData[];
   shopifyDailyRows: MetricRowData[];
   shopifyEventRows: MetricRowData[];
+  emailRows?: MetricRowData[];
+  emailSends?: EmailSendRow[];
   lastDataAtByIntegration: Map<string, string | null>;
 }): ClientOverviewResult {
   const metaIntegrations = params.integrations.filter(i => i.platform === 'meta_ads');
   const shopifyIntegrations = params.integrations.filter(i => i.platform === 'shopify');
+  const emailIntegrations = params.integrations.filter(i => isEmailPlatform(i.platform));
   const hasShopify = shopifyIntegrations.length > 0;
   const hasMeta = metaIntegrations.length > 0;
+  const hasEmail = emailIntegrations.length > 0;
 
   let anyMockUsed = false;
   const shopifyCurrencies = new Set<string>();
   const metaCurrencies = new Set<string>();
+  const emailCurrencies = new Set<string>();
 
   for (const i of params.integrations) {
     if (i.currency && i.currency.trim()) {
       if (i.platform === 'shopify') shopifyCurrencies.add(i.currency.trim());
       else if (i.platform === 'meta_ads') metaCurrencies.add(i.currency.trim());
+      else if (isEmailPlatform(i.platform)) emailCurrencies.add(i.currency.trim());
     }
   }
 
@@ -347,6 +387,32 @@ export function buildClientOverview(params: {
     }
   }
 
+  // 4. Email day totals (attributionKey 'total', keyed by the vendor's own day) and campaign sends
+  // bucketed in the client's reporting timezone. Rows in a currency other than the integration's
+  // current one are left over from an earlier account currency and are skipped.
+  const emailCurrencyById = new Map(emailIntegrations.map(i => [i.id, i.currency ?? '']));
+  const emailByDay = new Map<string, { revenue: number | null; orders: number | null }>();
+  for (const row of params.emailRows ?? []) {
+    const integrationCurrency = emailCurrencyById.get(row.integrationId);
+    if (integrationCurrency === undefined || row.isMock || !row.sourceKey.startsWith('day:')) continue;
+    if (row.currency !== '' && row.currency !== integrationCurrency) continue;
+    const day = row.sourceKey.slice(4);
+    const entry = emailByDay.get(day) ?? { revenue: null, orders: null };
+    const val = scaledToNumber(row.valueScaled, row.scale);
+    if (row.metricKey === 'email_revenue') entry.revenue = (entry.revenue ?? 0) + val;
+    else if (row.metricKey === 'email_orders') entry.orders = (entry.orders ?? 0) + val;
+    emailByDay.set(day, entry);
+  }
+  const emailSendsByDay = new Map<string, OverviewEmailSend[]>();
+  const sends = [...(params.emailSends ?? [])].sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime() || a.id.localeCompare(b.id));
+  for (const send of sends) {
+    if (!emailCurrencyById.has(send.integrationId)) continue;
+    const date = storeDate(send.sentAt.getTime(), params.reportingTimezone);
+    const list = emailSendsByDay.get(date) ?? [];
+    list.push({ date, name: send.name, activityId: send.id });
+    emailSendsByDay.set(date, list);
+  }
+
   function computeDay(d: string): ClientOverviewDay {
     let spend = 0;
     let metaRevenue = 0;
@@ -400,6 +466,7 @@ export function buildClientOverview(params: {
       }
     }
 
+    const emailDay = hasEmail ? emailByDay.get(d) : undefined;
     return {
       date: d,
       spend: cleanNum(spend),
@@ -410,6 +477,9 @@ export function buildClientOverview(params: {
       revenue: cleanNum(revenue),
       orders: cleanNum(orders),
       sessions: daySessions !== null ? cleanNum(daySessions) : null,
+      emailRevenue: emailDay?.revenue != null ? cleanNum(emailDay.revenue) : null,
+      emailOrders: emailDay?.orders != null ? cleanNum(emailDay.orders) : null,
+      emailSends: hasEmail ? emailSendsByDay.get(d)?.length ?? 0 : null,
     };
   }
 
@@ -485,7 +555,7 @@ export function buildClientOverview(params: {
     }
   }
 
-  const allCurrencies = new Set([...shopifyCurrencies, ...metaCurrencies]);
+  const allCurrencies = new Set([...shopifyCurrencies, ...metaCurrencies, ...emailCurrencies]);
   let currency: string | null = null;
   let mixedCurrency = false;
 
@@ -497,7 +567,7 @@ export function buildClientOverview(params: {
     mixedCurrency = false;
   } else {
     mixedCurrency = true;
-    currency = shopifyCurrencies.size > 0 ? [...shopifyCurrencies][0] : [...metaCurrencies][0];
+    currency = [...shopifyCurrencies, ...metaCurrencies, ...emailCurrencies][0];
   }
 
   return {
@@ -509,7 +579,9 @@ export function buildClientOverview(params: {
     isMock: anyMockUsed,
     hasShopify,
     hasMeta,
+    hasEmail,
     days,
+    emailCampaigns: currentDates.flatMap(d => emailSendsByDay.get(d) ?? []),
     totals,
     previousTotals,
     channels,
@@ -606,6 +678,16 @@ export async function fetchClientsOverviewInternal(params: {
 
   const metaIntegrations = allIntegrations.filter(i => i.platform === 'meta_ads');
   const shopifyIntegrations = allIntegrations.filter(i => i.platform === 'shopify');
+  const emailIntegrations = allIntegrations.filter(i => isEmailPlatform(i.platform));
+
+  // Campaign sends are bucketed in each client's reporting timezone, so read the widest window.
+  let sendStartMs = Infinity;
+  let sendEndMs = -Infinity;
+  for (const c of clients) {
+    if (!integrationsByClientId.get(c.id)?.some(i => isEmailPlatform(i.platform))) continue;
+    sendStartMs = Math.min(sendStartMs, Date.parse(localMidnightInstant(from, c.reportingTimezone)));
+    sendEndMs = Math.max(sendEndMs, Date.parse(localMidnightInstant(addDays(to, 1), c.reportingTimezone)));
+  }
 
   const clientsWithShopify = clients.filter(c => {
     const ints = integrationsByClientId.get(c.id);
@@ -621,7 +703,7 @@ export async function fetchClientsOverviewInternal(params: {
     if (endMs > maxEndMs) maxEndMs = endMs;
   }
 
-  const [metaRows, shopifyDailyRows, shopifyEventRows] = await Promise.all([
+  const [metaRows, shopifyDailyRows, shopifyEventRows, emailRows, emailSends] = await Promise.all([
     metaIntegrations.length > 0
       ? prisma.metric.findMany({
           where: {
@@ -656,6 +738,30 @@ export async function fetchClientsOverviewInternal(params: {
           orderBy: [{ periodStart: 'asc' }, { id: 'asc' }],
         })
       : Promise.resolve([]),
+    emailIntegrations.length > 0
+      ? prisma.metric.findMany({
+          where: {
+            integrationId: { in: emailIntegrations.map(i => i.id) },
+            granularity: 'day',
+            attributionKey: 'total',
+            isMock: false,
+            metricKey: { in: ['email_revenue', 'email_orders'] },
+            sourceKey: { gte: 'day:' + prevFrom, lte: 'day:' + to },
+          },
+          orderBy: [{ sourceKey: 'asc' }, { id: 'asc' }],
+        })
+      : Promise.resolve([]),
+    emailIntegrations.length > 0
+      ? prisma.emailActivity.findMany({
+          where: {
+            integrationId: { in: emailIntegrations.map(i => i.id) },
+            kind: 'campaign',
+            sentAt: { gte: new Date(sendStartMs), lt: new Date(sendEndMs) },
+          },
+          select: { id: true, integrationId: true, name: true, sentAt: true },
+          orderBy: [{ sentAt: 'asc' }, { id: 'asc' }],
+        })
+      : Promise.resolve([]),
   ]);
 
   const metaRowsByIntegrationId = new Map<string, MetricRowData[]>();
@@ -676,6 +782,21 @@ export async function fetchClientsOverviewInternal(params: {
       shopifyDailyRowsByIntegrationId.set(row.integrationId, list);
     }
     list.push(row);
+  }
+
+  const emailRowsByIntegrationId = new Map<string, MetricRowData[]>();
+  for (const row of emailRows) {
+    const list = emailRowsByIntegrationId.get(row.integrationId) ?? [];
+    list.push(row);
+    emailRowsByIntegrationId.set(row.integrationId, list);
+  }
+
+  const emailSendsByIntegrationId = new Map<string, EmailSendRow[]>();
+  for (const send of emailSends) {
+    if (!send.sentAt) continue;
+    const list = emailSendsByIntegrationId.get(send.integrationId) ?? [];
+    list.push({ id: send.id, integrationId: send.integrationId, name: send.name, sentAt: send.sentAt });
+    emailSendsByIntegrationId.set(send.integrationId, list);
   }
 
   const shopifyEventRowsByIntegrationId = new Map<string, MetricRowData[]>();
@@ -709,6 +830,8 @@ export async function fetchClientsOverviewInternal(params: {
     const clientMetaRows: MetricRowData[] = [];
     const clientShopifyDailyRows: MetricRowData[] = [];
     const clientShopifyEventRows: MetricRowData[] = [];
+    const clientEmailRows: MetricRowData[] = [];
+    const clientEmailSends: EmailSendRow[] = [];
 
     const clientStartMs = Date.parse(localMidnightInstant(prevFrom, client.reportingTimezone));
     const clientEndMs = Date.parse(localMidnightInstant(addDays(to, 1), client.reportingTimezone));
@@ -719,6 +842,9 @@ export async function fetchClientsOverviewInternal(params: {
 
       const dRows = shopifyDailyRowsByIntegrationId.get(integration.id);
       if (dRows) clientShopifyDailyRows.push(...dRows);
+
+      clientEmailRows.push(...(emailRowsByIntegrationId.get(integration.id) ?? []));
+      clientEmailSends.push(...(emailSendsByIntegrationId.get(integration.id) ?? []));
 
       const eRows = shopifyEventRowsByIntegrationId.get(integration.id);
       if (eRows) {
@@ -742,6 +868,8 @@ export async function fetchClientsOverviewInternal(params: {
       metaRows: clientMetaRows,
       shopifyDailyRows: clientShopifyDailyRows,
       shopifyEventRows: clientShopifyEventRows,
+      emailRows: clientEmailRows,
+      emailSends: clientEmailSends,
       lastDataAtByIntegration: lastDataAtMap,
     });
   });

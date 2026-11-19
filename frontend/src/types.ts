@@ -410,6 +410,19 @@ export interface ClientOverviewDay {
   revenue: number;
   orders: number;
   sessions: number | null;
+  /** Email-attributed revenue that day; null (or absent in older fixtures) when not reported. */
+  emailRevenue?: number | null;
+  emailOrders?: number | null;
+  /** Campaigns sent that day in the reporting timezone; null without an email integration. */
+  emailSends?: number | null;
+}
+
+/** A campaign send inside the overview range. */
+export interface OverviewEmailSend {
+  /** YYYY-MM-DD in the client's reporting timezone. */
+  date: string;
+  name: string | null;
+  activityId: string;
 }
 
 export interface ClientOverviewTotals {
@@ -428,6 +441,8 @@ export interface ClientOverviewTotals {
   ctr: number | null;
   cpm: number | null;
   conversionRate: number | null;
+  emailRevenue?: number | null;
+  emailOrders?: number | null;
 }
 
 export interface ClientOverviewChannel {
@@ -449,7 +464,11 @@ export interface ClientOverview {
   isMock: boolean;
   hasShopify: boolean;
   hasMeta: boolean;
+  /** True when the client has an enabled Klaviyo or Omnisend integration. */
+  hasEmail?: boolean;
   days: ClientOverviewDay[];
+  /** Campaigns sent in the range, oldest first. */
+  emailCampaigns?: OverviewEmailSend[];
   totals: ClientOverviewTotals;
   previousTotals: ClientOverviewTotals;
   channels: ClientOverviewChannel[];
