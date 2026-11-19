@@ -147,7 +147,7 @@ export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: Kp
       },
       {
         label: 'Email orders',
-        value: totals.emailOrders != null ? totals.emailOrders.toLocaleString() : '—',
+        value: totals.emailOrders != null ? Math.round(totals.emailOrders).toLocaleString() : '—',
         hint: emailOrdersDelta != null ? <Delta delta={emailOrdersDelta} type="normal" /> : undefined,
       },
     ] : []),
@@ -234,7 +234,7 @@ export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: Kp
         </div>
       ) : (
         <div className="relative">
-          <StatStrip items={shown} className="pr-20 sm:pr-20" />
+          <StatStrip items={shown} wrap className="pr-16 sm:pr-16" />
           <div className="absolute right-2 top-2">{controls}</div>
         </div>
       )}
