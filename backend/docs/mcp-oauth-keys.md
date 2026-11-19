@@ -110,11 +110,12 @@ has the cookie but not the secret. Neither can complete it.
 A forwarded `/oauth/authorize` URL is a different case, and the cookie does not stop it: the
 victim's own browser starts the request and gets the cookie, so it can complete it. The defences
 there are the warning on the consent page and Claude's own `state` check on its callback. No
-authorization server can close this, because it cannot tell who sent the victim the URL. Deny still sends `error=access_denied`
-straight back to the client. The consent page is on the app's domain, so in split and api mode it
-cannot read the API's cookie, and there is no credentialed CORS: the check happens on a top-level
-navigation to the API, where `SameSite=Lax` cookies are sent. Caddy already routes `/oauth/*` to
-the backend in all three modes.
+authorization server can close this, because it cannot tell who sent the victim the URL.
+
+Deny still sends `error=access_denied` straight back to the client. The consent page is on the
+app's domain, so in split and api mode it cannot read the API's cookie, and there is no credentialed
+CORS: the check happens on a top-level navigation to the API, where `SameSite=Lax` cookies are
+sent. Caddy already routes `/oauth/*` to the backend in all three modes.
 
 ## Lifetimes and revocation
 
