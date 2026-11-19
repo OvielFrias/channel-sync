@@ -348,8 +348,10 @@ test('concurrent identical expense replacements return one successor and differe
 });
 
 test('replacing an ended expense preserves the gap before its successor', async () => {
+  const clientId = 'expense-gap';
+  await prisma.client.create({ data: { id: clientId, organizationId: 'org-a', name: 'Expense gap', reportingTimezone: 'UTC' } });
   const original = await prisma.clientExpense.create({ data: {
-    clientId: 'client-a3', name: 'Shipping', type: 'PER_ORDER_FLAT', amount: '12',
+    clientId, name: 'Shipping', type: 'PER_ORDER_FLAT', amount: '12',
     startDate: '2026-11-01', endDate: '2026-11-20',
   } });
   const replacement = await request(`mutation($id: ID!, $input: ClientExpenseInput!) {
@@ -360,7 +362,7 @@ test('replacing an ended expense preserves the gap before its successor', async 
   });
   allowed(replacement);
   assert.equal((await prisma.clientExpense.findUniqueOrThrow({ where: { id: original.id } })).endDate, '2026-11-20');
-  const gap = await request('{ clientExpenses(clientId:"client-a3", asOf:"2026-11-25") { id } }', 'owner-a');
+  const gap = await request('query($clientId: ID!) { clientExpenses(clientId:$clientId, asOf:"2026-11-25") { id } }', 'owner-a', { clientId });
   allowed(gap);
   assert.deepEqual(gap.data?.clientExpenses, []);
 });
