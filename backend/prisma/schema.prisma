@@ -56,8 +56,9 @@ model OAuthClient {
   @@index([connectedAt, createdAt])
 }
 
-// One /oauth/authorize request. While codeHash is null it is the request the consent page
-// shows. Approving binds it to the user and stores only the code's hash, valid for 60 seconds.
+// One /oauth/authorize request. While userId is null it is the request the consent page shows.
+// Approving binds it to the user. /oauth/complete then issues the code, in the browser that
+// started the request only, and stores just the code's hash, valid for 60 seconds.
 model OAuthCode {
   id            String      @id
   clientId      String
@@ -67,6 +68,10 @@ model OAuthCode {
   state         String
   resource      String
   scope         String
+  // SHA-256 of the nonce in the cookie /oauth/authorize set in the browser that started it.
+  browserHash   String?
+  // SHA-256 of the one-time secret in the completion URL approval returned.
+  approvalHash  String?
   userId        String?
   user          User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
   codeHash      String?     @unique

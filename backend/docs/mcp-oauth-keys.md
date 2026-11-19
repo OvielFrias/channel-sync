@@ -9,6 +9,7 @@ marks the request as MCP. This key is separate from `JWT_SECRET`, which signs th
     GET  /.well-known/oauth-authorization-server   RFC 8414 metadata
     POST /oauth/register                           RFC 7591, public clients, Claude callback or loopback redirects only
     GET  /oauth/authorize                          code + PKCE S256, state, resource = MCP_PUBLIC_URL -> /consent?request=<id>
+    GET  /oauth/complete                           after Allow: issues the code to the browser that started the request
     POST /oauth/token                              authorization_code and refresh_token grants
     POST /oauth/revoke                             RFC 7009, refresh or access token
     GET  /oauth/jwks                               current key, plus the previous one during a rotation
@@ -68,11 +69,39 @@ Restart the backend and the MCP service. Never print the key to the terminal or 
 If the key may have leaked, skip step 1 so old tokens stop working at once. Claude refreshes and
 carries on. To make everyone connect again as well, delete every row in `OAuthGrant`.
 
+## Consent is bound to the browser that started it
+
+Registration is open, so anyone can register a client with the Claude callback, call
+`/oauth/authorize` and send someone the `/consent?request=<id>` link. Approving that link must not
+hand the sender a code for their own PKCE verifier. So:
+
+1. `/oauth/authorize` sets a cookie on the API's domain holding a random 256-bit nonce, and stores
+   only its SHA-256 on the request (`OAuthCode.browserHash`). In production the cookie is
+   `__Host-mcp_consent_<request id>` with `HttpOnly; SameSite=Lax; Secure; Path=/`. `__Host-` stops
+   a sibling subdomain from planting one, and it requires `Path=/`. Without HTTPS (development) it is
+   `mcp_consent_<request id>` with `Path=/oauth`. It lasts 10 minutes, as long as the request.
+2. Allow on the consent page (`approveOAuthAuthorization`) records the user and the SHA-256 of a
+   new one-time secret (`OAuthCode.approvalHash`), and returns
+   `<issuer>/oauth/complete?request=<id>&approval=<secret>`. It returns no code. The page navigates
+   the browser there.
+3. `/oauth/complete` issues the 60-second code and redirects to the client's callback with `code`,
+   `state` and `iss` only if the request is approved, unexpired and not yet completed, the cookie's
+   hash matches and the secret's hash matches. It then clears the cookie. Anything else issues
+   nothing and shows a plain error page (403, `no-store`, `frame-ancestors 'none'`, `no-referrer`).
+
+The person who opened a forwarded link has the secret but not the cookie. The person who sent it
+has the cookie but not the secret. Neither can complete it. Deny still sends `error=access_denied`
+straight back to the client. The consent page is on the app's domain, so in split and api mode it
+cannot read the API's cookie, and there is no credentialed CORS: the check happens on a top-level
+navigation to the API, where `SameSite=Lax` cookies are sent. Caddy already routes `/oauth/*` to
+the backend in all three modes.
+
 ## Lifetimes and revocation
 
 | Thing | Lifetime |
 |---|---|
-| Consent request (`/consent?request=`) | 10 minutes |
+| Consent request (`/consent?request=`) and its cookie | 10 minutes. An approval must be completed within the same 10 minutes. |
+| Completion URL (`/oauth/complete`) | One use, and only in the browser that started the request |
 | Authorization code | 60 seconds, one use. A second use revokes what the first one issued. |
 | Access token | 15 minutes |
 | Refresh token | Rotates on every use and lasts 14 days unused. Using an old one again revokes the connection. |
@@ -135,8 +164,8 @@ Org and role access still applies to every allowed field, through `actor()`, exa
 
 ## Rate limits
 
-Limits are kept in memory, per caller address, per minute: register 10, authorize 30, token 60,
-revoke 30. Sign-in through `login` allows 30 attempts per address and 10 per email address every
+Limits are kept in memory, per caller address, per minute: register 10, authorize 30, complete 30,
+token 60, revoke 30. Sign-in through `login` allows 30 attempts per address and 10 per email address every
 15 minutes. A correct password clears that email address's count, so only failures pile up.
 
 - **Which address.** The backend uses the last `X-Forwarded-For` entry. That is the caller only if the
@@ -166,7 +195,8 @@ revoke 30. Sign-in through `login` allows 30 attempts per address and 10 per ema
   addresses, never clears the email counts. Clearing those takes 50,000 failed sign-ins with
   distinct email addresses, and a blocked address adds no email keys.
 
-The backend never logs tokens, codes, PKCE verifiers or the `Authorization` header. A failed
+The backend never logs tokens, codes, PKCE verifiers, consent cookies, approval secrets or the
+`Authorization` header. A failed
 OAuth request logs only the error message. `tests/oauth.test.ts` captures everything the server
 prints during a full sign-in and checks that none of those values appears in it. The `mcp`
 workflow runs a real sign-in through Apollo MCP and fails if the backend's or Apollo's log holds
