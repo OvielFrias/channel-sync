@@ -10,6 +10,7 @@ import { ATTRIBUTION_KEY, META_METRICS, metaDailyBatch, type MetaDailyInput, typ
 import { addDays, closedDayRange, localMidnightInstant, storeDate } from './services/shopify-daily.js';
 import { decimalText } from './shopify-resolvers.js';
 import { startFirstSync } from './sync-scheduler.js';
+import { invalidateBusinessHealthReads } from './services/client-business-health.js';
 
 // Re-pulling the last 7 closed days lets late-credited conversions update the days they belong to.
 const DEFAULT_SYNC_DAYS = 30;
@@ -211,7 +212,7 @@ export const metaMutations = {
     const user = await actor(ctx);
     const integration = await prisma.integration.findFirst({
       where: { id: args.integrationId, platform: 'meta_ads', enabled: true, client: managedClientScope(user) },
-      select: { id: true, sourceAccountId: true, sourceTimezone: true, currency: true },
+      select: { id: true, clientId: true, sourceAccountId: true, sourceTimezone: true, currency: true },
     });
     if (!integration) return forbidden();
     const days = args.days ?? DEFAULT_SYNC_DAYS;
@@ -222,8 +223,36 @@ export const metaMutations = {
 
 // Callers check access and bound `days`; the sync scheduler calls this without a user.
 export async function syncMetaInsightsFor(
+  integration: { id: string; clientId: string; sourceAccountId: string; sourceTimezone: string; currency: string | null },
+  days: number, isMock: boolean, now = new Date(),
+) {
+  const range = closedDayRange(now.getTime(), integration.sourceTimezone, days);
+  const saveCoverage = async (succeeded: boolean, inputs: MetaDailyInput[]) => {
+    // A returned spend row with no purchase action represents zero purchase revenue.
+    // When Meta reported purchases but omitted revenue, the day's comparison is incomplete.
+    const days = Object.fromEntries(inputs.flatMap(day => {
+      if (!day.spend || (!day.conversionValue && Number(day.conversions ?? 0) !== 0)) return [];
+      return [[day.date, { spend: day.spend, revenue: day.conversionValue ?? '0' }]];
+    }));
+    const data = { from: range.since, to: range.until, succeeded, days };
+    await prisma.businessHealthMetaSync.upsert({
+      where: { integrationId: integration.id },
+      create: { integrationId: integration.id, ...data },
+      update: data,
+    });
+    invalidateBusinessHealthReads(integration.clientId);
+  };
+  const result = await importMetaInsights(integration, isMock, range).catch(async error => {
+    if (!isMock) await saveCoverage(false, []);
+    throw error;
+  });
+  if (!isMock) await saveCoverage(true, result.inputs);
+  return result.imported;
+}
+
+async function importMetaInsights(
   integration: { id: string; sourceAccountId: string; sourceTimezone: string; currency: string | null },
-  days: number, isMock: boolean,
+  isMock: boolean, { since, until }: { since: string; until: string },
 ) {
   const timeZone = integration.sourceTimezone;
   const toInput = (date: string, values: MetaDayValues): MetaDailyInput => ({
@@ -240,9 +269,8 @@ export async function syncMetaInsightsFor(
   } else {
     if (!integration.currency) throw new Error('Meta integration has no currency: register it with meta:register');
     currency = integration.currency;
-    const { since, until } = closedDayRange(Date.now(), timeZone, days);
     // Do not rely on the requested range to exclude the still-open day.
-    const fetched = (await fetchDailyInsights(integration.id, since, until)).filter(day => day.date <= until);
+    const fetched = (await fetchDailyInsights(integration.id, since, until)).filter(day => day.date >= since && day.date <= until);
     const mismatch = fetched.find(day => day.currency !== currency);
     if (mismatch) throw new Error(`Meta reported ${mismatch.currency} but the integration is ${currency}`);
     inputs = fetched.map(day => toInput(day.date, day.values));
@@ -255,5 +283,5 @@ export async function syncMetaInsightsFor(
     const batch = metaDailyBatch(context, inputs.slice(i, i + DAYS_PER_BATCH));
     if (batch.observations.length) imported += (await importMetrics(batch)).imported;
   }
-  return imported;
+  return { imported, inputs };
 }

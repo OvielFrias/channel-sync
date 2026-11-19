@@ -73,19 +73,30 @@ function buildQueueEntry(
 ): Investigation | null {
   const entry = buildInvestigation(item, rules);
   const signals: Investigation['evidence'] = [];
-  if (business?.belowBreakEven) {
+  const checks = [
+    { name: 'Stock runway', status: business?.runwayStatus },
+    { name: 'Break-even ROAS comparison', status: business?.breakEvenStatus },
+  ];
+  const availability = checks.flatMap(({ name, status }) => {
+    if (status === 'UNAVAILABLE') return [`${name} unavailable.`];
+    if (status === 'STALE' && business?.computedAt) {
+      return [`${name} is stale. Last checked ${new Date(business.computedAt).toLocaleString()}.`];
+    }
+    return [];
+  });
+  if (business?.breakEvenStatus === 'OK' && business.belowBreakEven) {
     signals.push({ focus: 'break-even', text: `Meta ROAS is below break-even ROAS${business.isEstimate ? ' (estimate)' : ''}.` });
   }
-  if (business?.lowRunwayCount) {
+  if (business?.runwayStatus === 'OK' && business.lowRunwayCount) {
     signals.push({ focus: 'runway', text: `Stock runs out before reorder for ${business.lowRunwayCount} ${business.lowRunwayCount === 1 ? 'variant' : 'variants'}.` });
   }
-  if (signals.length) {
+  if (signals.length || availability.length) {
     const hasPerformanceBreach = !!entry?.evidence.length;
     return {
       item, stock, stockOnly: false,
       focus: hasPerformanceBreach ? entry.focus : 'business-health',
       evidence: [...(entry?.evidence ?? []), ...signals],
-      cautions: entry?.cautions ?? [],
+      cautions: [...(entry?.cautions ?? []), ...availability],
       nextStep: hasPerformanceBreach ? entry.nextStep : 'Review break-even ROAS and reorder timing in Business Health.',
     };
   }
@@ -129,6 +140,6 @@ export function buildInvestigationQueue(
 export function investigationHref(entry: Investigation, range: DateRangePreset): string {
   // Stock alerts are opened and resolved on the Alerts page; the client page has no stock context.
   if (entry.stockOnly) return `${ROUTES.alerts}?range=${range}`;
-  if (entry.focus === 'business-health') return `${ROUTES.clientDetail(entry.item.client.id)}?range=${range}&tab=business-health`;
+  if (entry.focus === 'business-health') return `${ROUTES.clientDetail(entry.item.client.id)}?range=30d&tab=business-health`;
   return `${ROUTES.clientDetail(entry.item.client.id)}?${new URLSearchParams({ range, tab: 'overview', investigate: entry.focus })}`;
 }

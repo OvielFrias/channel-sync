@@ -1,6 +1,7 @@
 import { Prisma } from '../../generated/client.js';
 import { prisma } from '../prisma.js';
-import { closedBusinessHealthRange, fetchClientBusinessHealth } from './client-business-health.js';
+import { refreshBusinessHealthSnapshot } from './client-business-health.js';
+import type { StoreInventoryReads } from './shopify-inventory.js';
 
 export const BUSINESS_HEALTH_METRIC_TYPE = 'business_health';
 export const businessHealthRuleTypes = ['STOCK_RUNWAY', 'BREAK_EVEN_ROAS'] as const;
@@ -65,7 +66,9 @@ async function reconcile(
   return { opened, resolved };
 }
 
-export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: string[]) {
+export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: string[],
+  options: { inventoryReads?: StoreInventoryReads; syncedMeta?: ReadonlySet<string> } = {},
+) {
   const clients = await prisma.client.findMany({
     where: {
       ...(clientIds ? { id: { in: clientIds } } : {}),
@@ -90,11 +93,9 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
       const enabled = (type: RuleType) => client.stockAlertRules.find(rule => rule.type === type)?.enabled ?? true;
       const runwayEnabled = enabled('STOCK_RUNWAY');
       const roasEnabled = enabled('BREAK_EVEN_ROAS');
-      const health = runwayEnabled || roasEnabled
-        ? await fetchClientBusinessHealth(client, closedBusinessHealthRange(client, now, 30), now)
-        : null;
+      const health = await refreshBusinessHealthSnapshot(client, now, options);
 
-      if (health?.hasShopify && !health.runwayAvailable) totals.failed++;
+      if (health.hasShopify && !health.runwayAvailable) totals.failed++;
 
       const apply = async (metricKey: string, crossings: Crossing[]) => {
         const result = await reconcile(client, metricKey, crossings, now);
@@ -103,8 +104,8 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
       };
 
       // A failed Shopify read cannot be evidence of recovery.
-      if (!runwayEnabled || health?.runwayAvailable) {
-        const rows = runwayEnabled ? health?.stockRunway ?? [] : [];
+      if (!runwayEnabled || health.runwayAvailable) {
+        const rows = runwayEnabled ? health.stockRunway : [];
         const crossings = rows.flatMap(row => {
           if (!row.belowLeadTime || row.daysLeft === null) return [];
           const variant = row.variantTitle === 'Default Title' ? row.productTitle : `${row.productTitle} · ${row.variantTitle}`;
@@ -116,10 +117,10 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
         await apply('stock_runway', crossings);
       }
 
-      const actual = health?.actualMetaRoas;
-      const target = health?.breakEvenRoas;
-      if (!roasEnabled || (actual != null && target != null && !health?.metaCurrencyMismatch)) {
-        const crossings = roasEnabled && health?.belowBreakEven && actual != null && target != null ? [{
+      const actual = health.actualMetaRoas;
+      const target = health.breakEvenRoas;
+      if (health.comparisonAvailable && (!roasEnabled || (actual != null && target != null))) {
+        const crossings = roasEnabled && health.belowBreakEven && actual != null && target != null ? [{
           subjectKey: null, title: 'Meta ROAS below break-even ROAS',
           message: `Meta ROAS is ${new Prisma.Decimal(actual).toFixed(2)}× against a ${new Prisma.Decimal(target).toFixed(2)}× break-even ROAS${health.isEstimate ? ' (estimate)' : ''}.`,
         }] : [];

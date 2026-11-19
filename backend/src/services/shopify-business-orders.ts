@@ -48,7 +48,8 @@ export async function fetchBusinessOrders(integrationId: string, since: string, 
   const endMs = Date.parse(until);
   const search = `created_at:>='${since}' created_at:<'${until}'`;
   let after: string | null = null;
-  do {
+  // Stop before Shopify's 25,000-node connection limit, and never publish partial results.
+  for (let page = 0; page < 1000; page++) {
     const response: { shop: { currencyCode: string }; orders: Page<Order> } =
       await shopifyGraphql(integrationId, ORDERS_QUERY, { after, search }, undefined, { retryThrottled: true });
     currencies.add(response.shop.currencyCode);
@@ -57,18 +58,20 @@ export async function fetchBusinessOrders(integrationId: string, since: string, 
       if (order.test || order.cancelledAt || createdMs < startMs || createdMs >= endMs) continue;
       const lines = [...order.lineItems.nodes];
       let lineAfter = nextPage(order.lineItems);
-      while (lineAfter) {
+      for (let linePage = 0; lineAfter && linePage < 249; linePage++) {
         const { order: next }: { order: { lineItems: Page<Line> } | null } =
           await shopifyGraphql(integrationId, LINES_QUERY, { id: order.id, after: lineAfter }, undefined, { retryThrottled: true });
         if (!next) throw new Error('Shopify order disappeared while reading line items');
         lines.push(...next.lineItems.nodes);
         lineAfter = nextPage(next.lineItems);
       }
+      if (lineAfter) throw new Error('Shopify Business Health line item scan exceeded its page limit');
       const merchandise = lines.filter(line => !line.isGiftCard);
       for (const line of merchandise) currencies.add(line.priceAfterAllDiscountsBeforeTaxesSet.shopMoney.currencyCode);
       if (merchandise.length) result.push({ createdAt: order.createdAt, lines: merchandise });
     }
     after = nextPage(response.orders);
-  } while (after);
-  return { orders: result, currencies };
+    if (!after) return { orders: result, currencies };
+  }
+  throw new Error('Shopify Business Health order scan exceeded its page limit');
 }

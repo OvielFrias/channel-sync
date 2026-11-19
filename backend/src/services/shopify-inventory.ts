@@ -1,6 +1,6 @@
 import { shopifyGraphql } from './shopify-orders.js';
 
-// One row per variant. Inventory is read live from Shopify and never stored.
+// One row per variant. The scheduled Business Health snapshot keeps the latest read.
 export interface ShopifyInventoryItem {
   productId: string;
   productTitle: string;
@@ -13,6 +13,8 @@ export interface ShopifyInventoryItem {
   quantity: number | null;
   unitCost?: string | null;
 }
+
+export type StoreInventoryReads = Map<string, PromiseSettledResult<ShopifyInventoryItem[]>>;
 
 type InventoryVariant = {
   id: string; title: string; sku: string | null; inventoryQuantity: number | null;

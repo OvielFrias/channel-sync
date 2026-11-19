@@ -97,7 +97,13 @@ beforeEach(async () => {
       return Response.json({ data: { shop: { currencyCode: 'USD' }, orders: { nodes: [], pageInfo } } });
     }
     if (query.includes('BusinessHealthInventory')) {
-      return Response.json({ data: { productVariants: { nodes: [], pageInfo } } });
+      inventoryRequests++;
+      const nodes = products.flatMap(product => product.variants.map(item => ({
+        id: item.id, title: item.title, sku: item.sku, inventoryQuantity: item.quantity,
+        inventoryItem: { tracked: item.tracked ?? true, unitCost: null },
+        product: { id: product.id, title: product.title },
+      })));
+      return Response.json({ data: { productVariants: { nodes, pageInfo } } });
     }
     if (!query.includes('Inventory')) throw new Error('Unexpected query ' + query.slice(0, 40));
     inventoryRequests++;

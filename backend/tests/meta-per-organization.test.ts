@@ -90,7 +90,8 @@ beforeEach(() => {
     if (url.pathname.endsWith('/me')) return Response.json({ name: 'Reader' });
     if (url.pathname.endsWith('/me/adaccounts')) return Response.json({ data: [], paging: {} });
     if (url.pathname.endsWith('/insights')) {
-      return Response.json({ data: [{ date_start: '2026-10-01', account_currency: 'USD', spend: '1', impressions: '2' }], paging: {} });
+      const { until } = JSON.parse(url.searchParams.get('time_range')!);
+      return Response.json({ data: [{ date_start: until, account_currency: 'USD', spend: '1', impressions: '2' }], paging: {} });
     }
     return Response.json({ currency: 'USD', timezone_name: 'UTC' });
   }) as typeof fetch;

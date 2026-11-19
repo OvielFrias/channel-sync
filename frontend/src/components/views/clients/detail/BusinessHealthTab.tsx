@@ -34,7 +34,10 @@ export function BusinessHealthTab({ health, openSettings }: {
         </Button>
       </div>
 
-      <Section title="Break-even ROAS" description="Uses merchandise sales and Meta results from closed reporting days in the selected range.">
+      {health.computedAt && (
+        <p className="text-xs text-muted-foreground">Last calculated {new Date(health.computedAt).toLocaleString()}.</p>
+      )}
+      <Section title="Break-even ROAS" description={`Closed reporting days from ${health.from} through ${health.to}.`}>
         <StatStrip items={[
           {
             label: 'Break-even ROAS',
@@ -45,9 +48,12 @@ export function BusinessHealthTab({ health, openSettings }: {
           },
           {
             label: 'Actual Meta ROAS',
-            value: <>{ratio(health.actualMetaRoas)} {health.belowBreakEven && <Badge variant="outline" className="text-warning">Below break-even</Badge>}</>,
+            value: health.comparisonAvailable
+              ? <>{ratio(health.actualMetaRoas)} {health.belowBreakEven && <Badge variant="outline" className="text-warning">Below break-even</Badge>}</>
+              : 'Unavailable',
             hint: !health.hasMeta ? 'Connect Meta to see actual ROAS.'
               : health.metaCurrencyMismatch ? 'Currency differences prevent a comparison.'
+              : !health.comparisonAvailable ? 'A comparison needs complete Meta reporting days and Shopify sales for this period.'
               : health.actualMetaRoas == null ? 'No Meta spend reported in this range.'
               : 'Meta-attributed purchase revenue per unit of ad spend.',
           },

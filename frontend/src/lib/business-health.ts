@@ -19,6 +19,9 @@ export type MarginStatus = 'READY' | 'NO_SHOPIFY' | 'HISTORY_UNAVAILABLE' | 'MIX
 
 export interface ClientBusinessHealth {
   clientId: string;
+  from: string;
+  to: string;
+  computedAt: string | null;
   currency: string | null;
   hasShopify: boolean;
   hasMeta: boolean;
@@ -27,6 +30,7 @@ export interface ClientBusinessHealth {
   marginStatus: MarginStatus;
   breakEvenRoas: string | null;
   actualMetaRoas: string | null;
+  comparisonAvailable: boolean;
   metaCurrencyMismatch: boolean;
   notReachable: boolean;
   costCoverage: string | null;
@@ -59,7 +63,12 @@ export const missingUnitCost = (variant: StockRunway) => variant.unitCost == nul
 
 export interface BusinessHealthSignal {
   clientId: string;
+  computedAt: string | null;
+  runwayStatus: BusinessHealthCheckStatus;
+  breakEvenStatus: BusinessHealthCheckStatus;
   belowBreakEven: boolean;
   isEstimate: boolean;
   lowRunwayCount: number;
 }
+
+type BusinessHealthCheckStatus = 'OK' | 'UNAVAILABLE' | 'STALE';

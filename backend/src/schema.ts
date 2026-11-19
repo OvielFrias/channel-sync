@@ -184,6 +184,8 @@ export const typeDefs = /* GraphQL */ `
     stockRunway: [BusinessHealthStockRunway!]!
     breakEvenRoas: String
     actualMetaRoas: String
+    comparisonAvailable: Boolean!
+    computedAt: String
     metaCurrencyMismatch: Boolean!
     notReachable: Boolean!
     costCoverage: String
@@ -199,8 +201,13 @@ export const typeDefs = /* GraphQL */ `
     enabled: Boolean!
   }
 
+  enum BusinessHealthCheckStatus { OK UNAVAILABLE STALE }
+
   type ClientBusinessHealthSignal {
     clientId: ID!
+    computedAt: String
+    runwayStatus: BusinessHealthCheckStatus!
+    breakEvenStatus: BusinessHealthCheckStatus!
     belowBreakEven: Boolean!
     isEstimate: Boolean!
     lowRunwayCount: Int!
@@ -703,7 +710,8 @@ export const typeDefs = /* GraphQL */ `
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
     shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
     clientBusinessHealth(clientId: ID!, from: String!, to: String!): ClientBusinessHealth!
-    clientsBusinessHealthSignals(organizationId: ID, days: Int!): [ClientBusinessHealthSignal!]!
+    """The latest scheduled Business Health check for each client, using 30 closed reporting days."""
+    clientsBusinessHealthSignals(organizationId: ID, days: Int @deprecated(reason: "The scheduled snapshot uses 30 closed reporting days.")): [ClientBusinessHealthSignal!]!
     clientBusinessHealthAlertRules(clientId: ID!): [BusinessHealthAlertRule!]!
     clientExpenses(clientId: ID!, asOf: String): [ClientExpense!]!
     clientProductSettings(clientId: ID!): [ProductSetting!]!

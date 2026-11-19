@@ -3,7 +3,7 @@ import { prisma } from '../prisma.js';
 import { decimalText } from '../shopify-resolvers.js';
 import { addDays, localMidnightInstant, storeDate } from './shopify-daily.js';
 
-import { closedBusinessHealthRange, fetchClientBusinessHealth } from './client-business-health.js';
+import { isBusinessHealthSnapshotStale } from './client-business-health.js';
 import { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
 export { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
 
@@ -783,21 +783,29 @@ export async function fetchClientsOverview(params: {
 
 export async function fetchBusinessHealthSignals(
   clients: Array<{ id: string; reportingTimezone: string }>,
-  days: number,
+  now = new Date(),
 ) {
-  const now = new Date();
-  const signals = [];
-  // Keep concurrent live Shopify reads bounded for larger agencies.
-  for (let offset = 0; offset < clients.length; offset += 4) {
-    signals.push(...await Promise.all(clients.slice(offset, offset + 4).map(async client => {
-      const health = await fetchClientBusinessHealth(client, closedBusinessHealthRange(client, now, days), now);
-      return {
-        clientId: client.id,
-        belowBreakEven: health.belowBreakEven,
-        isEstimate: health.isEstimate,
-        lowRunwayCount: health.stockRunway.filter(row => row.belowLeadTime).length,
-      };
-    })));
-  }
-  return signals;
+  const snapshots = await prisma.businessHealthSnapshot.findMany({
+    where: { clientId: { in: clients.map(client => client.id) } },
+    select: {
+      clientId: true, reportingTimezone: true, computedAt: true, runwayAvailable: true,
+      comparisonAvailable: true, lowRunwayCount: true, belowBreakEven: true, isEstimate: true,
+    },
+  });
+  const byClient = new Map(snapshots.map(snapshot => [snapshot.clientId, snapshot]));
+  return clients.map(client => {
+    const snapshot = byClient.get(client.id);
+    const stale = snapshot && (snapshot.reportingTimezone !== client.reportingTimezone
+      || isBusinessHealthSnapshotStale(snapshot.computedAt, now));
+    const status = (available?: boolean) => stale ? 'STALE' : available ? 'OK' : 'UNAVAILABLE';
+    return {
+      clientId: client.id,
+      computedAt: snapshot?.computedAt.toISOString() ?? null,
+      runwayStatus: status(snapshot?.runwayAvailable),
+      breakEvenStatus: status(snapshot?.comparisonAvailable),
+      belowBreakEven: !stale && !!snapshot?.belowBreakEven,
+      isEstimate: !stale && !!snapshot?.isEstimate,
+      lowRunwayCount: stale ? 0 : snapshot?.lowRunwayCount ?? 0,
+    };
+  });
 }

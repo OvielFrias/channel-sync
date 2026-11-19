@@ -134,11 +134,29 @@ describe('OverviewView stock alerts', () => {
 
 
 it('shows both Business Health reasons and links directly to the tab', () => {
-  mockBusinessSignals.set('c1', { clientId: 'c1', belowBreakEven: true, isEstimate: true, lowRunwayCount: 2 });
+  mockBusinessSignals.set('c1', {
+    clientId: 'c1', computedAt: new Date().toISOString(), runwayStatus: 'OK', breakEvenStatus: 'OK',
+    belowBreakEven: true, isEstimate: true, lowRunwayCount: 2,
+  });
   render(<OverviewView />);
 
   const list = queue();
   expect(list.getByText('Meta ROAS is below break-even ROAS (estimate).')).toBeInTheDocument();
   expect(list.getByText('Stock runs out before reorder for 2 variants.')).toBeInTheDocument();
   expect(list.getByRole('link', { name: 'Alpha Brand' })).toHaveAttribute('href', '/clients/c1?range=30d&tab=business-health');
+});
+
+it('shows unavailable and stale Business Health checks instead of the all-clear', () => {
+  mockItems = [item('c1', 'Alpha Brand')];
+  const computedAt = '2026-11-17T02:00:00.000Z';
+  mockBusinessSignals.set('c1', {
+    clientId: 'c1', computedAt, runwayStatus: 'UNAVAILABLE', breakEvenStatus: 'STALE',
+    belowBreakEven: false, isEstimate: false, lowRunwayCount: 0,
+  });
+  render(<OverviewView />);
+
+  const list = queue();
+  expect(list.getByText(/Stock runway unavailable/)).toBeInTheDocument();
+  expect(list.getByText(/Break-even ROAS comparison is stale/)).toHaveTextContent(new Date(computedAt).toLocaleString());
+  expect(screen.queryByText(/All clients are on track/)).not.toBeInTheDocument();
 });

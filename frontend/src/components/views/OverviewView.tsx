@@ -84,7 +84,7 @@ export function OverviewView() {
   const { items, stockAlerts, loading, error } = useClientsHealth(activeRange);
   const { organizationId, loading: organizationLoading } = useOrganization();
   const signals = useQuery<{ clientsBusinessHealthSignals: BusinessHealthSignal[] }>(GET_BUSINESS_HEALTH_SIGNALS, {
-    variables: { organizationId, days: rangeDays },
+    variables: { organizationId },
     skip: organizationLoading,
     fetchPolicy: 'cache-and-network',
   });

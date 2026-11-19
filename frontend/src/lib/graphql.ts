@@ -1023,7 +1023,7 @@ export const REVOKE_CONNECTED_APP = gql`
 export const GET_CLIENT_BUSINESS_HEALTH = gql`
   query GetClientBusinessHealth($clientId: ID!, $from: String!, $to: String!) {
     clientBusinessHealth(clientId: $clientId, from: $from, to: $to) {
-      clientId currency hasShopify hasMeta inventoryAvailable runwayAvailable marginStatus
+      clientId from to computedAt currency hasShopify hasMeta inventoryAvailable runwayAvailable marginStatus comparisonAvailable
       breakEvenRoas actualMetaRoas metaCurrencyMismatch notReachable costCoverage isEstimate belowBreakEven fixedExpenses
       stockRunway {
         variantId productTitle variantTitle sku quantity unitCost fallbackUnitCost variantLeadTimeDays
@@ -1072,9 +1072,9 @@ export const SET_BUSINESS_DEFAULTS = gql`
 `;
 
 export const GET_BUSINESS_HEALTH_SIGNALS = gql`
-  query GetBusinessHealthSignals($organizationId: ID, $days: Int!) {
-    clientsBusinessHealthSignals(organizationId: $organizationId, days: $days) {
-      clientId belowBreakEven isEstimate lowRunwayCount
+  query GetBusinessHealthSignals($organizationId: ID) {
+    clientsBusinessHealthSignals(organizationId: $organizationId) {
+      clientId computedAt runwayStatus breakEvenStatus belowBreakEven isEstimate lowRunwayCount
     }
   }
 `;

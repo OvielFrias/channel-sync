@@ -52,6 +52,13 @@ describe('Business Health', () => {
     expect(openSettings).toHaveBeenCalledWith(true);
   });
 
+  it('shows an unavailable comparison when Meta reporting days are incomplete', () => {
+    render(<BusinessHealthTab health={{ ...health, comparisonAvailable: false, actualMetaRoas: '9.87' }} openSettings={vi.fn()} />);
+    expect(screen.getByText('Unavailable')).toBeInTheDocument();
+    expect(screen.getByText(/needs complete Meta reporting days/)).toBeInTheDocument();
+    expect(screen.queryByText('9.87×')).not.toBeInTheDocument();
+  });
+
   it('shows only variants missing both costs and hides write actions for analysts', async () => {
     renderSettings([settings()], false, true);
     await screen.findByText('Shipping');

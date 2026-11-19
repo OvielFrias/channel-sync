@@ -35,12 +35,13 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   users: ['UserSummary', () => demoUsers],
   alertRules: ['AlertRules', () => demoAlertRules],
   clientBusinessHealth: ['ClientBusinessHealth', args => demoBusinessHealth(args.clientId, args.from, args.to)],
-  clientsBusinessHealthSignals: ['ClientBusinessHealthSignal', args => demoClients.map(({ id: clientId, reportingTimezone }) => {
-    const preset = args.days === 7 ? '7d' : args.days === 90 ? '90d' : '30d';
-    const range = closedDateRange(preset, reportingToday(reportingTimezone));
+  clientsBusinessHealthSignals: ['ClientBusinessHealthSignal', () => demoClients.map(({ id: clientId, reportingTimezone }) => {
+    const range = closedDateRange('30d', reportingToday(reportingTimezone));
     const health = demoBusinessHealth(clientId, range.from, range.to);
     return {
-      clientId, belowBreakEven: health.belowBreakEven, isEstimate: health.isEstimate,
+      clientId, computedAt: health.computedAt, belowBreakEven: health.belowBreakEven, isEstimate: health.isEstimate,
+      runwayStatus: health.runwayAvailable ? 'OK' : 'UNAVAILABLE',
+      breakEvenStatus: health.comparisonAvailable ? 'OK' : 'UNAVAILABLE',
       lowRunwayCount: health.stockRunway.filter(row => row.belowLeadTime).length,
     };
   })],

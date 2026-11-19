@@ -23,7 +23,7 @@ export function InvestigationQueue({ items, rules, range, stockByClient, busines
   return (
     <Section
       title={`Investigate next${entries.length ? ` · ${entries.length}` : ''}`}
-      description="Needs attention, then warnings, then data and low-stock checks. Within each group: currency, then highest spend. Unknown or mixed currencies come last. Spend is exposure, not estimated loss."
+      description="Needs attention, then warnings, then data and low-stock checks. Business Health uses the latest scheduled 30-day check. Within each group: currency, then highest spend."
       action={<Link href={`${ROUTES.alerts}?range=${range}`} className="text-sm text-muted-foreground hover:text-foreground">Edit rules</Link>}
       fill
       className="lg:flex-[2]"
@@ -50,7 +50,7 @@ export function InvestigationQueue({ items, rules, range, stockByClient, busines
                     <ul className="space-y-1 text-sm">
                       {entry.evidence.map((e) => <li key={e.focus}>
                         {entry.focus !== 'business-health' && (e.focus === 'break-even' || e.focus === 'runway')
-                          ? <Link href={`${ROUTES.clientDetail(client.id)}?range=${range}&tab=business-health`} className="hover:underline">{e.text}</Link>
+                          ? <Link href={`${ROUTES.clientDetail(client.id)}?range=30d&tab=business-health`} className="hover:underline">{e.text}</Link>
                           : e.text}
                       </li>)}
                     </ul>

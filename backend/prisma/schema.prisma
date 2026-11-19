@@ -218,6 +218,7 @@ model Client {
   expenses          ClientExpense[]
   productSettings   ProductSetting[]
   businessDefault   ClientBusinessDefault?
+  businessHealthSnapshot BusinessHealthSnapshot?
   notifications     Notification[]
   stockAlertRules   StockAlertRule[]
 
@@ -252,6 +253,7 @@ model Integration {
   client            Client             @relation(fields: [clientId], references: [id], onDelete: Restrict)
   metrics           Metric[]
   shopifyCredential ShopifyCredential?
+  businessHealthMetaSync BusinessHealthMetaSync?
   emailCredential   EmailCredential?
   emailActivities   EmailActivity[]
 
@@ -452,8 +454,44 @@ model ClientExpense {
   updatedAt DateTime    @updatedAt
   client    Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
   creator   User?       @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+  replacement ClientExpenseReplacement? @relation("OriginalExpense")
+  replaces    ClientExpenseReplacement? @relation("SuccessorExpense")
 
   @@index([clientId, startDate])
+}
+
+model ClientExpenseReplacement {
+  originalId  String        @id
+  successorId String        @unique
+  // Keep the requested terms even if the successor is ended or replaced later.
+  terms       Json
+  original    ClientExpense @relation("OriginalExpense", fields: [originalId], references: [id], onDelete: Cascade)
+  successor   ClientExpense @relation("SuccessorExpense", fields: [successorId], references: [id], onDelete: Cascade)
+}
+
+model BusinessHealthSnapshot {
+  clientId          String   @id
+  client            Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  reportingTimezone String
+  computedAt        DateTime
+  runwayAvailable   Boolean
+  comparisonAvailable Boolean
+  lowRunwayCount    Int
+  belowBreakEven    Boolean
+  isEstimate        Boolean
+  // Latest computed reads and per-variant units sold. No order rows are stored.
+  read              Json
+  breakEvenInputs   Json?
+}
+
+model BusinessHealthMetaSync {
+  integrationId String      @id
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  from          String
+  to            String
+  succeeded     Boolean
+  // Covered account-day labels and money values from the latest live sync.
+  days          Json
 }
 
 model ProductSetting {

@@ -442,7 +442,8 @@ export function demoBusinessHealth(clientId: string, from: string, to: string, n
     };
   }).sort((a, b) => (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity));
   return {
-    clientId, currency: brand ? CURRENCY : null, hasShopify: !!brand, hasMeta: !!brand, inventoryAvailable: !!brand,
+    clientId, from, to, computedAt: new Date(now).toISOString(), comparisonAvailable: !!brand,
+    currency: brand ? CURRENCY : null, hasShopify: !!brand, hasMeta: !!brand, inventoryAvailable: !!brand,
     runwayAvailable: !!brand, marginStatus: brand ? 'READY' : 'NO_SHOPIFY',
     breakEvenRoas: breakEven?.toString() ?? null, actualMetaRoas: actual?.toString() ?? null, metaCurrencyMismatch: false,
     notReachable: false, costCoverage: brand ? '88' : null, isEstimate: !!brand,

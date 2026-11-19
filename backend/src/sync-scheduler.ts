@@ -5,6 +5,7 @@ import { syncMetaInsightsFor } from './meta-resolvers.js';
 import { syncEmailReportsFor } from './services/email-reports.js';
 import { checkBusinessHealthAlerts } from './services/business-health-alerts.js';
 import { checkStockAlerts } from './services/stock-alerts.js';
+import type { StoreInventoryReads } from './services/shopify-inventory.js';
 
 // Daily at 02:00 UTC unless SYNC_SCHEDULE overrides it; "off" disables scheduled syncing.
 const DEFAULT_SCHEDULE = '0 2 * * *';
@@ -51,6 +52,7 @@ export function syncQueueIdle(): Promise<void> {
 
 async function runSync(only?: string[]) {
   const started = Date.now();
+  const reportingNow = new Date(started);
   const scope = only ? { id: { in: only } } : {};
   const shopify = await prisma.integration.findMany({
     where: { ...scope, platform: 'shopify', enabled: true,
@@ -74,30 +76,30 @@ async function runSync(only?: string[]) {
   const attempt = async (label: string, sync: () => Promise<unknown>) => {
     try {
       console.log(`Sync ${label}:`, JSON.stringify(await sync()));
+      return true;
     } catch (error) {
       failed++;
       console.error(`Sync ${label} failed:`, error instanceof Error ? error.message : error);
+      return false;
     }
   };
   for (const integration of shopify) {
     await attempt(`shopify ${integration.sourceAccountId} orders`, () => syncShopifyOrdersFor(integration, SYNC_DAYS));
     await attempt(`shopify ${integration.sourceAccountId} daily`, () => syncShopifyDailyMetricsFor(integration, SYNC_DAYS));
   }
+  const syncedMeta = new Set<string>();
   for (const integration of meta) {
-    await attempt(`meta ${integration.sourceAccountId}`, () => syncMetaInsightsFor(integration, SYNC_DAYS, false));
+    const synced = await attempt(`meta ${integration.sourceAccountId}`, () => syncMetaInsightsFor(integration, SYNC_DAYS, false, reportingNow));
+    if (synced) syncedMeta.add(integration.id);
   }
   for (const integration of email) {
     await attempt(`${integration.platform} ${integration.sourceAccountId}`, () => syncEmailReportsFor(integration, EMAIL_SYNC_DAYS));
   }
-  // Live inventory is read after the metric syncs, so the alerts use the same run's boundaries.
-  // A first sync checks only the clients of the stores it just connected.
-  if (!only || shopify.length) {
-    const clientIds = only ? [...new Set(shopify.map(integration => integration.clientId))] : undefined;
-    await attempt('stock alerts', () => checkStockAlerts(new Date(), { clientIds }));
-  }
   if (!only || shopify.length || meta.length) {
     const clientIds = only ? [...new Set([...shopify, ...meta].map(integration => integration.clientId))] : undefined;
-    await attempt('business health alerts', () => checkBusinessHealthAlerts(new Date(), clientIds));
+    const inventoryReads: StoreInventoryReads = new Map();
+    await attempt('stock alerts', () => checkStockAlerts(reportingNow, { clientIds, inventoryReads }));
+    await attempt('business health alerts', () => checkBusinessHealthAlerts(reportingNow, clientIds, { inventoryReads, syncedMeta }));
   }
   console.log(`${only ? 'First sync' : 'Sync'} finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
 }

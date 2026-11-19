@@ -312,6 +312,27 @@ test('replaceClientExpense closes the old row and preserves its original terms',
   assert.equal((ended.data!.endClientExpense as { endDate: string }).endDate, '2026-05-15');
 });
 
+test('concurrent identical expense replacements return one successor and different terms are rejected', async () => {
+  const original = await prisma.clientExpense.create({ data: {
+    clientId: 'client-a3', name: 'Retry original', type: 'PER_ORDER_FLAT', amount: '2', startDate: '2026-01-01',
+  } });
+  const mutation = `mutation($id: ID!, $input: ClientExpenseInput!) {
+    replaceClientExpense(id: $id, input: $input) { id }
+  }`;
+  const input = { name: 'Retry successor', type: 'PER_ORDER_FLAT', amount: '3', startDate: '2026-03-01' };
+  const replace = (terms = input) => request(mutation, 'owner-a', { id: original.id, input: terms });
+  const [first, second] = await Promise.all([replace(), replace()]);
+  allowed(first);
+  allowed(second);
+  assert.deepEqual(second.data, first.data);
+  assert.deepEqual((await replace()).data, first.data);
+  const conflict = await replace({ ...input, amount: '4' });
+  denied(conflict, 'BAD_USER_INPUT');
+  assert.match(conflict.errors![0].message, /already been replaced/);
+  assert.equal(await prisma.clientExpense.count({ where: { clientId: original.clientId, name: input.name } }), 1);
+  assert.equal((await prisma.clientExpense.findUniqueOrThrow({ where: { id: original.id } })).endDate, '2026-02-28');
+});
+
 test('clientExpenses asOf returns only rows active on that inclusive day', async () => {
   await prisma.clientExpense.createMany({ data: [
     { id: 'asof-1', clientId: 'client-a2', name: 'January', type: 'FIXED_MONTHLY', amount: '1.00', startDate: '2026-01-01', endDate: '2026-01-31' },
@@ -401,7 +422,8 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
   const { randomBytes } = await import('node:crypto');
   process.env.CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
   const { encryptSecret } = await import('../src/services/secret-box.js');
-  const { fetchClientBusinessHealth, closedBusinessHealthRange } = await import('../src/services/client-business-health.js');
+  const { fetchClientBusinessHealth, readClientBusinessHealth, closedBusinessHealthRange } = await import('../src/services/client-business-health.js');
+  const { addDays } = await import('../src/services/shopify-daily.js');
   const { checkBusinessHealthAlerts } = await import('../src/services/business-health-alerts.js');
   const { ATTRIBUTION_KEY } = await import('../src/services/meta-metric-mapping.js');
   const now = new Date('2026-11-18T07:30:00.000Z'); // 00:30 in Denver.
@@ -421,7 +443,16 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
     startDate: '2026-11-17', endDate: '2026-11-17',
   } });
   const metric = { integrationId: 'health-meta', granularity: 'day', scale: 2, unit: 'money', currency: 'USD', isMock: false };
+  const range = closedBusinessHealthRange(client, now, 30);
   await prisma.metric.createMany({ data: [
+    ...Array.from({ length: 29 }, (_, i) => {
+      const day = addDays(range.from, i);
+      const data = { ...metric, sourceKey: 'day:' + day, periodStart: new Date(day), valueScaled: 0n };
+      return [
+        { ...data, attributionKey: 'none', metricKey: 'ad_spend' },
+        { ...data, attributionKey: ATTRIBUTION_KEY, metricKey: 'conversion_value' },
+      ];
+    }).flat(),
     { ...metric, id: 'health-spend', sourceKey: 'day:2026-11-17', periodStart: new Date('2026-11-17'), attributionKey: 'none', metricKey: 'ad_spend', valueScaled: 2500n },
     { ...metric, id: 'health-revenue', sourceKey: 'day:2026-11-17', periodStart: new Date('2026-11-17'), attributionKey: ATTRIBUTION_KEY, metricKey: 'conversion_value', valueScaled: 2500n },
     { ...metric, id: 'health-open-day', sourceKey: 'day:2026-11-18', periodStart: new Date('2026-11-18'), attributionKey: ATTRIBUTION_KEY, metricKey: 'conversion_value', valueScaled: 50000n },
@@ -461,7 +492,6 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
     } });
   };
 
-  const range = closedBusinessHealthRange(client, now, 30);
   const health = await fetchClientBusinessHealth(client, { ...range, to: '2026-11-18' }, now);
   assert.equal(health.costCoverage, '100');
   assert.equal(health.breakEvenRoas, '2');
@@ -510,4 +540,38 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
   await request(healthRuleMutation, 'owner-a', { clientId: client.id, type: 'STOCK_RUNWAY', enabled: false });
   assert.equal((await check()).resolved, 1);
   assert.deepEqual((await open()).map(row => row.metricKey), ['break_even_roas']);
+
+  await t.test('serializes custom ranges for a client and caches each result for a short time', async t => {
+    const providerFetch = globalThis.fetch;
+    let cacheNow = Date.now();
+    t.mock.method(Date, 'now', () => cacheNow);
+    let active = 0;
+    let peak = 0;
+    let calls = 0;
+    globalThis.fetch = async (...args) => {
+      calls++;
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        return await providerFetch(...args);
+      } finally {
+        active--;
+      }
+    };
+    try {
+      const week = { from: addDays(range.to, -6), to: range.to };
+      const fortnight = { from: addDays(range.to, -13), to: range.to };
+      const [first, , retry] = await Promise.all([week, fortnight, week].map(selected => readClientBusinessHealth(client, selected, now)));
+      assert.deepEqual(first, retry);
+      assert.equal(calls, 4);
+      assert.equal(peak, 1);
+      await readClientBusinessHealth(client, fortnight, now);
+      assert.equal(calls, 4);
+      cacheNow += 3 * 60_000;
+      await readClientBusinessHealth(client, fortnight, now);
+      assert.equal(calls, 6);
+    } finally {
+      globalThis.fetch = providerFetch;
+    }
+  });
 });

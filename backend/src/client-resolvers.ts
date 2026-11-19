@@ -131,16 +131,16 @@ export const clientQueries = {
       integrations,
     });
   },
-  clientsBusinessHealthSignals: async (_: unknown, args: { organizationId?: string; days: number }, ctx: Context) => {
+  clientsBusinessHealthSignals: async (_: unknown, args: { organizationId?: string; days?: number }, ctx: Context) => {
     const user = await actor(ctx);
-    if (args.days < 1 || args.days > 366) return badInput('days must be 1..366');
+    if (args.days != null && (args.days < 1 || args.days > 366)) return badInput('days must be 1..366');
     const clients = await prisma.client.findMany({
       where: await organizationClientScope(user, args.organizationId),
       select: { id: true, reportingTimezone: true },
       orderBy: { id: 'asc' },
       take: 500,
     });
-    return fetchBusinessHealthSignals(clients, args.days);
+    return fetchBusinessHealthSignals(clients);
   },
   clientsOverview: async (_: unknown, args: { organizationId?: string; from: string; to: string }, ctx: Context) => {
     const user = await actor(ctx);
