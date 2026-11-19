@@ -1,10 +1,21 @@
-import { AlertCircle } from 'lucide-react';
+import { DropdownMenu } from 'radix-ui';
+import { AlertCircle, Check, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
 import { formatConversions, formatCurrency } from '@/lib/utils';
 import type { ClientOverview } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { StatStrip, type StatStripItem } from '@/components/ui/stat-strip';
 import { Delta, calcDelta } from '@/components/ui/delta';
 import type { InvestigationFocus } from '@/lib/investigations';
+import { useStoredState } from '@/lib/stored-state';
+import { Button } from '@/components/ui/button';
+
+const TILES = ['Revenue', 'Ad spend', 'MER', 'Blended CPA', 'Orders', 'AOV'] as const;
+
+/** The saved tile choice: known labels only, in strip order, never empty. */
+function parseTiles(stored: unknown): string[] {
+  const picked = Array.isArray(stored) ? TILES.filter((tile) => stored.includes(tile)) : [];
+  return picked.length > 0 ? picked : [...TILES];
+}
 
 export interface KpiStripProps {
   overview: ClientOverview;
@@ -29,6 +40,8 @@ function ConnectHint({ label, onConnect }: { label: string; onConnect?: () => vo
 
 export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: KpiStripProps) {
   const { totals, previousTotals, hasShopify, hasMeta, isMock, mixedCurrency } = overview;
+  const [collapsed, setCollapsed] = useStoredState('channelsync:kpi-collapsed', (stored) => stored === true);
+  const [tiles, setTiles] = useStoredState('channelsync:kpi-tiles', parseTiles);
 
   // Deltas
   const revDelta = calcDelta(totals.revenue, previousTotals?.revenue);
@@ -125,8 +138,56 @@ export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: Kp
     },
   ];
 
+  // An investigation keeps its highlighted tile on screen, whatever was hidden.
+  const shown = items.filter((item) => tiles.includes(item.label) || item.highlighted);
+  const isCollapsed = collapsed && !investigationFocus;
+  const toggleTile = (tile: string, on: boolean) => {
+    const next = on ? [...tiles, tile] : tiles.filter((t) => t !== tile);
+    if (next.length > 0) setTiles(parseTiles(next));
+  };
+
+  const controls = (
+    <div className="flex shrink-0 items-center gap-1">
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
+          <Button variant="ghost" size="icon-sm" aria-label="Choose summary metrics" title="Choose summary metrics">
+            <SlidersHorizontal className="size-4" />
+          </Button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content align="end" sideOffset={4} className="z-50 min-w-44 rounded-md border bg-background p-1 shadow-md">
+            <DropdownMenu.Label className="px-2 py-1.5 text-xs font-medium text-muted-foreground">Show in summary</DropdownMenu.Label>
+            {TILES.map((tile) => (
+              <DropdownMenu.CheckboxItem
+                key={tile}
+                checked={tiles.includes(tile)}
+                // The last visible tile can't be turned off.
+                disabled={tiles.length === 1 && tiles.includes(tile)}
+                onSelect={(event) => event.preventDefault()}
+                onCheckedChange={(on) => toggleTile(tile, on === true)}
+                className="relative flex cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1.5 text-xs outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent"
+              >
+                <span aria-hidden className="flex size-3.5 items-center justify-center rounded-sm border">
+                  <DropdownMenu.ItemIndicator><Check className="size-3" /></DropdownMenu.ItemIndicator>
+                </span>
+                {tile}
+              </DropdownMenu.CheckboxItem>
+            ))}
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+      {!investigationFocus && (
+        <Button variant="ghost" size="icon-sm" aria-expanded={!isCollapsed}
+          aria-label={isCollapsed ? 'Show summary' : 'Collapse summary'} title={isCollapsed ? 'Show summary' : 'Collapse summary'}
+          onClick={() => setCollapsed(!isCollapsed)}>
+          {isCollapsed ? <ChevronDown className="size-4" /> : <ChevronUp className="size-4" />}
+        </Button>
+      )}
+    </div>
+  );
+
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex shrink-0 flex-col gap-2">
       {(isMock || mixedCurrency) && (
         <div className="flex flex-wrap items-center gap-2">
           {isMock && <Badge variant="warning">Sample data</Badge>}
@@ -144,7 +205,24 @@ export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: Kp
         </div>
       )}
 
-      <StatStrip items={items} />
+      {isCollapsed ? (
+        <div role="group" aria-label="Summary" className="flex items-center gap-3 rounded-xl bg-canvas px-4 py-1.5 sm:px-5">
+          <dl className="flex min-w-0 flex-1 flex-wrap gap-x-5 gap-y-1 text-sm">
+            {shown.map((item) => (
+              <div key={item.label} className="flex items-baseline gap-1.5">
+                <dt className="text-xs text-muted-foreground">{item.label}</dt>
+                <dd className="font-semibold tabular-nums">{item.value}</dd>
+              </div>
+            ))}
+          </dl>
+          {controls}
+        </div>
+      ) : (
+        <div className="relative">
+          <StatStrip items={shown} className="pr-20 sm:pr-20" />
+          <div className="absolute right-2 top-2">{controls}</div>
+        </div>
+      )}
     </div>
   );
 }

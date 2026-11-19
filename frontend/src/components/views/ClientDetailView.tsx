@@ -14,7 +14,7 @@ import {
 import { clientRemovalNotes, managesOrganization } from '@/lib/removal';
 import { ROUTES } from '@/lib/routes';
 import { navigate, replaceNavigate } from '@/lib/router';
-import { closedDateRange, reportingToday } from '@/lib/date-range';
+import { closedDateRange, formatDateIso, formatRangeLabel, parseCustomRange, reportingToday, type DateRangeValue } from '@/lib/date-range';
 import { useAuth } from '@/context/AuthContext';
 import { useRules } from '@/context/RulesContext';
 import { useOrganization } from '@/context/OrganizationContext';
@@ -38,9 +38,9 @@ import {
   AdsTab,
   EmailTab,
   InventoryTab,
-  OrdersTab,
   needsConnectionSetup,
 } from '@/components/views/clients/channels';
+import type { DateRangeSelection } from '@/components/views/clients/detail/DateRangePicker';
 import {
   ClientHeader,
   KpiStrip,
@@ -49,14 +49,11 @@ import {
   TimezoneDialog,
   computeDateRange,
   parseRangePreset,
-  type DateRangePreset,
 } from '@/components/views/clients/detail';
 
 const NO_CLIENTS: Client[] = [];
-const VALID_TABS = ['overview', 'orders', 'inventory', 'ads', 'email', 'notes', 'business-health', 'business-settings'] as const;
+const VALID_TABS = ['overview', 'inventory', 'ads', 'email', 'notes', 'business-health', 'business-settings'] as const;
 type TabKey = (typeof VALID_TABS)[number];
-
-const RANGE_DAYS: Record<DateRangePreset, number> = { '7d': 7, '30d': 30, '90d': 90 };
 
 /** Warning dot plus screen-reader text on a tab whose connection needs setup. */
 function SetupMarker({ label }: { label: string }) {
@@ -142,14 +139,19 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const rawTab = (searchParams.get('tab') ?? '').toLowerCase();
   const activeTab: TabKey = VALID_TABS.includes(rawTab as TabKey) ? (rawTab as TabKey) : 'overview';
 
-  const rawRange = searchParams.get('range');
-  const activeRange: DateRangePreset = parseRangePreset(rawRange);
+  // One range drives every tab: ?from=&to= for custom days, otherwise the ?range= preset (30 days by default).
+  const activeRange = parseRangePreset(searchParams.get('range'));
+  const customFrom = searchParams.get('from');
+  const customTo = searchParams.get('to');
+  const range: DateRangeValue = useMemo(() => {
+    const custom = parseCustomRange(customFrom, customTo);
+    return custom ? { ...custom, preset: null } : { ...computeDateRange(activeRange), preset: activeRange };
+  }, [activeRange, customFrom, customTo]);
+  const { from, to } = range;
+  const rangeLabel = formatRangeLabel(range);
   const investigationFocus = parseInvestigationFocus(searchParams.get('investigate'));
 
-  const { from, to } = useMemo(() => computeDateRange(activeRange), [activeRange]);
-  const rangeDays = RANGE_DAYS[activeRange];
-
-  const updateSearch = (changes: { tab?: string; range?: string; missingCost?: boolean }) => {
+  const updateSearch = (changes: { tab?: string; range?: DateRangeSelection; missingCost?: boolean }) => {
     const params = new URLSearchParams(window.location.search);
     if (changes.tab !== undefined) {
       if (changes.tab === 'overview') {
@@ -159,10 +161,14 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
       }
     }
     if (changes.range !== undefined) {
-      if (changes.range === '30d') {
-        params.delete('range');
-      } else {
-        params.set('range', changes.range);
+      params.delete('range');
+      params.delete('from');
+      params.delete('to');
+      if ('from' in changes.range) {
+        params.set('from', changes.range.from);
+        params.set('to', changes.range.to);
+      } else if (changes.range.preset !== '30d') {
+        params.set('range', changes.range.preset);
       }
     }
     if (changes.missingCost === true) params.set('missingCost', '1');
@@ -199,7 +205,8 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   });
   const overview = overviewQuery.data?.clientOverview;
   const today = client ? reportingToday(client.reportingTimezone) : to;
-  const healthRange = closedDateRange(activeRange, today);
+  // Presets read closed reporting days (the 30-day one is the nightly snapshot); custom ranges are used as picked.
+  const healthRange = range.preset ? closedDateRange(range.preset, today) : { from, to };
   const businessHealthQuery = useQuery<{ clientBusinessHealth: ClientBusinessHealth }>(GET_CLIENT_BUSINESS_HEALTH, {
     variables: { clientId, ...healthRange },
     skip: !client || (activeTab !== 'business-health' && activeTab !== 'business-settings'),
@@ -307,8 +314,9 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         healthReasons={healthReasons}
         integrations={integrations}
         isAdmin={isAdmin}
-        activeRange={activeRange}
-        onSelectRange={(range) => updateSearch({ range })}
+        range={range}
+        today={formatDateIso(new Date())}
+        onSelectRange={(selection) => updateSearch({ range: selection })}
         onSelectTab={(tab) => updateSearch({ tab })}
         onConnectPlatform={() => setConnectOpen(true)}
         onOpenTimezone={() => setTimezoneOpen(true)}
@@ -325,7 +333,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
 
       {/* KPI Strip */}
       {overview && investigationFocus && (
-        <InvestigationContext client={client} overview={overview} rules={rules} focus={investigationFocus} range={activeRange} onClose={closeInvestigation} />
+        <InvestigationContext client={client} overview={overview} rules={rules} focus={investigationFocus} range={range.preset ?? '30d'} rangeLabel={rangeLabel} onClose={closeInvestigation} />
       )}
       {overview && (
         <KpiStrip
@@ -343,10 +351,6 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
       >
         <ClientTabsList activeTab={activeTab}>
           <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="orders" className="inline-flex items-center gap-1.5">
-            Orders
-            {shopifyNeedsSetup && <SetupMarker label="Needs Shopify connection" />}
-          </TabsTrigger>
           <TabsTrigger value="inventory" className="inline-flex items-center gap-1.5">
             Inventory
             {shopifyNeedsSetup && <SetupMarker label="Needs Shopify connection" />}
@@ -367,7 +371,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
               overview={overview}
               notes={notes}
               integrations={integrations}
-              rangeLabel={`Last ${rangeDays} days`}
+              rangeLabel={rangeLabel}
               onSelectTab={(tab) => updateSearch({ tab })}
               onAddNote={() => setNoteDialog({ note: null })}
             />
@@ -376,15 +380,6 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
               Loading performance data…
             </div>
           )}
-        </TabsContent>
-
-        <TabsContent value="orders" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <OrdersTab
-            integrations={shopifyIntegrations}
-            days={overview?.days}
-            currency={overview?.currency ?? 'USD'}
-            rangeLabel={`Last ${rangeDays} days`}
-          />
         </TabsContent>
 
         <TabsContent value="inventory" className="mt-0 flex min-h-0 flex-1 flex-col">
