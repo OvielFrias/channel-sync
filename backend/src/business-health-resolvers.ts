@@ -220,7 +220,9 @@ export const businessHealthMutations = {
       if (data.startDate <= previous.startDate) {
         return badInput('New startDate must be after the existing expense startDate');
       }
-      await db.clientExpense.update({ where: { id: previous.id }, data: { endDate: dayBefore(data.startDate) } });
+      const cutoff = dayBefore(data.startDate);
+      const endDate = previous.endDate && previous.endDate < cutoff ? previous.endDate : cutoff;
+      await db.clientExpense.update({ where: { id: previous.id }, data: { endDate } });
       const successor = await db.clientExpense.create({ data: { clientId: previous.clientId, ...data, createdBy: user.id } });
       await db.clientExpenseReplacement.create({
         data: { originalId: previous.id, successorId: successor.id, terms },
@@ -237,7 +239,10 @@ export const businessHealthMutations = {
       const setting = await db.productSetting.upsert({
         where: { clientId_productKey: { clientId: args.clientId, productKey } },
         create: { clientId: args.clientId, productKey, leadTimeDays: leadTimeDays ?? null, fallbackUnitCost: fallbackUnitCost ?? null },
-        update: { leadTimeDays, fallbackUnitCost },
+        update: {
+          ...(leadTimeDays !== undefined && { leadTimeDays }),
+          ...(fallbackUnitCost !== undefined && { fallbackUnitCost }),
+        },
       });
       invalidateBusinessHealthReads(args.clientId);
       return serialize(setting);

@@ -7,7 +7,7 @@ import { BusinessHealthTab } from './BusinessHealthTab';
 import { BusinessSettingsTab } from './BusinessSettingsTab';
 import type { Expense } from '@/lib/business-health';
 import { demoBusinessHealth, demoClients } from '@/lib/demoData';
-import { ADD_CLIENT_EXPENSE, END_CLIENT_EXPENSE, GET_BUSINESS_SETTINGS, REPLACE_CLIENT_EXPENSE } from '@/lib/graphql';
+import { ADD_CLIENT_EXPENSE, END_CLIENT_EXPENSE, GET_BUSINESS_SETTINGS, REPLACE_CLIENT_EXPENSE, UPSERT_PRODUCT_SETTING } from '@/lib/graphql';
 
 const clientId = demoClients[0].id;
 const today = '2026-11-18';
@@ -16,10 +16,19 @@ const expense: Expense & { __typename: string } = {
   __typename: 'ClientExpense',
   id: 'shipping', name: 'Shipping', amount: '3', startDate: '2026-11-01', endDate: null, type: 'PER_ORDER_FLAT',
 };
-const settings = (clientExpenses = [expense]) => ({
+const savedProduct = {
+  __typename: 'ProductSetting', id: 'setting-1',
+  productKey: health.stockRunway.find(row => row.productTitle === 'Rosehip Face Oil' && row.variantTitle === 'Large')!.variantId,
+  fallbackUnitCost: '25', leadTimeDays: null as number | null,
+};
+const demoProductSettings = health.stockRunway.filter(row => row.fallbackUnitCost != null).map(row => ({
+  ...savedProduct, id: row.variantId, productKey: row.variantId, fallbackUnitCost: row.fallbackUnitCost!,
+}));
+const settings = (clientExpenses = [expense], productSettings: typeof savedProduct[] = []) => ({
   request: { query: GET_BUSINESS_SETTINGS, variables: { clientId } },
   result: { data: {
     clientExpenses,
+    clientProductSettings: [...demoProductSettings, ...productSettings],
     clientBusinessDefaults: null,
     clientBusinessHealthAlertRules: [
       { __typename: 'BusinessHealthAlertRule', type: 'STOCK_RUNWAY', enabled: true },
@@ -43,7 +52,7 @@ describe('Business Health', () => {
   it('links estimates to missing costs and explains unreachable and no-Meta states', () => {
     const openSettings = vi.fn();
     render(<BusinessHealthTab health={{
-      ...health, hasMeta: false, actualMetaRoas: null, breakEvenRoas: null, notReachable: true, belowBreakEven: false,
+      ...health, hasMeta: false, metaRoasAvailable: false, actualMetaRoas: null, breakEvenRoas: null, notReachable: true, belowBreakEven: false,
     }} openSettings={openSettings} />);
     expect(screen.getByText('Not reachable')).toBeInTheDocument();
     expect(screen.getByText('Estimate')).toBeInTheDocument();
@@ -53,10 +62,54 @@ describe('Business Health', () => {
   });
 
   it('shows an unavailable comparison when Meta reporting days are incomplete', () => {
-    render(<BusinessHealthTab health={{ ...health, comparisonAvailable: false, actualMetaRoas: '9.87' }} openSettings={vi.fn()} />);
+    render(<BusinessHealthTab health={{ ...health, comparisonAvailable: false, metaRoasAvailable: false, actualMetaRoas: null }} openSettings={vi.fn()} />);
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
-    expect(screen.getByText(/needs complete Meta reporting days/)).toBeInTheDocument();
-    expect(screen.queryByText('9.87×')).not.toBeInTheDocument();
+    expect(screen.getByText(/complete Meta reporting days/)).toBeInTheDocument();
+  });
+
+  it('shows standalone Meta ROAS when Shopify history is unavailable', () => {
+    render(<BusinessHealthTab health={{
+      ...health, comparisonAvailable: false, actualMetaRoas: '2', breakEvenRoas: null,
+      marginStatus: 'HISTORY_UNAVAILABLE', belowBreakEven: false,
+    }} openSettings={vi.fn()} />);
+    expect(screen.getByText('2×')).toBeInTheDocument();
+    expect(screen.getByText(/Shopify order access/)).toBeInTheDocument();
+    expect(screen.queryByText('Below break-even')).not.toBeInTheDocument();
+  });
+
+  it('reopens the editor from saved settings and sends only changed fields', async () => {
+    const { productKey } = savedProduct;
+    const updated = { ...savedProduct, leadTimeDays: 9 };
+    renderSettings([
+      settings(),
+      {
+        request: { query: UPSERT_PRODUCT_SETTING, variables: { clientId, input: { productKey, fallbackUnitCost: '25' } } },
+        result: { data: { upsertProductSetting: savedProduct } },
+      },
+      settings([expense], [savedProduct]),
+      {
+        request: { query: UPSERT_PRODUCT_SETTING, variables: { clientId, input: { productKey, leadTimeDays: 9 } } },
+        result: { data: { upsertProductSetting: updated } },
+      },
+      settings([expense], [updated]),
+    ]);
+    const editName = 'Edit Rosehip Face Oil · Large';
+    await screen.findByText('Shipping');
+    fireEvent.click(screen.getByRole('button', { name: editName }));
+    let dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByLabelText('Fallback unit cost')).toHaveValue('');
+    fireEvent.change(dialog.getByLabelText('Fallback unit cost'), { target: { value: '25' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    await screen.findByText('25');
+
+    // The health snapshot passed to the tab still has a blank fallback cost.
+    fireEvent.click(screen.getByRole('button', { name: editName }));
+    dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByLabelText('Fallback unit cost')).toHaveValue('25');
+    fireEvent.change(dialog.getByLabelText('Lead time in days'), { target: { value: '9' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    const row = await screen.findByRole('row', { name: /Rosehip Face Oil · Large.*9 days/ });
+    expect(within(row).getByText('25')).toBeInTheDocument();
   });
 
   it('shows only variants missing both costs and hides write actions for analysts', async () => {

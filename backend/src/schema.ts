@@ -184,6 +184,7 @@ export const typeDefs = /* GraphQL */ `
     stockRunway: [BusinessHealthStockRunway!]!
     breakEvenRoas: String
     actualMetaRoas: String
+    metaRoasAvailable: Boolean!
     comparisonAvailable: Boolean!
     computedAt: String
     metaCurrencyMismatch: Boolean!

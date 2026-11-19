@@ -19,6 +19,7 @@ type BusinessRule = { type: keyof typeof alertLabels; enabled: boolean };
 
 type Settings = {
   clientExpenses: Expense[];
+  clientProductSettings: { productKey: string; fallbackUnitCost: string | null; leadTimeDays: number | null }[];
   clientBusinessHealthAlertRules: BusinessRule[];
   clientBusinessDefaults: { defaultLeadTimeDays: number | null } | null;
 };
@@ -63,7 +64,7 @@ function EditSettingsDialog({ edit, today, onClose, save }: {
           <DialogDescription id={descriptionId}>
             {edit.kind === 'product' ? variantName(edit.variant)
               : edit.kind === 'default' ? 'Leave blank to use the 14-day default.'
-              : edit.kind === 'replace' ? 'The current expense ends the day before its replacement starts.'
+              : edit.kind === 'replace' ? 'The current expense ends before the replacement starts. Any earlier end date stays in effect.'
               : edit.kind === 'end' ? 'The expense still applies on the end date.' : 'Choose when the expense starts applying.'}
           </DialogDescription>
         </DialogHeader>
@@ -147,8 +148,14 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
       const leadTime = field('leadTimeDays');
       const days = leadTime ? Number(leadTime) : null;
       if (edit.kind === 'product') {
+        const fallbackUnitCost = field('fallbackUnitCost') || null;
+        const costChanged = fallbackUnitCost !== edit.variant.fallbackUnitCost;
+        const leadTimeChanged = days !== edit.variant.variantLeadTimeDays;
+        if (!costChanged && !leadTimeChanged) return;
         await upsertProduct({ variables: { clientId, input: {
-          productKey: edit.variant.variantId, fallbackUnitCost: field('fallbackUnitCost') || null, leadTimeDays: days,
+          productKey: edit.variant.variantId,
+          ...(costChanged && { fallbackUnitCost }),
+          ...(leadTimeChanged && { leadTimeDays: days }),
         } } });
       } else {
         await setDefaults({ variables: { clientId, input: { defaultLeadTimeDays: days } } });
@@ -161,7 +168,17 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
 
   const defaults = settings.data?.clientBusinessDefaults?.defaultLeadTimeDays ?? null;
   const expenses = settings.data?.clientExpenses ?? [];
-  const variants = health?.stockRunway.filter(row => !missingCost || missingUnitCost(row)) ?? [];
+  const currentSettings = new Map(settings.data?.clientProductSettings.map(row => [row.productKey, row]));
+  const variants = health?.stockRunway.map(row => {
+    if (!settings.data) return row;
+    const saved = currentSettings.get(row.variantId);
+    return {
+      ...row,
+      fallbackUnitCost: saved?.fallbackUnitCost ?? null,
+      variantLeadTimeDays: saved?.leadTimeDays ?? null,
+      leadTimeDays: saved?.leadTimeDays ?? defaults ?? 14,
+    };
+  }).filter(row => !missingCost || missingUnitCost(row)) ?? [];
   return (
     <div className="space-y-4">
       {refreshFailed && <p role="status" className="text-sm text-warning">Saved. Reload the page to see updated settings.</p>}
@@ -221,6 +238,7 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
                   <TableCell>{row.unitCost ?? '—'}</TableCell><TableCell>{row.fallbackUnitCost ?? '—'}</TableCell>
                   <TableCell>{row.leadTimeDays} days{row.variantLeadTimeDays == null ? ' (default)' : ''}</TableCell>
                   {canWrite && <TableCell><Button size="sm" variant="ghost" aria-label={`Edit ${variantName(row)}`}
+                    disabled={!settings.data || settings.loading || !!settings.error}
                     onClick={() => setEdit({ kind: 'product', variant: row })}>Edit</Button></TableCell>}
                 </TableRow>
               ))}

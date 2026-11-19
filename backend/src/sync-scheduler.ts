@@ -63,7 +63,10 @@ async function runSync(only?: string[]) {
   const meta = await prisma.integration.findMany({
     where: { ...scope, platform: 'meta_ads', enabled: true, currency: { not: null },
       client: { organization: { metaConnection: { isNot: null } } } },
-    select: { id: true, clientId: true, sourceAccountId: true, sourceTimezone: true, currency: true },
+    select: {
+      id: true, clientId: true, sourceAccountId: true, sourceTimezone: true, currency: true,
+      client: { select: { reportingTimezone: true } },
+    },
   });
 
   // Klaviyo and Omnisend accounts each read with their own stored key.
@@ -89,7 +92,8 @@ async function runSync(only?: string[]) {
   }
   const syncedMeta = new Set<string>();
   for (const integration of meta) {
-    const synced = await attempt(`meta ${integration.sourceAccountId}`, () => syncMetaInsightsFor(integration, SYNC_DAYS, false, reportingNow));
+    const synced = await attempt(`meta ${integration.sourceAccountId}`, () =>
+      syncMetaInsightsFor(integration, SYNC_DAYS, false, reportingNow, integration.client.reportingTimezone));
     if (synced) syncedMeta.add(integration.id);
   }
   for (const integration of email) {

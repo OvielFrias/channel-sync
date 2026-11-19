@@ -224,6 +224,7 @@ type ClientBusinessHealth {
   stockRunway: [BusinessHealthStockRunway!]!
   breakEvenRoas: String
   actualMetaRoas: String
+  metaRoasAvailable: Boolean!
   comparisonAvailable: Boolean!
   computedAt: String
   metaCurrencyMismatch: Boolean!

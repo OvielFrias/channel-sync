@@ -28,7 +28,7 @@ const { signAccessToken } = await import('../auth.js');
 const { userIdFromAuthHeader } = await import('../context.js');
 const { encryptSecret, decryptSecret } = await import('./secret-box.js');
 const { SHOPIFY_SCOPES, buildAuthorizeUrl, completeInstall, isValidShopifyHmac, registerShopifyApp } = await import('./shopify-oauth.js');
-const { closedDayRange, localMidnightInstant, storeDate } = await import('./shopify-daily.js');
+const { addDays, closedDayRange, localMidnightInstant, storeDate } = await import('./shopify-daily.js');
 const { scaledDecimal } = await import('./metric-import.js');
 const { createShopifyOAuthServer } = await import('../shopify-oauth-server.js');
 
@@ -505,10 +505,10 @@ test('Business Health waits for Shopify GraphQL cost capacity before retrying a 
   assert.equal(attempts, 2);
 });
 
-test('Meta 503s and lagging account days leave an open break-even alert untouched', async (t) => {
+test('scheduled Meta sync covers closed reporting days and retries incomplete data before changing alerts', async t => {
   const { syncAllIntegrations } = await import('../sync-scheduler.js');
   const { closedBusinessHealthRange, readClientBusinessHealth } = await import('./client-business-health.js');
-  const now = new Date(today + 'T12:00:00Z');
+  const now = new Date(today + 'T02:00:00Z');
   t.mock.method(Date, 'now', () => now.getTime());
   const client = { id: 'client-a', reportingTimezone: 'UTC' };
   const organizationId = 'org-move-fwd';
@@ -528,22 +528,37 @@ test('Meta 503s and lagging account days leave an open break-even alert untouche
   } });
   let metaUnavailable = false;
   let omitLatest = false;
+  let requested: { since: string; until: string } | undefined;
   const shopFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     if (url.hostname !== 'graph.facebook.com') return shopFetch(input, init);
     if (metaUnavailable) return Response.json({ error: { message: 'Unavailable' } }, { status: 503 });
     const { since, until } = JSON.parse(url.searchParams.get('time_range')!);
-    assert.equal((Date.parse(until) - Date.parse(since)) / 86_400_000, 29);
-    return Response.json({ data: Array.from({ length: omitLatest ? 29 : 30 }, (_, i) => ({
-      date_start: new Date(Date.parse(since + 'T00:00:00Z') + i * 86_400_000).toISOString().slice(0, 10),
+    requested = { since, until };
+    const length = (Date.parse(until) - Date.parse(since)) / 86_400_000 + (omitLatest ? 0 : 1);
+    return Response.json({ data: Array.from({ length }, (_, i) => ({
+      date_start: addDays(since, i),
       account_currency: 'USD', spend: '10', action_values: [{ action_type: 'omni_purchase', value: '18' }],
     })) });
   };
   const openAlerts = () => prisma.notification.findMany({
     where: { clientId: client.id, metricKey: 'break_even_roas', resolvedAt: null },
   });
-  await syncAllIntegrations();
+  for (const [reportingTimezone, start, end] of [
+    ['America/Denver', -31, -2],
+    ['Australia/Sydney', -30, -1],
+    ['UTC', -30, -1],
+  ] as const) {
+    const reportingClient = { ...client, reportingTimezone };
+    await prisma.client.update({ where: { id: client.id }, data: { reportingTimezone } });
+    await syncAllIntegrations();
+    assert.deepEqual(requested, { since: dayOffset(start), until: dayOffset(end) }, reportingTimezone);
+    const health = await readClientBusinessHealth(reportingClient, closedBusinessHealthRange(reportingClient, now, 30), now);
+    assert.equal(health.comparisonAvailable, true, reportingTimezone);
+    assert.equal(health.actualMetaRoas, '1.8');
+    assert.equal((await openAlerts()).length, 1);
+  }
   const [opened] = await openAlerts();
   assert.ok(opened);
   await prisma.clientExpense.delete({ where: { id: expense.id } });
@@ -563,20 +578,22 @@ test('Meta 503s and lagging account days leave an open break-even alert untouche
   assert.equal((await readClientBusinessHealth(client, closedBusinessHealthRange(client, now, 30), now)).comparisonAvailable, false);
 
   omitLatest = false;
-  const ahead = { ...client, reportingTimezone: 'Pacific/Kiritimati' };
+  const ahead = { ...client, reportingTimezone: 'Australia/Sydney' };
   await prisma.client.update({ where: { id: client.id }, data: { reportingTimezone: ahead.reportingTimezone } });
-  await prisma.integration.update({ where: { id: metaId }, data: { sourceTimezone: 'Pacific/Honolulu' } });
+  await prisma.integration.update({ where: { id: metaId }, data: { sourceTimezone: 'America/Denver' } });
   await syncAllIntegrations();
   assert.equal((await openAlerts())[0]?.id, opened.id);
   const lagged = await readClientBusinessHealth(ahead, closedBusinessHealthRange(ahead, now, 30), now);
   assert.equal(lagged.comparisonAvailable, false);
   assert.equal(lagged.actualMetaRoas, null);
+  assert.deepEqual(requested, { since: dayOffset(-30), until: dayOffset(-2) });
 
-  await prisma.client.update({ where: { id: client.id }, data: { reportingTimezone: 'UTC' } });
-  await prisma.integration.update({ where: { id: metaId }, data: { sourceTimezone: 'UTC' } });
+  // The next run retries the missing day after it closes in the account timezone.
+  now.setUTCHours(8);
   await syncAllIntegrations();
+  assert.deepEqual(requested, { since: dayOffset(-30), until: dayOffset(-1) });
   assert.deepEqual(await openAlerts(), []);
-  assert.equal((await readClientBusinessHealth(client, closedBusinessHealthRange(client, now, 30), now)).actualMetaRoas, '1.8');
+  assert.equal((await readClientBusinessHealth(ahead, closedBusinessHealthRange(ahead, now, 30), now)).actualMetaRoas, '1.8');
 });
 
 test('a completed install starts the store\'s first sync', async () => {

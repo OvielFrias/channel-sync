@@ -30,6 +30,7 @@ export interface ClientBusinessHealth {
   marginStatus: MarginStatus;
   breakEvenRoas: string | null;
   actualMetaRoas: string | null;
+  metaRoasAvailable: boolean;
   comparisonAvailable: boolean;
   metaCurrencyMismatch: boolean;
   notReachable: boolean;

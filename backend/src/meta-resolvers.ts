@@ -224,9 +224,13 @@ export const metaMutations = {
 // Callers check access and bound `days`; the sync scheduler calls this without a user.
 export async function syncMetaInsightsFor(
   integration: { id: string; clientId: string; sourceAccountId: string; sourceTimezone: string; currency: string | null },
-  days: number, isMock: boolean, now = new Date(),
+  days: number, isMock: boolean, now = new Date(), reportingTimezone = integration.sourceTimezone,
 ) {
-  const range = closedDayRange(now.getTime(), integration.sourceTimezone, days);
+  const range = closedDayRange(now.getTime(), reportingTimezone, days);
+  // Account-day labels can still be open when the client's reporting day closes.
+  // Import the closed portion now and pick up the remaining days on the next run.
+  const accountThrough = addDays(storeDate(now.getTime(), integration.sourceTimezone), -1);
+  if (accountThrough < range.until) range.until = accountThrough;
   const saveCoverage = async (succeeded: boolean, inputs: MetaDailyInput[]) => {
     // A returned spend row with no purchase action represents zero purchase revenue.
     // When Meta reported purchases but omitted revenue, the day's comparison is incomplete.

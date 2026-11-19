@@ -1024,7 +1024,7 @@ export const GET_CLIENT_BUSINESS_HEALTH = gql`
   query GetClientBusinessHealth($clientId: ID!, $from: String!, $to: String!) {
     clientBusinessHealth(clientId: $clientId, from: $from, to: $to) {
       clientId from to computedAt currency hasShopify hasMeta inventoryAvailable runwayAvailable marginStatus comparisonAvailable
-      breakEvenRoas actualMetaRoas metaCurrencyMismatch notReachable costCoverage isEstimate belowBreakEven fixedExpenses
+      breakEvenRoas actualMetaRoas metaRoasAvailable metaCurrencyMismatch notReachable costCoverage isEstimate belowBreakEven fixedExpenses
       stockRunway {
         variantId productTitle variantTitle sku quantity unitCost fallbackUnitCost variantLeadTimeDays
         velocity30 velocity7 daysLeft stockOutDate leadTimeDays belowLeadTime
@@ -1036,6 +1036,7 @@ export const GET_CLIENT_BUSINESS_HEALTH = gql`
 export const GET_BUSINESS_SETTINGS = gql`
   query GetBusinessSettings($clientId: ID!) {
     clientExpenses(clientId: $clientId) { id name type amount startDate endDate }
+    clientProductSettings(clientId: $clientId) { id productKey fallbackUnitCost leadTimeDays }
     clientBusinessDefaults(clientId: $clientId) { clientId defaultLeadTimeDays }
     clientBusinessHealthAlertRules(clientId: $clientId) { type enabled }
   }

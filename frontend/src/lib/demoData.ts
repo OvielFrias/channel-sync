@@ -445,7 +445,7 @@ export function demoBusinessHealth(clientId: string, from: string, to: string, n
     clientId, from, to, computedAt: new Date(now).toISOString(), comparisonAvailable: !!brand,
     currency: brand ? CURRENCY : null, hasShopify: !!brand, hasMeta: !!brand, inventoryAvailable: !!brand,
     runwayAvailable: !!brand, marginStatus: brand ? 'READY' : 'NO_SHOPIFY',
-    breakEvenRoas: breakEven?.toString() ?? null, actualMetaRoas: actual?.toString() ?? null, metaCurrencyMismatch: false,
+    breakEvenRoas: breakEven?.toString() ?? null, actualMetaRoas: actual?.toString() ?? null, metaRoasAvailable: !!brand, metaCurrencyMismatch: false,
     notReachable: false, costCoverage: brand ? '88' : null, isEstimate: !!brand,
     belowBreakEven: actual !== null && breakEven !== null && actual < breakEven,
     fixedExpenses: brand ? '180' : null, stockRunway,

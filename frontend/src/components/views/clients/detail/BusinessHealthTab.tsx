@@ -48,13 +48,13 @@ export function BusinessHealthTab({ health, openSettings }: {
           },
           {
             label: 'Actual Meta ROAS',
-            value: health.comparisonAvailable
-              ? <>{ratio(health.actualMetaRoas)} {health.belowBreakEven && <Badge variant="outline" className="text-warning">Below break-even</Badge>}</>
+            value: health.metaRoasAvailable
+              ? <>{ratio(health.actualMetaRoas)} {health.comparisonAvailable && health.belowBreakEven && <Badge variant="outline" className="text-warning">Below break-even</Badge>}</>
               : 'Unavailable',
             hint: !health.hasMeta ? 'Connect Meta to see actual ROAS.'
-              : health.metaCurrencyMismatch ? 'Currency differences prevent a comparison.'
-              : !health.comparisonAvailable ? 'A comparison needs complete Meta reporting days and Shopify sales for this period.'
+              : !health.metaRoasAvailable ? 'Actual ROAS needs complete Meta reporting days in one currency.'
               : health.actualMetaRoas == null ? 'No Meta spend reported in this range.'
+              : health.metaCurrencyMismatch ? 'Currency differences prevent a break-even comparison.'
               : 'Meta-attributed purchase revenue per unit of ad spend.',
           },
         ]} />

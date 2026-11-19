@@ -189,6 +189,20 @@ test('organization OWNER and ADMIN can write expenses, product settings, and def
   });
 });
 
+test('product setting patches preserve omitted fields and clear explicit nulls', async () => {
+  const key = { clientId: 'client-a3', productKey: 'patch-test' };
+  const save = async (changes: Record<string, unknown>) => {
+    const result = await request(upsertSettingMutation, 'owner-a', settingVariables({ ...key, ...changes }));
+    allowed(result);
+    const { fallbackUnitCost, leadTimeDays } = result.data!.upsertProductSetting as Record<string, unknown>;
+    return { fallbackUnitCost, leadTimeDays };
+  };
+  assert.deepEqual(await save({ fallbackUnitCost: '25' }), { fallbackUnitCost: '25', leadTimeDays: null });
+  assert.deepEqual(await save({ leadTimeDays: 9 }), { fallbackUnitCost: '25', leadTimeDays: 9 });
+  assert.deepEqual(await save({ fallbackUnitCost: null }), { fallbackUnitCost: null, leadTimeDays: 9 });
+  assert.deepEqual(await save({ leadTimeDays: null }), { fallbackUnitCost: null, leadTimeDays: null });
+});
+
 test('analysts read assigned clients but cannot write business-health data', async () => {
   const expenses = await request(`{ clientExpenses(clientId:"client-a") { ${expenseFields} } }`, 'analyst-a');
   allowed(expenses);
@@ -331,6 +345,24 @@ test('concurrent identical expense replacements return one successor and differe
   assert.match(conflict.errors![0].message, /already been replaced/);
   assert.equal(await prisma.clientExpense.count({ where: { clientId: original.clientId, name: input.name } }), 1);
   assert.equal((await prisma.clientExpense.findUniqueOrThrow({ where: { id: original.id } })).endDate, '2026-02-28');
+});
+
+test('replacing an ended expense preserves the gap before its successor', async () => {
+  const original = await prisma.clientExpense.create({ data: {
+    clientId: 'client-a3', name: 'Shipping', type: 'PER_ORDER_FLAT', amount: '12',
+    startDate: '2026-11-01', endDate: '2026-11-20',
+  } });
+  const replacement = await request(`mutation($id: ID!, $input: ClientExpenseInput!) {
+    replaceClientExpense(id: $id, input: $input) { id startDate }
+  }`, 'owner-a', {
+    id: original.id,
+    input: { name: 'Shipping', type: 'PER_ORDER_FLAT', amount: '15', startDate: '2026-12-01' },
+  });
+  allowed(replacement);
+  assert.equal((await prisma.clientExpense.findUniqueOrThrow({ where: { id: original.id } })).endDate, '2026-11-20');
+  const gap = await request('{ clientExpenses(clientId:"client-a3", asOf:"2026-11-25") { id } }', 'owner-a');
+  allowed(gap);
+  assert.deepEqual(gap.data?.clientExpenses, []);
 });
 
 test('clientExpenses asOf returns only rows active on that inclusive day', async () => {
@@ -501,6 +533,20 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
   assert.equal(health.stockRunway[0].stockOutDate, '2026-11-22');
   assert.equal(health.stockRunway[0].belowLeadTime, true);
   assert.equal((await fetchClientBusinessHealth(client, { ...range, from: '2026-08-20' }, now)).marginStatus, 'HISTORY_UNAVAILABLE');
+  await t.test('shows standalone Meta ROAS for a complete range outside Shopify order access', async () => {
+    const date = '2026-08-20';
+    const historical = { ...metric, sourceKey: 'day:' + date, periodStart: new Date(date) };
+    await prisma.metric.createMany({ data: [
+      { ...historical, attributionKey: 'none', metricKey: 'ad_spend', valueScaled: 1000n },
+      { ...historical, attributionKey: ATTRIBUTION_KEY, metricKey: 'conversion_value', valueScaled: 2000n },
+    ] });
+    const health = await fetchClientBusinessHealth(client, { from: date, to: date }, now);
+    assert.equal(health.marginStatus, 'HISTORY_UNAVAILABLE');
+    assert.equal(health.actualMetaRoas, '2');
+    assert.equal(health.breakEvenRoas, null);
+    assert.equal(health.comparisonAvailable, false);
+    assert.equal(health.belowBreakEven, false);
+  });
   shopifyCost = null;
   const withFallback = await fetchClientBusinessHealth(client, range, now);
   assert.equal(withFallback.breakEvenRoas, '2.857142857142857142857142857142857142857');

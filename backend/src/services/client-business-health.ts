@@ -56,7 +56,7 @@ export async function fetchClientBusinessHealth(
     prisma.clientExpense.findMany({
       where: { clientId, startDate: { lte: to }, OR: [{ endDate: null }, { endDate: { gte: from } }] },
     }),
-    options.syncedMeta || options.skipShopify ? [] : prisma.metric.findMany({
+    options.syncedMeta ? [] : prisma.metric.findMany({
       where: {
         integration: { clientId, enabled: true, platform: 'meta_ads' },
         isMock: false,
@@ -94,7 +94,7 @@ export async function fetchClientBusinessHealth(
     const sync = account.businessHealthMetaSync;
     const freshDays = sync?.days as Record<string, MetaMoney> | undefined;
     if (!account.currency || salesThrough >= storeDate(now.getTime(), account.sourceTimezone)
-      || sync?.succeeded === false || (options.syncedMeta && (!options.syncedMeta.has(account.id) || !sync))) {
+      || (options.syncedMeta && (!options.syncedMeta.has(account.id) || !sync?.succeeded))) {
       metaCovered = false;
       continue;
     }
@@ -198,9 +198,10 @@ export async function fetchClientBusinessHealth(
       row.belowLeadTime = false;
     }
   }
-  const comparisonAvailable = marginStatus === 'READY' && metaCovered && compatibleMeta;
+  const metaRoasAvailable = metaCovered && metaCurrencies.size === 1;
+  const comparisonAvailable = marginStatus === 'READY' && metaRoasAvailable && compatibleMeta;
   const comparisonMeta = comparisonAvailable ? meta : [];
-  const actual = actualMetaRoas(comparisonMeta);
+  const actual = actualMetaRoas(metaRoasAvailable ? meta : []);
   const margin = marginStatus === 'READY' ? breakEven(orders, expenses, comparisonMeta) : null;
   return {
     clientId, from, to, currency, hasShopify, hasMeta: metaAccounts.length > 0, inventoryAvailable, runwayAvailable,
@@ -210,6 +211,7 @@ export async function fetchClientBusinessHealth(
       || a.productTitle.localeCompare(b.productTitle) || a.variantTitle.localeCompare(b.variantTitle)) : [],
     breakEvenRoas: margin?.breakEvenRoas ?? null,
     actualMetaRoas: actual.ratio,
+    metaRoasAvailable,
     comparisonAvailable,
     metaCurrencyMismatch: !compatibleMeta,
     notReachable: margin?.notReachable ?? false,
@@ -263,12 +265,14 @@ export async function readClientBusinessHealth(client: HealthClient, range: Rang
       // The client's reporting day can roll over between scheduled runs. Keep the
       // actual snapshot range so the tab shows the same 30 days as the alerts.
       const health = snapshot.read as HealthRead;
-      const metaFailed = health.comparisonAvailable && await prisma.businessHealthMetaSync.count({
+      // Snapshots from before standalone Meta ROAS used comparison availability for both metrics.
+      const metaRoasAvailable = health.metaRoasAvailable ?? health.comparisonAvailable;
+      const metaFailed = metaRoasAvailable && await prisma.businessHealthMetaSync.count({
         where: { succeeded: false, integration: { clientId: client.id, enabled: true } },
       }) > 0;
       return {
-        ...health, computedAt: snapshot.computedAt.toISOString(),
-        ...(metaFailed ? { comparisonAvailable: false, actualMetaRoas: null, belowBreakEven: false } : {}),
+        ...health, metaRoasAvailable, computedAt: snapshot.computedAt.toISOString(),
+        ...(metaFailed ? { metaRoasAvailable: false, comparisonAvailable: false, actualMetaRoas: null, belowBreakEven: false } : {}),
       };
     }
     const { breakEvenInputs: _, ...health } = await fetchClientBusinessHealth(client, range, now, { skipShopify: true });

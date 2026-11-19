@@ -50,6 +50,12 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
     { id: `${args.clientId}-order`, name: 'Fulfillment', type: 'PER_ORDER_FLAT', amount: '3.50', startDate: '2026-01-01', endDate: null },
     { id: `${args.clientId}-percent`, name: 'Processing', type: 'PER_ORDER_PERCENT', amount: '2.9', startDate: '2026-01-01', endDate: null },
   ]],
+  clientProductSettings: ['ProductSetting', args => demoBusinessHealth(args.clientId, today(), today()).stockRunway.flatMap(row =>
+    row.fallbackUnitCost == null && row.variantLeadTimeDays == null ? [] : [{
+      id: `${args.clientId}-setting-${row.variantId}`, clientId: args.clientId, productKey: row.variantId,
+      fallbackUnitCost: row.fallbackUnitCost, leadTimeDays: row.variantLeadTimeDays,
+    }],
+  )],
   clientBusinessHealthAlertRules: ['BusinessHealthAlertRule', () => [
     { type: 'STOCK_RUNWAY', enabled: true }, { type: 'BREAK_EVEN_ROAS', enabled: true },
   ]],
