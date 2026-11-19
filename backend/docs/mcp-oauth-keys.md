@@ -98,10 +98,19 @@ hand the sender a code for their own PKCE verifier. So:
 3. `/oauth/complete` issues the 60-second code and redirects to the client's callback with `code`,
    `state` and `iss` only if the request is approved, unexpired and not yet completed, the cookie's
    hash matches and the secret's hash matches. It then clears the cookie. Anything else issues
-   nothing and shows a plain error page (403, `no-store`, `frame-ancestors 'none'`, `no-referrer`).
+   nothing and shows a plain error page (403, `no-store`, `frame-ancestors 'none'`, `no-referrer`)
+   that tells the user not to send its address to anyone and to start again from Claude. If the
+   secret's hash matches an approved, unexpired, uncompleted request but the cookie is missing or
+   does not match, the request row is deleted as well, so the browser that has the cookie cannot
+   finish it with that URL later. Only someone holding the 256-bit secret can cause this.
 
 The person who opened a forwarded link has the secret but not the cookie. The person who sent it
-has the cookie but not the secret. Neither can complete it. Deny still sends `error=access_denied`
+has the cookie but not the secret. Neither can complete it.
+
+A forwarded `/oauth/authorize` URL is a different case, and the cookie does not stop it: the
+victim's own browser starts the request and gets the cookie, so it can complete it. The defences
+there are the warning on the consent page and Claude's own `state` check on its callback. No
+authorization server can close this, because it cannot tell who sent the victim the URL. Deny still sends `error=access_denied`
 straight back to the client. The consent page is on the app's domain, so in split and api mode it
 cannot read the API's cookie, and there is no credentialed CORS: the check happens on a top-level
 navigation to the API, where `SameSite=Lax` cookies are sent. Caddy already routes `/oauth/*` to
