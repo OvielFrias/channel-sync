@@ -14,11 +14,19 @@ export TEST_LOG=$TMP/calls
 export COPYFILE_DISABLE=1
 mkdir -p "$TMP/bin" "$APP/scripts" "$TMP/src/scripts" "$TMP/src/caddy"
 
-# The stub records every call. TEST_FAIL_CADDY makes the Caddy recreate fail.
+# The stub records every call. TEST_FAIL_KEY refuses backend startup with a nonempty key.
+# TEST_BACKEND_NO_KEY simulates a running backend that lacks the key.
 cat > "$TMP/bin/docker" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >> "$TEST_LOG"
-case " $* " in *' --force-recreate --wait caddy '*) [ -z "${TEST_FAIL_CADDY:-}" ] || exit 1;; esac
+case " $* " in
+  *' up '*' backend '*)
+    if [ -n "${TEST_FAIL_KEY:-}" ] && grep -q '^MCP_OAUTH_SIGNING_KEY=.*[^[:space:]]' "$CHANNELSYNC_APP_DIR/.env.production"; then
+      exit 1
+    fi;;
+  *' exec -T backend sh -c test -n '*) [ -z "${TEST_BACKEND_NO_KEY:-}" ] || exit 1;;
+  *' --force-recreate --wait caddy '*) [ -z "${TEST_FAIL_CADDY:-}" ] || exit 1;;
+esac
 exit 0
 STUB
 # flock is Linux-only; elsewhere a stub stands in. The lock is not under test here.
@@ -32,6 +40,7 @@ printf 'services: {}\n' > "$TMP/src/compose.prod.yml"
 # The file ends without a newline, as a hand-edited one may.
 printf 'JWT_SECRET=fixture\nCREDENTIAL_ENCRYPTION_KEY=fixture' > "$ENV_FILE"
 chmod 644 "$ENV_FILE"
+ln "$ENV_FILE" "$TMP/original-env"
 
 fail() { echo "FAIL: $1" >&2; [ ! -f "$TMP/output" ] || cat "$TMP/output" >&2; exit 1; }
 caddyfile() { printf '%s\n' "$1" > "$TMP/src/caddy/Caddyfile.split"; tar -czf "$TMP/release.tar.gz" -C "$TMP/src" .; }
@@ -42,6 +51,7 @@ deploy() { # commit [PATH]
 called() { grep -qE -- "$1" "$TEST_LOG"; }
 said() { grep -qF -- "$1" "$TMP/output"; }
 keys() { grep -c '^MCP_OAUTH_SIGNING_KEY=' "$ENV_FILE" || :; }
+private_env() { test "$(ls -l "$ENV_FILE" | cut -c1-10)" = '-rw-------' || fail '.env.production is not mode 600'; }
 drop_key() { grep -v '^MCP_OAUTH_SIGNING_KEY=' "$ENV_FILE" > "$TMP/env" || :; cat "$TMP/env" > "$ENV_FILE"; }
 no_leftovers() {
   test -z "$(find "$APP" "$TMP/releases" \( -name '.mcp-key.*' -o -name '*.der' \) -print)" || fail "$1 left the key's temporary files"
@@ -60,13 +70,17 @@ D=dddddddddddddddddddddddddddddddddddddddd
 E=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 F=ffffffffffffffffffffffffffffffffffffffff
 G=0000000000000000000000000000000000000000
+H=1111111111111111111111111111111111111111
+I=2222222222222222222222222222222222222222
 
 # First deploy with no key: one key line, mode 600, a valid PKCS8 DER RSA key, never shown.
 caddyfile 'first routes'
 deploy "$A" || fail 'first deploy failed'
 test "$(keys)" = 1 || fail 'the first deploy did not add exactly one key line'
 grep -qx 'CREDENTIAL_ENCRYPTION_KEY=fixture' "$ENV_FILE" || fail 'the key was joined onto the last line'
-test "$(ls -l "$ENV_FILE" | cut -c1-10)" = '-rw-------' || fail '.env.production is not mode 600'
+private_env
+printf 'JWT_SECRET=fixture\nCREDENTIAL_ENCRYPTION_KEY=fixture' > "$TMP/original-contents"
+cmp -s "$TMP/original-env" "$TMP/original-contents" || fail 'the deploy rewrote the original env file in place'
 sed -n 's/^MCP_OAUTH_SIGNING_KEY=//p' "$ENV_FILE" | openssl base64 -d -A | openssl pkcs8 -inform DER -nocrypt -out /dev/null 2>/dev/null \
   || fail 'the key is not a PKCS8 DER private key'
 test "$(grep -c 'Created the MCP sign-in key' "$TMP/output")" = 1 || fail 'the deploy did not say once that it made a key'
@@ -105,6 +119,46 @@ if called 'production-backup|build backend'; then fail 'the redeploy backed up o
 key_hidden 'the redeploy'
 no_leftovers 'the redeploy'
 echo 'PASS: redeploying the running commit makes a missing key and recreates the backend to read it.'
+
+# An earlier deploy wrote the key but stopped before recreating the backend.
+cp "$ENV_FILE" "$TMP/env-before"
+(export TEST_BACKEND_NO_KEY=1; deploy "$B") || fail 'redeploy with a key the backend lacks failed'
+called ' up -d --no-build --wait --force-recreate backend$' || fail 'the redeploy did not recreate the backend to load the key'
+(export TEST_BACKEND_NO_KEY=1; deploy "$H") || fail 'release with a key the backend lacks failed'
+called ' up -d --wait --force-recreate backend frontend caddy$' || fail 'the release did not recreate the backend to load the key'
+cmp -s "$ENV_FILE" "$TMP/env-before" || fail 'recreating the backend changed .env.production'
+echo 'PASS: deploy and redeploy recreate a backend that lacks the key in .env.production.'
+
+if (export TEST_BACKEND_NO_KEY=1 TEST_FAIL_KEY=1; deploy "$H"); then
+  fail 'a redeploy with a refused existing key reported success'
+fi
+cmp -s "$ENV_FILE" "$TMP/env-before" || fail 'the failed redeploy changed an existing key'
+if (export TEST_FAIL_KEY=1; deploy "$I"); then fail 'a release with a refused existing key reported success'; fi
+cmp -s "$ENV_FILE" "$TMP/env-before" || fail 'the failed release changed an existing key'
+echo 'PASS: a failed deploy keeps an existing key.'
+
+drop_key
+if (export TEST_FAIL_KEY=1; deploy "$H"); then fail 'a redeploy with a refused new key reported success'; fi
+test "$(keys)" = 0 || fail 'the redeploy kept the refused key'
+said 'Removed the new MCP sign-in key' || fail 'the redeploy did not report removing the key'
+test "$(grep -c ' up -d --no-build --wait --force-recreate backend$' "$TEST_LOG")" = 2 || fail 'the backend was not started again without the key'
+if said 'The API needs attention'; then fail 'the backend failed to start without the key'; fi
+private_env
+no_leftovers 'a refused key on redeploy'
+echo 'PASS: a failed redeploy removes its new key and starts the backend without it.'
+
+if (export TEST_FAIL_KEY=1; deploy "$I"); then fail 'a release with a refused new key reported success'; fi
+test "$(keys)" = 0 || fail 'the failed release kept the refused key'
+said 'Removed the new MCP sign-in key' || fail 'the release did not report removing the key'
+said "Putting back $H" || fail 'the failed release was not rolled back'
+test "$(grep -c ' up -d --wait --force-recreate backend frontend caddy$' "$TEST_LOG")" = 2 || fail 'the rollback did not start the backend without the key'
+if said 'the API needs attention'; then fail 'the rollback did not start'; fi
+test "$(cat "$TMP/releases/current")" = "$H" || fail 'the failed release changed the current commit'
+private_env
+no_leftovers 'a refused key on release'
+deploy "$I" || fail 'the next deploy did not recover after a refused key'
+test "$(keys)" = 1 || fail 'the next deploy did not make a key'
+echo 'PASS: a failed release removes its new key before rollback and the next deploy makes another.'
 
 # A changed Caddyfile recreates Caddy. A failed recreate warns, keeps the release, and is tried again.
 caddyfile 'second routes'
@@ -147,3 +201,20 @@ said 'making the MCP sign-in key failed' || fail 'no warning about the failed ke
 cmp -s "$ENV_FILE" "$TMP/env-before" || fail '.env.production changed when openssl failed'
 no_leftovers 'a failed key'
 echo 'PASS: a failed key leaves no DER file and no partial line, and the deploy continues.'
+
+printf 'MCP_OAUTH_SIGNING_KEY=   \n' >> "$ENV_FILE"
+cp "$ENV_FILE" "$TMP/env-before"
+deploy "$G" || fail 'the deploy failed with an empty key line'
+said 'MCP_OAUTH_SIGNING_KEY is empty' || fail 'no warning about the empty key line'
+cmp -s "$ENV_FILE" "$TMP/env-before" || fail 'the deploy changed the empty key line'
+if called 'force-recreate'; then fail 'the backend was recreated for an empty key line'; fi
+echo 'PASS: the deploy warns about an empty key line and leaves it in place.'
+
+# Without a previous release, the recovery retries the backend from the current image.
+drop_key
+rm "$TMP/releases/current"
+if (export TEST_FAIL_KEY=1; deploy "$I"); then fail 'a release with a refused key and no rollback reported success'; fi
+test "$(keys)" = 0 || fail 'the release without a rollback kept the refused key'
+called ' up -d --no-build --wait --force-recreate backend$' || fail 'the backend was not retried without the key'
+if said 'The API needs attention'; then fail 'the backend failed to recover without a rollback'; fi
+echo 'PASS: a failed release without a rollback retries the backend without its new key.'

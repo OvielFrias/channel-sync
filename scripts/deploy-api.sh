@@ -43,7 +43,8 @@ production() { sh "$APP/scripts/production.sh" "$@"; }
 # Claude sign-in needs MCP_OAUTH_SIGNING_KEY in .env.production. A deploy that finds no such line
 # makes a key, as backend/docs/mcp-oauth-keys.md describes, before any app container is recreated.
 # The key only goes through files, pipes and redirects: it is never printed, logged or passed as an
-# argument. An existing line is never replaced.
+# argument. The updated file is written with mode 600 and renamed over the old one. An existing
+# key line is never replaced.
 make_signing_key() (
   umask 077
   dir=$(mktemp -d "$APP/.mcp-key.XXXXXX") || exit 1
@@ -56,14 +57,17 @@ make_signing_key() (
     && openssl pkcs8 -topk8 -nocrypt -in "$dir/key.pem" -outform DER -out "$dir/key.der" 2>/dev/null \
     && { printf '\nMCP_OAUTH_SIGNING_KEY='; base64 < "$dir/key.der" | tr -d '\n'; printf '\n'; } > "$dir/line" \
     && grep -q '^MCP_OAUTH_SIGNING_KEY=.' "$dir/line" \
-    && cat "$dir/line" >> "$ENV_FILE" \
-    && chmod 600 "$ENV_FILE"
+    && cat "$ENV_FILE" "$dir/line" > "$dir/env" \
+    && mv "$dir/env" "$ENV_FILE"
 )
+key_set() { grep -q '^MCP_OAUTH_SIGNING_KEY=.*[^[:space:]]' "$ENV_FILE"; }
 key_added=
 if [ ! -f "$ENV_FILE" ]; then
   echo "Warning: $ENV_FILE is missing, so no MCP sign-in key was made" >&2
-elif grep -q '^MCP_OAUTH_SIGNING_KEY=' "$ENV_FILE"; then
+elif key_set; then
   :
+elif grep -q '^MCP_OAUTH_SIGNING_KEY=' "$ENV_FILE"; then
+  echo 'Warning: MCP_OAUTH_SIGNING_KEY is empty in .env.production, so Claude sign-in stays off. Delete that line and deploy again to make a key.' >&2
 elif ! command -v openssl >/dev/null 2>&1; then
   echo 'Warning: openssl is not installed, so no MCP sign-in key was made; Claude sign-in stays off' >&2
 elif make_signing_key; then
@@ -72,8 +76,27 @@ elif make_signing_key; then
 else
   echo 'Warning: making the MCP sign-in key failed; Claude sign-in stays off' >&2
 fi
-# A backend container that was made before the key existed must not be kept, even if its image is unchanged.
-recreate=${key_added:+--force-recreate}
+# Only a key created by this run can be removed. Write the replacement privately and rename it
+# over the original, just as when adding a key. grep returns 1 if no lines remain.
+drop_new_key() (
+  [ -n "$key_added" ] || exit 0
+  dir=$(mktemp -d "$APP/.mcp-key.XXXXXX") || exit 1
+  trap 'rm -rf "$dir"' 0
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  status=0
+  grep -v '^MCP_OAUTH_SIGNING_KEY=' "$ENV_FILE" > "$dir/env" || status=$?
+  [ "$status" -le 1 ] && mv "$dir/env" "$ENV_FILE" || exit 1
+  echo 'Removed the new MCP sign-in key. The next deploy makes another.' >&2
+)
+
+# Recreate a backend that lacks the key, including when an earlier deploy wrote it and stopped.
+backend_has_key() { production exec -T backend sh -c 'test -n "${MCP_OAUTH_SIGNING_KEY:-}"' 2>/dev/null; }
+recreate=
+if [ -n "$key_added" ] || { [ -f "$ENV_FILE" ] && key_set && ! backend_has_key; }; then
+  recreate=--force-recreate
+fi
 
 release() (
   # The images copy these files in and run as a non-root user, so code must stay world-readable.
@@ -93,8 +116,16 @@ release() (
 
 if [ "$previous" = "$commit" ]; then
   echo "Already running $commit"
-  if [ -n "$key_added" ] && ! production up -d --no-build --wait --force-recreate backend; then
-    echo 'The backend did not start again with the new MCP sign-in key' >&2
+  if [ -n "$recreate" ] && ! production up -d --no-build --wait --force-recreate backend; then
+    echo 'The backend did not start again with the MCP sign-in key' >&2
+    if [ -n "$key_added" ]; then
+      if drop_new_key; then
+        production up -d --no-build --wait --force-recreate backend \
+          || echo 'The backend did not start without the key either. The API needs attention.' >&2
+      else
+        echo "Warning: the new MCP sign-in key could not be removed from $ENV_FILE" >&2
+      fi
+    fi
     exit 1
   fi
 else
@@ -107,9 +138,20 @@ else
     printf '%s\n' "$commit" > "$APP/DEPLOYED_COMMIT"
   else
     echo "Release $commit failed to start" >&2
+    key_removed=
+    if [ -n "$key_added" ]; then
+      if drop_new_key; then
+        key_removed=1
+      else
+        echo "Warning: the new MCP sign-in key could not be removed from $ENV_FILE" >&2
+      fi
+    fi
     if [ -n "$previous" ] && [ -f "$RELEASES/$previous.tar.gz" ]; then
       echo "Putting back $previous. Its database backup is /data/backups/before-$commit.db" >&2
       release "$previous" || echo "Rollback to $previous also failed; the API needs attention" >&2
+    elif [ -n "$key_removed" ]; then
+      production up -d --no-build --wait --force-recreate backend \
+        || echo 'The backend did not start without the key either. The API needs attention.' >&2
     fi
     exit 1
   fi

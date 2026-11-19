@@ -486,11 +486,14 @@ What `deploy-api.sh` does for MCP, so no one handles the key or runs commands on
 
 - **Signing key.** If `.env.production` has no `MCP_OAUTH_SIGNING_KEY` line, it makes an RSA
   key before any app container is recreated, the same way as "Make the first key" in
-  [backend/docs/mcp-oauth-keys.md](backend/docs/mcp-oauth-keys.md). It appends the line, sets
-  the file to mode 600, and prints `Created the MCP sign-in key in .env.production`. The key is
-  never printed or logged, and an existing line is never replaced. The backend is recreated so
-  it reads the key. If `openssl` is missing or fails, it prints a warning and the deploy goes
-  on with sign-in off.
+  [backend/docs/mcp-oauth-keys.md](backend/docs/mcp-oauth-keys.md). It writes the updated file
+  with mode 600 and renames it over the old one, then prints
+  `Created the MCP sign-in key in .env.production`. The key is never printed or logged. The
+  deploy recreates the backend if the container lacks the key in the file. If startup fails
+  after this deploy added a key, the deploy removes that key, tries to start the backend
+  without it, and reports failure. A failed release still rolls back when the previous release
+  is available. The deploy keeps existing keys. If `openssl` is missing or fails, or the file
+  has an empty key line, it prints a warning and continues with sign-in off.
 - **Caddy.** Caddy mounts its Caddyfile as a single file. The deploy replaces that file and the
   running container keeps reading the old one, so the deploy recreates Caddy whenever the
   Caddyfiles differ from the ones it was last recreated with (a checksum in
