@@ -34,7 +34,7 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
   catch { throw Object.assign(new Error('Request body must be JSON'), { status: 400 }); }
 }
 
-export async function startGraphQLServer(server: ApolloServer<Context>, port: number): Promise<{ url: string; httpServer: http.Server }> {
+export async function startGraphQLServer(server: ApolloServer<Context>, port: number, host?: string): Promise<{ url: string; httpServer: http.Server }> {
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     // A target such as `//` or `http://[` is not a URL, and every handler below parses it as one.
     if (!URL.canParse(req.url ?? '/', 'http://localhost')) {
@@ -85,7 +85,7 @@ export async function startGraphQLServer(server: ApolloServer<Context>, port: nu
   server.addPlugin(ApolloServerPluginDrainHttpServer({ httpServer }));
   server.addPlugin(mcpAllowlist);
   await server.start();
-  await new Promise<void>(resolve => httpServer.listen(port, resolve));
+  await new Promise<void>(resolve => httpServer.listen({ port, host }, resolve));
   const address = httpServer.address();
-  return { url: `http://localhost:${typeof address === 'object' && address ? address.port : port}/`, httpServer };
+  return { url: `http://${host ?? 'localhost'}:${typeof address === 'object' && address ? address.port : port}/`, httpServer };
 }
