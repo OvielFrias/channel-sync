@@ -67,8 +67,10 @@ included. Both providers cap reports at one year. Only the email channel is coun
 
 Stored in `Metric` (metric keys `email_revenue`, money in the account currency,
 and `email_orders`, a count; both scale 6). Campaign and automation window rows
-also get `email_recipients` and `email_clicks` (unique clicks) when the
-provider reports them; a missing count is not stored, rather than stored as 0:
+also get `email_recipients`, `email_opens` (unique opens) and `email_clicks`
+(unique clicks) when the provider reports them; a missing count is not stored,
+rather than stored as 0. Rows synced before `email_opens` was added have no
+opens until the next nightly sync:
 
 | What | granularity | sourceKey | attributionKey |
 |------|-------------|-----------|----------------|
@@ -158,7 +160,7 @@ named with `GET /api/segments/{id}`; no segment means all subscribers. Both give
 `contentID`s, read once with `GET /api/email-content/{id}`. Omnisend content is
 JSON blocks, not HTML, so they are laid out as HTML (see above) before the
 style rules read them. The activities query also asks for `sent` and
-`clickedUnique`. These use the general API limit, not the analytics one.
+`openedUnique` and `clickedUnique`. These use the general API limit, not the analytics one.
 All Omnisend calls send `Authorization: Omnisend-API-Key <key>` and
 `Omnisend-Version: 2026-03-15`.
 
@@ -184,6 +186,10 @@ Checked on 2026-11-11: Omnisend block fields against the
 `PUT /api/email-content/{id}` schema, and the image host against a live
 account. Image paths `/image/newsletter/<id>` from a real email load from
 `https://app.omnisend.com` (a made-up ID returns a 1x1 placeholder GIF).
+
+Checked against the docs on 2026-11-19, not yet run against a live account:
+Klaviyo's `opens_unique` statistic in the campaign and flow values reports, and
+Omnisend's `openedUnique` analytics metric (unique messages opened at least once).
 
 Inferred, not shown in the docs, and not yet run against a live account:
 - The values of Klaviyo's `$attributed_channel` grouping (assumed `email`,

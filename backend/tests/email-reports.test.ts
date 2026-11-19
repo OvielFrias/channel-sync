@@ -85,9 +85,9 @@ beforeEach(() => {
   omnisendEchoesKey = false;
   omnisendReportGate = null;
   campaignResults = [
-    { groupings: { campaign_id: 'C1', campaign_message_id: 'M1' }, statistics: { conversion_value: 100.25, conversions: 2, recipients: 1000, clicks_unique: 50 } },
-    { groupings: { campaign_id: 'C1', campaign_message_id: 'M2' }, statistics: { conversion_value: 50, conversions: 1, recipients: 500, clicks_unique: 20 } },
-    // No recipient or click counts: nothing is stored for them, not zero.
+    { groupings: { campaign_id: 'C1', campaign_message_id: 'M1' }, statistics: { conversion_value: 100.25, conversions: 2, recipients: 1000, opens_unique: 400, clicks_unique: 50 } },
+    { groupings: { campaign_id: 'C1', campaign_message_id: 'M2' }, statistics: { conversion_value: 50, conversions: 1, recipients: 500, opens_unique: 100, clicks_unique: 20 } },
+    // No recipient, open or click counts: nothing is stored for them, not zero.
     { groupings: { campaign_id: 'C2', campaign_message_id: 'M3' }, statistics: { conversion_value: 0, conversions: 0 } },
   ];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -125,8 +125,8 @@ beforeEach(() => {
       }
       if (url.pathname === '/api/flow-values-reports' && method === 'POST') {
         return Response.json({ data: { type: 'flow-values-report', attributes: { results: [
-          { groupings: { flow_id: 'F1', flow_message_id: 'FM1', flow_name: 'Welcome' }, statistics: { conversion_value: 200.1, conversions: 2, recipients: 300, clicks_unique: 30 } },
-          { groupings: { flow_id: 'F1', flow_message_id: 'FM2', flow_name: 'Welcome' }, statistics: { conversion_value: 100, conversions: 1, recipients: 200, clicks_unique: 10 } },
+          { groupings: { flow_id: 'F1', flow_message_id: 'FM1', flow_name: 'Welcome' }, statistics: { conversion_value: 200.1, conversions: 2, recipients: 300, opens_unique: 150, clicks_unique: 30 } },
+          { groupings: { flow_id: 'F1', flow_message_id: 'FM2', flow_name: 'Welcome' }, statistics: { conversion_value: 100, conversions: 1, recipients: 200, opens_unique: 50, clicks_unique: 10 } },
           { groupings: { flow_id: 'F2', flow_message_id: 'FM3', flow_name: 'Abandoned Cart' }, statistics: { conversion_value: 20, conversions: null } },
         ] } } });
       }
@@ -190,7 +190,7 @@ beforeEach(() => {
         // The still-open day is never stored, even if the provider returns it.
         const openDay = { timestamp: addDays(omniRange.until, 1), attributedRevenue: 77, attributedOrders: 7 };
         return Response.json({ reports: queries.map(({ alias, dateRange: { from, to } }) => alias === 'activities' ? { alias, rows: [
-          { marketingActivityType: 'Campaign', marketingActivityID: 'oc1', attributedRevenue: 12.34, attributedOrders: 1, sent: 1000, clickedUnique: 40 },
+          { marketingActivityType: 'Campaign', marketingActivityID: 'oc1', attributedRevenue: 12.34, attributedOrders: 1, sent: 1000, openedUnique: 300, clickedUnique: 40 },
           { marketingActivityType: 'Automation', marketingActivityID: 'oa1', attributedRevenue: 5, attributedOrders: 1 },
         ] } : { alias, rows: [
           ...dailyRows.filter(row => row.timestamp >= from.slice(0, 10) && row.timestamp < to.slice(0, 10)),
@@ -248,7 +248,7 @@ const noKeys = (text: string) => KEYS.every(key => !text.includes(key));
 
 test('Klaviyo: daily email totals, campaigns and flows are parsed and stored; the key stays in the header', async () => {
   const result = await syncEmailReportsFor(klaviyo, 30);
-  assert.deepEqual(result, { days: 30, campaigns: 2, automations: 2, metricsImported: 72, namesFetched: 2 });
+  assert.deepEqual(result, { days: 30, campaigns: 2, automations: 2, metricsImported: 74, namesFetched: 2 });
 
   // Only the email-attributed row counts toward the daily totals; SMS and unattributed orders do not.
   const stored = await rows(klaviyo.id);
@@ -271,7 +271,12 @@ test('Klaviyo: daily email totals, campaigns and flows are parsed and stored; th
   assert.equal(await value(klaviyo.id, 'email_recipients', 'campaign:C1'), 1_500_000_000n);
   assert.equal(await value(klaviyo.id, 'email_clicks', 'campaign:C1'), 70_000_000n);
   assert.equal(await value(klaviyo.id, 'email_recipients', 'automation:F1'), 500_000_000n);
+  // Unique opens are summed per campaign and per flow like recipients and clicks.
+  assert.equal(await value(klaviyo.id, 'email_opens', 'campaign:C1'), 500_000_000n);
+  assert.equal(await value(klaviyo.id, 'email_opens', 'automation:F1'), 200_000_000n);
   assert.equal(await prisma.metric.count({ where: { integrationId: klaviyo.id, metricKey: 'email_recipients', attributionKey: 'campaign:C2' } }), 0);
+  assert.equal(await prisma.metric.count({ where: { integrationId: klaviyo.id, metricKey: 'email_opens',
+    attributionKey: { in: ['campaign:C2', 'automation:F2'] } } }), 0);
   const windowRow = stored.find(row => row.attributionKey === 'campaign:C1')!;
   assert.equal(windowRow.sourceKey, 'window:30d');
   assert.equal(windowRow.periodEnd!.toISOString(), localMidnightInstant(addDays(klvRange.until, 1), 'America/Denver'));
@@ -299,7 +304,9 @@ test('Klaviyo: daily email totals, campaigns and flows are parsed and stored; th
   const report = requests.find(r => r.url.pathname === '/api/campaign-values-reports')!;
   assert.equal(report.body.data.attributes.conversion_metric_id, 'SHOP_PO');
   assert.equal(report.body.data.attributes.filter, 'equals(send_channel,"email")');
-  assert.deepEqual(report.body.data.attributes.statistics, ['conversions', 'conversion_value', 'recipients', 'clicks_unique']);
+  assert.deepEqual(report.body.data.attributes.statistics, ['conversions', 'conversion_value', 'recipients', 'opens_unique', 'clicks_unique']);
+  const flowReport = requests.find(r => r.url.pathname === '/api/flow-values-reports')!;
+  assert.deepEqual(flowReport.body.data.attributes.statistics, ['conversions', 'conversion_value', 'recipients', 'opens_unique', 'clicks_unique']);
   const aggregate = requests.find(r => r.url.pathname === '/api/metric-aggregates')!;
   assert.equal(aggregate.body.data.attributes.metric_id, 'SHOP_PO');
   assert.equal(aggregate.body.data.attributes.timezone, 'America/Denver');
@@ -340,13 +347,15 @@ test('a Klaviyo 429 waits for Retry-After and retries', async () => {
 
 test('Omnisend: one analytics request covers daily totals, campaigns and automations', async () => {
   const result = await syncEmailReportsFor(omnisend, 30);
-  assert.deepEqual(result, { days: 30, campaigns: 1, automations: 1, metricsImported: 66, namesFetched: 2 });
+  assert.deepEqual(result, { days: 30, campaigns: 1, automations: 1, metricsImported: 67, namesFetched: 2 });
   const analytics = requests.filter(r => r.url.pathname === '/api/analytics/reports');
   assert.equal(analytics.length, 1);
   const { queries } = analytics[0].body;
   assert.equal(queries.length, 2);
   assert.deepEqual(queries[0].metrics, [{ name: 'attributedRevenue' }, { name: 'attributedOrders' }]);
-  assert.deepEqual(queries[1].metrics, [{ name: 'attributedRevenue' }, { name: 'attributedOrders' }, { name: 'sent' }, { name: 'clickedUnique' }]);
+  assert.deepEqual(queries[1].metrics, [
+    { name: 'attributedRevenue' }, { name: 'attributedOrders' }, { name: 'sent' }, { name: 'openedUnique' }, { name: 'clickedUnique' },
+  ]);
   for (const query of queries) {
     assert.deepEqual(query.filters, [{ name: 'messageChannel', operator: 'in', values: ['Email'] }]);
     assert.equal(query.dateRange.interval, 'custom');
@@ -371,6 +380,9 @@ test('Omnisend: one analytics request covers daily totals, campaigns and automat
   assert.deepEqual(names.map(n => [n.kind, n.sourceId, n.name]), [['automation', 'oa1', 'Welcome series'], ['campaign', 'oc1', 'Black Friday']]);
   assert.equal(await value(omnisend.id, 'email_recipients', 'campaign:oc1'), 1_000_000_000n);
   assert.equal(await value(omnisend.id, 'email_clicks', 'campaign:oc1'), 40_000_000n);
+  assert.equal(await value(omnisend.id, 'email_opens', 'campaign:oc1'), 300_000_000n);
+  // The automation reported no unique opens, so none are stored.
+  assert.equal(await prisma.metric.count({ where: { integrationId: omnisend.id, metricKey: 'email_opens', attributionKey: 'automation:oa1' } }), 0);
   // Omnisend content is JSON blocks: links and image blocks are read from them.
   assert.deepEqual(names.map(n => [n.sentAt?.toISOString() ?? null, n.audiences, n.linkHandles, n.suggestedFormat, n.suggestedIntent]), [
     [null, null, '[]', 'plain-text', 'educational'],
@@ -509,6 +521,59 @@ test('readers of the client see window totals and campaigns and automations sort
   // A synced-before-nothing integration shows its window with null totals.
   const broken = (await request(PERFORMANCE, 'owner-a', { c: 'client-broken' })).data.clientEmailPerformance[0];
   assert.deepEqual([broken.revenue, broken.orders, broken.campaigns, broken.lastSyncedAt], [null, null, [], null]);
+});
+
+const RANGED = `query($c: ID!, $from: String, $to: String) { clientEmailPerformance(clientId: $c, from: $from, to: $to) {
+  platform from to windowFrom windowTo revenue orders campaigns { id opens } automations { id opens } } }`;
+
+test('a from/to range limits the totals to its days and the campaigns to those sent in it; automations stay', async () => {
+  const ranged = async (from?: string, to?: string) => {
+    const result = await request(RANGED, 'analyst-a', { c: 'client-a', from, to });
+    assert.equal(result.errors, undefined);
+    return result.data.clientEmailPerformance as any[];
+  };
+  const campaignIds = (accounts: any[]) => accounts.map(account => account.campaigns.map((row: { id: string }) => row.id));
+  const year = closedDayRange(Date.now(), 'America/Denver', 365);
+
+  // No range: the synced window, as before.
+  const [whole] = await ranged();
+  assert.deepEqual([whole.from, whole.to, whole.windowFrom, whole.windowTo, whole.revenue, whole.orders],
+    [year.since, year.until, year.since, year.until, '14.75', '2']);
+  assert.deepEqual(whole.campaigns, [{ id: 'C1', opens: '500' }, { id: 'C2', opens: null }]);
+
+  // The provider's last day only: its one order. Automations keep their window numbers, and the window is still reported.
+  const [lastDay] = await ranged(klvRange.until, klvRange.until);
+  assert.deepEqual([lastDay.from, lastDay.to, lastDay.windowFrom, lastDay.windowTo, lastDay.revenue, lastDay.orders],
+    [klvRange.until, klvRange.until, year.since, year.until, '4.25', '1']);
+  assert.deepEqual(lastDay.automations, [{ id: 'F1', opens: '200' }, { id: 'F2', opens: null }]);
+
+  // Campaigns by send day in each account's timezone: October Sale went out 2026-10-02, Black Friday 2026-10-03.
+  assert.deepEqual(campaignIds(await ranged('2026-10-02', '2026-10-02')), [['C1'], []]);
+  assert.deepEqual(campaignIds(await ranged('2026-10-03', '2026-10-03')), [[], ['oc1']]);
+  assert.deepEqual(campaignIds(await ranged('2026-10-01', '2026-10-31')), [['C1'], ['oc1']]);
+  // 03:00 UTC on the 3rd is still the 2nd in Denver.
+  const c1 = await prisma.emailActivity.findFirstOrThrow({ where: { integrationId: klaviyo.id, sourceId: 'C1' } });
+  await prisma.emailActivity.update({ where: { id: c1.id }, data: { sentAt: new Date('2026-10-03T03:00:00Z') } });
+  try {
+    assert.deepEqual(campaignIds(await ranged('2026-10-02', '2026-10-02')), [['C1'], []]);
+    assert.deepEqual(campaignIds(await ranged('2026-10-03', '2026-10-03')), [[], ['oc1']]);
+  } finally {
+    await prisma.emailActivity.update({ where: { id: c1.id }, data: { sentAt: c1.sentAt } });
+  }
+
+  // Days with nothing stored have no totals, not zero; campaigns without a send time never match a range.
+  const [old] = await ranged('2020-01-01', '2020-01-31');
+  assert.deepEqual([old.revenue, old.orders, old.campaigns, old.automations.length], [null, null, [], 2]);
+
+  for (const [from, to] of [['2026-10-01', null], [null, '2026-10-01'], ['2026-10-02', '2026-10-01'], ['2026-02-31', '2026-03-01'],
+    ['2026-1-01', '2026-01-02'], ['2025-01-01', '2026-01-02']]) {
+    const result = await request(RANGED, 'analyst-a', { c: 'client-a', from, to });
+    assert.equal(result.errors?.[0].extensions.code, 'BAD_USER_INPUT', `${from}..${to}`);
+  }
+  // 366 days, inclusive, is the longest range; the last pair above is 367.
+  assert.equal((await request(RANGED, 'analyst-a', { c: 'client-a', from: '2024-01-01', to: '2024-12-31' })).errors, undefined);
+  assert.equal((await request(RANGED, 'analyst-a', { c: 'client-a', from: '2025-01-01', to: '2026-01-01' })).errors, undefined);
+  assert.equal((await request(RANGED, 'owner-b', { c: 'client-a', from: '2026-10-01', to: '2026-10-31' })).errors[0].extensions.code, 'FORBIDDEN');
 });
 
 const operation = (name: string) => readFile(new URL(`../../MCP/operations/${name}.graphql`, import.meta.url), 'utf8');

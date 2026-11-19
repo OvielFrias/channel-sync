@@ -8,6 +8,7 @@ import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMoney } from './channel-utils';
 import { StatusNote } from './shared';
+import { shortDate } from './email-table';
 
 const METRICS: Record<EmailInsightMetric, string> = {
   REVENUE_PER_RECIPIENT: 'Revenue per recipient', CONVERSION_RATE: 'Conversion rate', CLICK_RATE: 'Click rate', REVENUE: 'Revenue',
@@ -31,9 +32,11 @@ export function EmailInsights({ clientId, integrationId, currency }: { clientId:
   const groups = insights?.groups.find((group) => group.by === by)?.rows ?? [];
   const winners = insights?.winningCombinations ?? [];
   const ideas = insights?.untriedCombinations ?? [];
+  // The insights always cover the synced window, whatever range the page shows.
+  const covers = insights ? `Covers the synced window, ${shortDate(insights.from)} – ${shortDate(insights.to)}. ` : '';
   return (
     <Section title="Insights"
-      description="Uses approved tags only. Rates count emails the provider reported recipients for; click counts include machine clicks.">
+      description={`${covers}Uses approved tags only. Rates count emails the provider reported recipients for; click counts include machine clicks.`}>
       <div className="mb-4 grid max-w-md grid-cols-2 gap-2">
         <Select aria-label="Metric" value={metric} onChange={(e) => setMetric(e.target.value as EmailInsightMetric)}>
           {Object.entries(METRICS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
