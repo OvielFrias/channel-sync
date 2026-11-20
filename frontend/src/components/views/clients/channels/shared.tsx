@@ -44,7 +44,7 @@ export function ChannelStatusCard({
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={connectionBadgeVariant(status)}>{connectionLabel(status)}</Badge>
           {/* The readable name, with the raw provider id kept in the tooltip for support. */}
-          <span className="truncate font-mono text-xs text-muted-foreground" title={integration.sourceAccountId}>
+          <span className="truncate text-xs text-muted-foreground" title={integration.sourceAccountId}>
             {formatConnectionLabel(integration)}
           </span>
         </div>
@@ -87,7 +87,7 @@ export function StoredDataNotice({
               <Badge variant={connectionBadgeVariant(integration.connectionStatus)}>
                 {connectionLabel(integration.connectionStatus)}
               </Badge>
-              <span className="truncate font-mono text-xs text-muted-foreground" title={integration.sourceAccountId}>
+              <span className="truncate text-xs text-muted-foreground" title={integration.sourceAccountId}>
                 {formatConnectionLabel(integration)}
               </span>
             </span>
