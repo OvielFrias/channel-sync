@@ -10,7 +10,7 @@ export function currentTags(row: EmailActivityStats, products: ShopifyProduct[])
   return { format: row.suggestedFormat, intent: row.suggestedIntent, productIds, suggested: true, byClaude };
 }
 
-export type EmailSortKey = 'name' | 'sentAt' | 'revenue' | 'orders' | 'revenuePerRecipient';
+export type EmailSortKey = 'name' | 'sentAt' | 'revenue' | 'orders' | 'revenuePerRecipient' | 'openRate' | 'clickRate';
 export interface EmailSort { key: EmailSortKey; dir: 'asc' | 'desc' }
 
 /** 'any' matches every email; 'none' matches emails without that tag. */
@@ -24,10 +24,43 @@ export interface EmailFilters {
 
 export const NO_FILTERS: EmailFilters = { search: '', status: 'all', format: 'any', intent: 'any', productId: 'any' };
 
-/** Revenue divided by recipients, or null when the provider reported no recipients. */
-export function revenuePerRecipient(row: EmailActivityStats): number | null {
+/** value divided by the row's recipients, or null when either was not reported or there were no recipients. */
+function perRecipient(row: EmailActivityStats, value: string | null): number | null {
   const recipients = Number(row.recipients);
-  return row.recipients != null && recipients > 0 ? Number(row.revenue) / recipients : null;
+  return value != null && row.recipients != null && recipients > 0 ? Number(value) / recipients : null;
+}
+
+/** Revenue divided by recipients, or null when the provider reported no recipients. */
+export const revenuePerRecipient = (row: EmailActivityStats) => perRecipient(row, row.revenue);
+/** Unique opens over recipients. Null until the sync has stored opens, or when the provider does not report them. */
+export const openRate = (row: EmailActivityStats) => perRecipient(row, row.opens);
+/** Unique clicks over recipients. */
+export const clickRate = (row: EmailActivityStats) => perRecipient(row, row.clicks);
+/** Orders over recipients. */
+export const conversionRate = (row: EmailActivityStats) => perRecipient(row, row.orders);
+
+export function shortDate(day: string) {
+  return new Date(day + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+}
+
+export function formatPerRecipient(value: number | null, currency: string) {
+  if (value == null) return '—';
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 3 }).format(value);
+}
+
+export function formatRate(value: number | null) {
+  return value == null ? '—' : `${(value * 100).toFixed(1)}%`;
+}
+
+export const PAGE_SIZES = [10, 25, 50, 100];
+
+/** One page of rows. page counts from 1 and is kept inside the pages there are; first and last are 1-based, 0 when empty. */
+export function paginate<T>(rows: T[], page: number, size: number) {
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const current = Math.min(Math.max(1, page), pages);
+  const start = (current - 1) * size;
+  const items = rows.slice(start, start + size);
+  return { items, page: current, pages, first: items.length ? start + 1 : 0, last: start + items.length, total: rows.length };
 }
 
 function matchesTag(value: string | null, wanted: string) {
@@ -53,10 +86,12 @@ function sortValue(row: EmailActivityStats, key: EmailSortKey): string | number 
   if (key === 'name') return row.name?.toLowerCase() ?? null;
   if (key === 'sentAt') return row.sentAt;
   if (key === 'revenuePerRecipient') return revenuePerRecipient(row);
+  if (key === 'openRate') return openRate(row);
+  if (key === 'clickRate') return clickRate(row);
   return Number(row[key]);
 }
 
-/** Stable sort; emails without a value (no name, send date or recipients) always go last. */
+/** Stable sort; emails without a value (no name, send date, recipients or opens) always go last. */
 export function sortEmails(rows: EmailActivityStats[], sort: EmailSort) {
   const sign = sort.dir === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) => {

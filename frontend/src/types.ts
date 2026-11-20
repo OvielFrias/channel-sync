@@ -167,8 +167,9 @@ export interface EmailActivityStats {
   name: string | null;
   revenue: string;
   orders: string;
-  /** Null when the provider did not report them. */
+  /** Null when the provider did not report them. opens and clicks are unique opens and clicks. */
   recipients: string | null;
+  opens: string | null;
   clicks: string | null;
   /** Stored row to tag; null until the sync has stored it. */
   activityId: string | null;
@@ -204,9 +205,12 @@ export interface EmailPerformance {
   platform: 'klaviyo' | 'omnisend' | string;
   accountName: string | null;
   currency: string | null;
-  /** Closed days in the account timezone, inclusive. */
+  /** Closed days in the account timezone, inclusive, that revenue and orders cover: the requested range, or the synced window. */
   from: string;
   to: string;
+  /** The synced window that each campaign and automation row's numbers cover. */
+  windowFrom: string;
+  windowTo: string;
   /** Null until the first sync. */
   revenue: string | null;
   orders: string | null;
@@ -224,6 +228,9 @@ export interface EmailInsightRow { key: string; sends: number; value: number | n
 /** One email account's insights, computed on the server so the tab and Claude show the same numbers. */
 export interface EmailInsights {
   integrationId: string;
+  /** The synced window the insights cover, inclusive. */
+  from: string;
+  to: string;
   groups: { by: EmailInsightGrouping; rows: EmailInsightRow[] }[];
   winningCombinations: EmailInsightRow[];
   untriedCombinations: { key: string; firstSends: number; secondSends: number }[];

@@ -373,13 +373,14 @@ export const typeDefs = /* GraphQL */ `
     untriedCombinations: [EmailUntriedCombination!]!
   }
   # Email-attributed revenue and orders, as decimal text in the account currency.
-  # recipients and clicks are null when the provider did not report them.
+  # recipients, opens (unique) and clicks (unique) are null when the provider did not report them.
   type EmailActivityStats {
     id: String!
     name: String
     revenue: String!
     orders: String!
     recipients: String
+    opens: String
     clicks: String
     # The stored row tagEmailActivity takes. Null until the sync has stored it.
     activityId: ID
@@ -420,9 +421,12 @@ export const typeDefs = /* GraphQL */ `
     platform: String!
     accountName: String
     currency: String
-    # Closed source days, inclusive, that the totals and the campaign and automation rows cover.
+    # Closed source days, inclusive, that revenue and orders cover: the requested range, or the synced window.
     from: String!
     to: String!
+    # The synced window, inclusive, that each campaign and automation row's numbers cover.
+    windowFrom: String!
+    windowTo: String!
     # Null before the first sync.
     revenue: String
     orders: String
@@ -690,7 +694,9 @@ export const typeDefs = /* GraphQL */ `
     metaAdAccounts(organizationId: ID): [MetaAdAccount!]!
     metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
     metaTodayInsights(integrationId: ID!): MetaDayStats!
-    clientEmailPerformance(clientId: ID!): [EmailPerformance!]!
+    # from and to (YYYY-MM-DD, inclusive, at most 366 days, both or neither) limit the revenue and orders totals to those
+    # days and the campaigns to those sent in them, in the account timezone. Automations are always listed.
+    clientEmailPerformance(clientId: ID!, from: String, to: String): [EmailPerformance!]!
     """One entry per connected email account, with all six groupings, ranked by metric."""
     clientEmailInsights(clientId: ID!, metric: EmailInsightMetric = REVENUE_PER_RECIPIENT): [EmailInsights!]!
     # Live from every Shopify store the client has connected, never stored.

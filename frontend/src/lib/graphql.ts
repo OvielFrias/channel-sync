@@ -500,23 +500,25 @@ export const GET_METRICS = gql`
 `;
 
 export const GET_CLIENT_EMAIL_PERFORMANCE = gql`
-  query GetClientEmailPerformance($clientId: ID!) {
-    clientEmailPerformance(clientId: $clientId) {
+  query GetClientEmailPerformance($clientId: ID!, $from: String, $to: String) {
+    clientEmailPerformance(clientId: $clientId, from: $from, to: $to) {
       integrationId
       platform
       accountName
       currency
       from
       to
+      windowFrom
+      windowTo
       revenue
       orders
       lastSyncedAt
       campaigns {
-        id name revenue orders recipients clicks activityId sentAt audiences linkHandles
+        id name revenue orders recipients opens clicks activityId sentAt audiences linkHandles
         suggestedFormat suggestedIntent suggestedBy suggestedProductIds format intent productIds reviewed taggedVia taggedBy
       }
       automations {
-        id name revenue orders recipients clicks activityId sentAt audiences linkHandles
+        id name revenue orders recipients opens clicks activityId sentAt audiences linkHandles
         suggestedFormat suggestedIntent suggestedBy suggestedProductIds format intent productIds reviewed taggedVia taggedBy
       }
     }
@@ -527,6 +529,8 @@ export const GET_CLIENT_EMAIL_INSIGHTS = gql`
   query GetClientEmailInsights($clientId: ID!, $metric: EmailInsightMetric) {
     clientEmailInsights(clientId: $clientId, metric: $metric) {
       integrationId
+      from
+      to
       groups { by rows { key sends value } }
       winningCombinations { key sends value }
       untriedCombinations { key firstSends secondSends }
