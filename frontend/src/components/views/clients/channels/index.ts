@@ -14,6 +14,8 @@ export {
   connectionLabel,
   connectionStateLabel,
   CONNECTION_COPY,
+  connectablePlatforms,
+  type ConnectablePlatform,
 } from './channel-utils';
 export {
   ChannelStatusCard,

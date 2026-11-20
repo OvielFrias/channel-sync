@@ -86,11 +86,52 @@ describe('ClientHeader status and connections', () => {
       />,
     );
 
-    const chip = screen.getByRole('button', { name: /act_1092837465.*Not registered/i });
-    expect(chip).toHaveAttribute('title', 'act_1092837465 · Not registered');
+    const chip = screen.getByRole('button', { name: 'Meta: Not registered' });
+    expect(chip).toHaveTextContent('Meta');
+    expect(chip).toHaveAttribute('title', 'Meta · act_1092837465 · Not registered');
 
     await user.click(chip);
     expect(onSelectTab).toHaveBeenCalledWith('ads');
+  });
+
+  const connected = (platform: string): Integration => ({
+    ...metaIntegration,
+    id: `int-${platform}`,
+    platform,
+    sourceAccountId: `${platform}-account`,
+    connectionStatus: 'connected',
+  });
+
+  it('shows one platform name per connection, not account ids, and opens its tab', async () => {
+    const user = userEvent.setup();
+    const onSelectTab = vi.fn();
+    render(
+      <ClientHeader
+        {...props({ integrations: [connected('shopify'), connected('omnisend')], onSelectTab })}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Shopify: Connected' })).toHaveTextContent(/^Shopify$/);
+    expect(screen.queryByText('shopify-account')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Omnisend: Connected' }));
+    expect(onSelectTab).toHaveBeenCalledWith('email');
+  });
+
+  it('hides Connect once the client has Shopify, Meta and an email platform', () => {
+    const { rerender } = render(
+      <ClientHeader {...props({ isAdmin: true, integrations: [connected('shopify'), connected('meta_ads')] })} />,
+    );
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument();
+
+    rerender(
+      <ClientHeader
+        {...props({
+          isAdmin: true,
+          integrations: [connected('shopify'), connected('meta_ads'), connected('klaviyo')],
+        })}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
   });
 
   it('shows the selected range on the range picker', () => {

@@ -326,26 +326,19 @@ describe('ClientDetailView', () => {
     expect(screen.getAllByText(/10\.0%/).length).toBeGreaterThanOrEqual(1);
   });
 
-  it('renders channel chips with short labels and clicking a Shopify chip switches to the Inventory tab', async () => {
+  it('renders a platform chip per connection and clicking Shopify switches to the Inventory tab', async () => {
     const user = userEvent.setup();
     render(<ClientDetailView clientId="client-1" />);
 
     const header = screen.getByRole('banner');
-    const shopifyChip = within(header).getByTitle(/move-fwd-brand-a\.myshopify\.com/);
-    const metaChip = within(header).getByTitle(/act_1092837465/);
-    expect(shopifyChip).toBeInTheDocument();
-    expect(metaChip).toBeInTheDocument();
+    // The chip names the platform; the account id stays in the tooltip.
+    const shopifyChip = within(header).getByRole('button', { name: 'Shopify: Connected' });
+    const metaChip = within(header).getByRole('button', { name: 'Meta: Connected' });
+    expect(shopifyChip).toHaveTextContent(/^Shopify$/);
+    expect(metaChip).toHaveTextContent(/^Meta$/);
+    expect(shopifyChip).toHaveAttribute('title', 'Shopify · move-fwd-brand-a.myshopify.com · Connected');
+    expect(metaChip).toHaveAttribute('title', 'Meta · act_1092837465 · Connected');
 
-    expect(within(shopifyChip).getByText('move-fwd-brand-a')).toBeInTheDocument();
-    expect(within(metaChip).getByText('act_…7465')).toBeInTheDocument();
-
-    // The state dot is not the only carrier of the connection state.
-    expect(within(header).getByRole('button', { name: /move-fwd-brand-a.*Connected/i })).toBe(
-      shopifyChip,
-    );
-    expect(within(header).getByRole('button', { name: /act_1092837465.*Connected/i })).toBe(metaChip);
-
-    // Click Shopify chip -> switches to Inventory tab
     await user.click(shopifyChip);
     expect(window.location.search).toContain('tab=inventory');
     expect(screen.getByRole('tab', { name: /inventory/i })).toHaveAttribute('data-state', 'active');

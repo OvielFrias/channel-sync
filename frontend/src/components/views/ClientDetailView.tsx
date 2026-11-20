@@ -429,6 +429,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
       {connectOpen && (
         <ConnectPlatformDialog
           client={client}
+          integrations={integrations}
           onClose={() => setConnectOpen(false)}
           onSaved={async (message) => {
             setConnectOpen(false);
