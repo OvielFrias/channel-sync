@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils';
 import type { Notification } from '@/types';
 import { Link } from '@/components/ui/link';
 import { StatusDot } from '@/components/ui/status-dot';
+import { DATA_REQUEST_METRIC_TYPE, DataRequestDownload } from '@/components/DataRequestDownload';
 
 type NotificationsQuery = {
   notifications: {
@@ -165,6 +166,9 @@ export function NotificationCenter() {
                         </span>
                       </span>
                     </Link>
+                    {!presenting && notification.metricType === DATA_REQUEST_METRIC_TYPE && notification.subjectKey && (
+                      <DataRequestDownload clientId={notification.clientId} requestKey={notification.subjectKey} />
+                    )}
                   </li>
                 ))}
               </ul>

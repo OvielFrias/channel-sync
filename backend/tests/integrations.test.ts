@@ -559,7 +559,7 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
         valueScaled: 3n, scale: 0, unit: 'count', isMock: false, currency: '',
       } });
       await prisma.integration.update({ where: { id: integration.id }, data: { enabled: false } });
-      const customerPayload = (domain: string) => JSON.stringify({ shop_domain: domain, customer: { id: 456 } });
+      const customerPayload = (domain: string) => JSON.stringify({ shop_domain: domain, customer: { id: 456 }, orders_to_redact: [] });
       const wrongShop = 'other-store.myshopify.com';
       assert.equal((await webhook(base, shop, 'customers/redact', customerPayload(wrongShop))).status, 200);
       assert.equal((await webhook(base, shop, 'customers/redact', customerPayload(shop), 'platform-client-secret', 'bad-signature')).status, 401);
@@ -568,6 +568,8 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
       assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId: integration.id } }), 1);
 
       assert.equal((await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: wrongShop }))).status, 200);
+      // A signed customer request re-sent under the shop/redact topic header is not a shop erasure.
+      assert.equal((await webhook(base, shop, 'shop/redact', customerPayload(shop))).status, 200);
       assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
       assert.equal((await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: shop }))).status, 200);
       credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } });
@@ -580,7 +582,12 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
       await setToken();
       assert.equal((await webhook(base, shop, 'some/unknown-topic', 'not JSON')).status, 200);
       assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } })).encryptedAccessToken);
-      assert.equal((await webhook(base, shop, 'app/uninstalled', '{}')).status, 200);
+      // The uninstall must name this store in its signed body; a privacy body or another store's is ignored.
+      for (const body of ['{}', JSON.stringify({ myshopify_domain: 'other-store.myshopify.com' }), JSON.stringify({ shop_domain: shop, myshopify_domain: shop })]) {
+        assert.equal((await webhook(base, shop, 'app/uninstalled', body)).status, 200);
+      }
+      assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } })).encryptedAccessToken);
+      assert.equal((await webhook(base, shop, 'app/uninstalled', JSON.stringify({ id: 1, myshopify_domain: shop }))).status, 200);
       credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } });
       assert.equal(credential.encryptedAccessToken, null);
       assert.equal(credential.grantedScopes, null);

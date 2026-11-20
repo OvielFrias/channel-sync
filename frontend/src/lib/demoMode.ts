@@ -69,6 +69,8 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   clientEmailInsights: ['EmailInsights', args => demoEmailInsights(args.clientId, args.metric ?? undefined)],
   clientShopifyProducts: ['ShopifyProduct', args => demoShopifyProducts(args.clientId)],
   emailActivityContent: ['String', args => demoEmailContent(args.activityId)],
+  // Sample only: presentation mode shows no data request alerts, so nothing offers this download.
+  shopifyDataRequestExport: ['String', args => JSON.stringify({ requestId: String(args.requestKey).split(':').pop(), customerId: null, orders: [] })],
   shopifySetup: ['ShopifySetup', () => demoShopifySetup],
   metrics: ['Metric', args => demoMetrics(args)],
   organizations: ['Organization', () => demoOrganizations],

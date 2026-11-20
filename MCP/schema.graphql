@@ -1001,6 +1001,17 @@ type Query {
   """
   clientEmailInsights(clientId: ID!, metric: EmailInsightMetric = REVENUE_PER_RECIPIENT): [EmailInsights!]!
   clientShopifyProducts(clientId: ID!): [ShopifyProduct!]!
+
+  """
+  The orders ChannelSync stores for one Shopify customer data request, as JSON to send the store owner.
+  Managers only. The first download records the request as fulfilled and resolves its alert.
+  """
+  shopifyDataRequestExport(
+    clientId: ID!
+
+    """The alert's subjectKey."""
+    requestKey: ID!
+  ): String!
   emailActivityContent(activityId: ID!): String
 
   """

@@ -11,6 +11,7 @@ import { oauthQueries, oauthMutations } from './oauth-resolvers.js';
 import { loginSucceeded, retryAfter, throttleLogin } from './rate-limit.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
+import { Prisma } from '../generated/client.js';
 import {
   hashPassword,
   hashToken,
@@ -48,16 +49,28 @@ function mathUser(ctx: Context, input: Parameters<typeof mathInputProblem>[0] = 
   return uid;
 }
 
+const NEWEST_FIRST = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
+
+/**
+ * Deletes a user's rows past the newest `keep`, newest by (createdAt, id). One statement over the
+ * (userId, createdAt, id) index: the cutoff row is found and compared in SQL, so pruning never lists
+ * old rows or moves their timestamps through JavaScript, however long the history is.
+ */
+function pruneNewest(db: Prisma.TransactionClient, table: 'AnalysisJob' | 'Dataset', userId: string, keep: number) {
+  const name = Prisma.raw(`"${table}"`);
+  return db.$executeRaw`DELETE FROM ${name} WHERE "userId" = ${userId} AND ("createdAt", "id") <= (
+    SELECT "createdAt", "id" FROM ${name} WHERE "userId" = ${userId} ORDER BY "createdAt" DESC, "id" DESC LIMIT 1 OFFSET ${keep})`;
+}
+
 // The insert and the prune commit together; id breaks ties between rows created in the same millisecond.
 async function recordJob(userId: string, type: string, input: unknown, output: unknown) {
   await prisma.$transaction(async db => {
     await db.analysisJob.create({ data: { userId, type, inputJson: JSON.stringify(input), outputJson: JSON.stringify(output) } });
-    const stale = await db.analysisJob.findMany({ where: { userId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: KEEP_JOBS, select: { id: true } });
-    if (stale.length) await db.analysisJob.deleteMany({ where: { id: { in: stale.map(job => job.id) } } });
+    await pruneNewest(db, 'AnalysisJob', userId, KEEP_JOBS);
   });
 }
 
-function toUser(u:{ id: string; email: string; createdAt: Date; role: string }) {
+function toUser(u: { id: string; email: string; createdAt: Date; role: string }) {
   return { id: u.id, email: u.email, role: u.role, createdAt: u.createdAt.toISOString() };
 }
 
@@ -124,7 +137,7 @@ export const resolvers = {
     },
     datasets: async (_: unknown, __: unknown, ctx: Context) => {
       const uid = needAuth(ctx);
-      const rows = await prisma.dataset.findMany({ where: { userId: uid }, orderBy: { createdAt: 'desc' }, take: KEEP_DATASETS });
+      const rows = await prisma.dataset.findMany({ where: { userId: uid }, orderBy: NEWEST_FIRST, take: KEEP_DATASETS });
       return rows.map((d: { createdAt: Date }) => ({ ...d, createdAt: d.createdAt.toISOString() }));
     },
     jobs: async (_: unknown, __: unknown, ctx: Context) => {
@@ -227,8 +240,7 @@ export const resolvers = {
       try { JSON.parse(args.dataJson); } catch { badInput('Dataset data must be JSON'); }
       const d = await prisma.$transaction(async db => {
         const created = await db.dataset.create({ data: { userId: uid, name, dataJson: args.dataJson } });
-        const stale = await db.dataset.findMany({ where: { userId: uid }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: KEEP_DATASETS, select: { id: true } });
-        if (stale.length) await db.dataset.deleteMany({ where: { id: { in: stale.map(row => row.id) } } });
+        await pruneNewest(db, 'Dataset', uid, KEEP_DATASETS);
         return created;
       });
       return { ...d, createdAt: d.createdAt.toISOString() };

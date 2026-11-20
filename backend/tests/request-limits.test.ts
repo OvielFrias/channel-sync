@@ -29,7 +29,7 @@ const server = new ApolloServer<Context>({ typeDefs, resolvers, parseOptions: qu
 const { url, httpServer } = await startGraphQLServer(server, 0, '127.0.0.1');
 after(async () => { await server.stop(); httpServer.close(); await prisma.$disconnect(); });
 
-await prisma.user.createMany({ data: ['math-a', 'math-b', 'math-c'].map(id => ({ id, email: id + '@example.test', passwordHash: 'x' })) });
+await prisma.user.createMany({ data: ['math-a', 'math-b', 'math-c', 'math-d'].map(id => ({ id, email: id + '@example.test', passwordHash: 'x' })) });
 
 async function post(body: string, user?: string) {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -103,16 +103,34 @@ test('Math Lab runs are rate limited per user', async () => {
 
 test('stored Math Lab rows are pruned to the newest per user', async () => {
   const old = new Date('2026-01-01T00:00:00Z');
-  await prisma.analysisJob.createMany({ data: Array.from({ length: 205 }, (_, i) => ({
-    userId: 'math-c', type: 'STATS', inputJson: '{}', outputJson: '{}', createdAt: new Date(old.getTime() + i * 1000),
-  })) });
+  // A legacy history far past SQLite's bound-parameter limit, with timestamps shared by many rows.
+  const legacy = 40_000;
+  for (let start = 0; start < legacy; start += 5_000) {
+    await prisma.analysisJob.createMany({ data: Array.from({ length: 5_000 }, (_, i) => ({
+      userId: 'math-c', type: 'STATS', inputJson: '{}', outputJson: '{}', createdAt: new Date(old.getTime() + Math.floor((start + i) / 7) * 1000),
+    })) });
+  }
   await prisma.dataset.createMany({ data: Array.from({ length: 105 }, (_, i) => ({
-    userId: 'math-c', name: 'old ' + i, dataJson: '[]', createdAt: new Date(old.getTime() + i * 1000),
+    userId: 'math-c', name: 'old ' + i, dataJson: '[]', createdAt: new Date(old.getTime() + Math.floor(i / 3) * 1000),
   })) });
+  // Another user's rows, older than everything above, are not touched.
+  await prisma.analysisJob.createMany({ data: Array.from({ length: 300 }, () => ({
+    userId: 'math-d', type: 'STATS', inputJson: '{}', outputJson: '{}', createdAt: new Date('2025-01-01T00:00:00Z'),
+  })) });
+  await prisma.dataset.createMany({ data: Array.from({ length: 150 }, (_, i) => ({ userId: 'math-d', name: 'd ' + i, dataJson: '[]', createdAt: new Date('2025-01-01T00:00:00Z') })) });
+
+  const newestFirst = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
+  const expectedJobs = (await prisma.analysisJob.findMany({ where: { userId: 'math-c' }, orderBy: newestFirst, take: 199, select: { id: true } })).map(row => row.id);
   assert.equal((await gql('mutation { runStats(values: [4, 5]) { n } }', {}, 'math-c')).body.errors, undefined);
   assert.equal((await gql('mutation { createDataset(name: "newest", dataJson: "[1]") { id } }', {}, 'math-c')).body.errors, undefined);
-  assert.equal(await prisma.analysisJob.count({ where: { userId: 'math-c' } }), 200);
+
+  const kept = await prisma.analysisJob.findMany({ where: { userId: 'math-c' }, orderBy: newestFirst, select: { id: true, outputJson: true } });
+  assert.equal(kept.length, 200);
+  assert.notEqual(kept[0].outputJson, '{}', 'the new run is kept');
+  assert.deepEqual(kept.slice(1).map(row => row.id), expectedJobs, 'the newest legacy rows are kept, ties broken by id');
   assert.equal(await prisma.dataset.count({ where: { userId: 'math-c' } }), 100);
   assert.ok(await prisma.dataset.findFirst({ where: { userId: 'math-c', name: 'newest' } }));
   assert.equal(await prisma.dataset.findFirst({ where: { userId: 'math-c', name: 'old 0' } }), null);
+  assert.equal(await prisma.analysisJob.count({ where: { userId: 'math-d' } }), 300);
+  assert.equal(await prisma.dataset.count({ where: { userId: 'math-d' } }), 150);
 });

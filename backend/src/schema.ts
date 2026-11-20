@@ -792,6 +792,11 @@ export const typeDefs = /* GraphQL */ `
     clientEmailInsights(clientId: ID!, metric: EmailInsightMetric = REVENUE_PER_RECIPIENT): [EmailInsights!]!
     # Live from every Shopify store the client has connected, never stored.
     clientShopifyProducts(clientId: ID!): [ShopifyProduct!]!
+    """
+    The orders ChannelSync stores for one Shopify customer data request, as JSON to send the store owner.
+    Managers only. The first download records the request as fulfilled and resolves its alert.
+    """
+    shopifyDataRequestExport(clientId: ID!, "The alert's subjectKey." requestKey: ID!): String!
     # One email's stored content for its preview, or null when it has not been read.
     emailActivityContent(activityId: ID!): String
     """

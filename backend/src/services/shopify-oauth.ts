@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { prisma } from '../prisma.js';
-import type { Prisma } from '../../generated/client.js';
+import { Prisma } from '../../generated/client.js';
 import { timezone } from '../access.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 import { apiPublicUrl } from './public-url.js';
@@ -303,35 +303,144 @@ export function isValidShopifyWebhookHmac(rawBody: Buffer, hmac: string | undefi
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
+type PrivacyPayload = {
+  shop_domain?: unknown;
+  customer?: { id?: unknown } | null;
+  orders_to_redact?: unknown;
+  orders_requested?: unknown;
+  data_request?: { id?: unknown } | null;
+};
+
+// Shopify sends numeric IDs; anything else is ignored rather than trusted.
+function shopifyNumericId(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+  if (typeof value === 'string' && /^\d{1,20}$/.test(value)) return value;
+  return null;
+}
+
+function orderGids(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids = value.map(shopifyNumericId).filter((id): id is string => id !== null);
+  return [...new Set(ids)].map(id => `gid://shopify/Order/${id}`);
+}
+
+// SQLite caps bound parameters per statement, so long ID lists are read and written in batches.
+const ID_BATCH = 500;
+function batches<T>(items: T[]): T[][] {
+  return Array.from({ length: Math.ceil(items.length / ID_BATCH) }, (_, i) => items.slice(i * ID_BATCH, (i + 1) * ID_BATCH));
+}
+
+export const SHOPIFY_DATA_REQUEST_METRIC_TYPE = 'privacy';
+export const SHOPIFY_DATA_REQUEST_METRIC_KEY = 'shopify_customer_data_request';
+
+/** A data request alert's subjectKey: the store's integration and Shopify's request id. */
+export const dataRequestKey = (integrationId: string, requestId: string) => integrationId + ':' + requestId;
+export function parseDataRequestKey(key: string): { integrationId: string; requestId: string } | null {
+  const match = /^([^:]+):(\d{1,20})$/.exec(key);
+  return match ? { integrationId: match[1], requestId: match[2] } : null;
+}
+
+const has = (payload: PrivacyPayload, key: keyof PrivacyPayload) => Object.hasOwn(payload, key);
+
 /**
- * Applies Shopify privacy and app-lifecycle webhooks. Customer IDs on orders
- * are removed on customer redaction. Shop redaction clears the stored Shopify
- * data and token while keeping app configuration available for reconnection.
+ * The signed body as the payload for `topic`, or null. The body names its store (shop_domain) and
+ * has a shape of its own per topic, and both are signed; the topic and shop headers are not. So a
+ * signed body for one store or topic cannot be replayed as another, such as a customer request
+ * re-sent as shop/redact.
+ */
+function privacyPayload(shop: string, topic: string, rawBody: Buffer | undefined): PrivacyPayload | null {
+  let parsed: unknown = null;
+  try {
+    if (rawBody) parsed = JSON.parse(rawBody.toString());
+  } catch {
+    parsed = null;
+  }
+  const payload = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as PrivacyPayload : null;
+  const shaped = payload && payload.shop_domain === shop && (
+    topic === 'shop/redact'
+      ? !has(payload, 'customer') && !has(payload, 'orders_to_redact') && !has(payload, 'orders_requested') && !has(payload, 'data_request')
+      : topic === 'customers/redact'
+        ? Array.isArray(payload.orders_to_redact) && !has(payload, 'orders_requested') && !has(payload, 'data_request')
+        : Array.isArray(payload.orders_requested) && !!payload.data_request && !has(payload, 'orders_to_redact'));
+  if (!shaped) {
+    console.warn(`Ignoring Shopify ${topic} webhook whose signed body does not match its store and topic`);
+    return null;
+  }
+  return payload;
+}
+
+/**
+ * app/uninstalled sends the Shop resource. Its signed myshopify_domain binds the delivery to this
+ * store, since stores on the platform app share one signing secret and the shop header is unsigned.
+ */
+function uninstalledShop(shop: string, rawBody: Buffer | undefined): boolean {
+  let parsed: unknown = null;
+  try {
+    if (rawBody) parsed = JSON.parse(rawBody.toString());
+  } catch {
+    parsed = null;
+  }
+  const signed = !!parsed && typeof parsed === 'object' && (parsed as { myshopify_domain?: unknown }).myshopify_domain === shop
+    // A privacy body re-sent under this topic is not an uninstall.
+    && !['shop_domain', 'customer', 'orders_to_redact', 'orders_requested', 'data_request'].some(key => Object.hasOwn(parsed as object, key));
+  if (!signed) console.warn('Ignoring Shopify app/uninstalled webhook whose signed body does not name its store');
+  return signed;
+}
+
+type Db = Prisma.TransactionClient;
+
+/** Stored orders of this integration for a customer and/or a list of order IDs, leaving out redacted orders. */
+async function matchingOrders(db: Db, integrationId: string, customerId: string | null, orderIds: string[]) {
+  const found = new Map<string, { id: string; shopifyId: string }>();
+  if (customerId) {
+    for (const order of await db.shopifyOrder.findMany({ where: { integrationId, customerId, customerRedacted: false }, select: { id: true, shopifyId: true } })) {
+      found.set(order.id, order);
+    }
+  }
+  for (const batch of batches(orderIds)) {
+    for (const order of await db.shopifyOrder.findMany({ where: { integrationId, shopifyId: { in: batch }, customerRedacted: false }, select: { id: true, shopifyId: true } })) {
+      found.set(order.id, order);
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * Applies Shopify privacy and app-lifecycle webhooks. Customer redaction removes the customer from
+ * stored orders, remembers the customer and the named orders so later syncs leave them out, and
+ * scrubs them from recorded data requests. A data request is recorded once per Shopify request and
+ * raised as an alert, with no customer or order IDs in it, to the client's team; managers download
+ * the export (shopifyDataRequestExport) and send it to the store owner. Shop redaction clears the
+ * stored Shopify data, requests, their alerts and the token, keeping app configuration for
+ * reconnection.
  */
 export async function applyShopifyWebhook(shop: string, topic: string, rawBody?: Buffer): Promise<number> {
   const privacy = privacyTopics.has(topic);
   if (!privacy && topic !== 'app/uninstalled') return 0;
-  const payload = privacy && rawBody
-    ? JSON.parse(rawBody.toString()) as { shop_domain?: unknown; customer?: { id?: number | string } } | null
-    : null;
-  if (payload?.shop_domain !== undefined && payload.shop_domain !== shop) {
-    console.warn('Ignoring Shopify privacy webhook with mismatched shop domain');
-    return 0;
-  }
-  if (topic === 'customers/data_request') return 0;
+  const payload = privacy ? privacyPayload(shop, topic, rawBody) : null;
+  if (privacy && !payload) return 0;
+  if (topic === 'app/uninstalled' && !uninstalledShop(shop, rawBody)) return 0;
 
   const integration = await prisma.integration.findUnique({
     where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
-    select: { id: true },
+    select: { id: true, client: { select: { id: true, organizationId: true } } },
   });
   if (!integration) return 0;
 
   if (topic === 'shop/redact') {
     const deleted = await prisma.$transaction(async db => {
+      const requests = await db.shopifyDataRequest.findMany({ where: { integrationId: integration.id }, select: { requestId: true } });
+      for (const batch of batches(requests.map(request => dataRequestKey(integration.id, request.requestId)))) {
+        await db.notification.deleteMany({
+          where: { clientId: integration.client.id, metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE, subjectKey: { in: batch } },
+        });
+      }
       const { count } = await db.metric.deleteMany({ where: { integrationId: integration.id } });
       await db.shopifyOrder.deleteMany({ where: { integrationId: integration.id } });
       await db.shopifyOrderSync.deleteMany({ where: { integrationId: integration.id } });
       await db.shopifyRedactedCustomer.deleteMany({ where: { integrationId: integration.id } });
+      await db.shopifyRedactedOrder.deleteMany({ where: { integrationId: integration.id } });
+      await db.shopifyDataRequest.deleteMany({ where: { integrationId: integration.id } });
       await db.shopifyCredential.updateMany({
         where: { integrationId: integration.id },
         data: { encryptedAccessToken: null, grantedScopes: null },
@@ -342,19 +451,100 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
   }
 
   if (topic === 'customers/redact') {
-    const id = payload?.customer?.id;
-    if ((typeof id === 'number' && Number.isSafeInteger(id)) || (typeof id === 'string' && /^\d+$/.test(id))) {
-      const customerId = `gid://shopify/Customer/${id}`;
-      const key = { integrationId: integration.id, customerId };
-      const [, { count }] = await prisma.$transaction([
-        prisma.shopifyRedactedCustomer.upsert({
-          where: { integrationId_customerId: key }, create: key, update: {},
-        }),
-        prisma.shopifyOrder.updateMany({
-          where: key, data: { customerId: null, customerRedacted: true },
-        }),
-      ]);
-      return count;
+    const id = shopifyNumericId(payload!.customer?.id);
+    const customerId = id ? `gid://shopify/Customer/${id}` : null;
+    const orderIds = orderGids(payload!.orders_to_redact);
+    if (!customerId && !orderIds.length) return 0;
+    return prisma.$transaction(async db => {
+      if (customerId) {
+        const key = { integrationId: integration.id, customerId };
+        await db.shopifyRedactedCustomer.upsert({ where: { integrationId_customerId: key }, create: key, update: {} });
+      }
+      // The orders Shopify names are redacted whether or not they are synced yet.
+      for (const batch of batches(orderIds)) {
+        const rows = Prisma.join(batch.map(orderId => Prisma.sql`(${integration.id}, ${orderId})`));
+        await db.$executeRaw`INSERT OR IGNORE INTO "ShopifyRedactedOrder" ("integrationId", "orderId") VALUES ${rows}`;
+      }
+      const orders = await matchingOrders(db, integration.id, customerId, orderIds);
+      for (const batch of batches(orders.map(order => order.id))) {
+        await db.shopifyOrder.updateMany({ where: { id: { in: batch } }, data: { customerId: null, customerRedacted: true } });
+      }
+      // Recorded data requests keep no trace of the customer or these orders.
+      const redactedOrders = new Set([...orderIds, ...orders.map(order => order.shopifyId)]);
+      const requests = await db.shopifyDataRequest.findMany({ where: { integrationId: integration.id } });
+      for (const request of requests) {
+        const requested = JSON.parse(request.requestedOrderIds) as string[];
+        const kept = requested.filter(orderId => !redactedOrders.has(orderId));
+        const customerMatches = customerId !== null && request.customerId === customerId;
+        // The request was for this customer, so every order it names is theirs, synced yet or not.
+        if (customerMatches) kept.length = 0;
+        if (customerMatches || kept.length !== requested.length) {
+          await db.shopifyDataRequest.update({
+            where: { integrationId_requestId: { integrationId: integration.id, requestId: request.requestId } },
+            data: { customerId: customerMatches ? null : request.customerId, requestedOrderIds: JSON.stringify(kept) },
+          });
+        }
+      }
+      return orders.length;
+    });
+  }
+
+  if (topic === 'customers/data_request') {
+    const requestId = shopifyNumericId(payload!.data_request?.id);
+    if (!requestId) {
+      console.warn('Ignoring Shopify data request without a request id');
+      return 0;
+    }
+    const id = shopifyNumericId(payload!.customer?.id);
+    const named = id ? `gid://shopify/Customer/${id}` : null;
+    const key = dataRequestKey(integration.id, requestId);
+    try {
+      return await prisma.$transaction(async db => {
+        // A customer or order already redacted is not stored again by a later request.
+        const customerRedacted = !!named && !!await db.shopifyRedactedCustomer.findUnique({
+          where: { integrationId_customerId: { integrationId: integration.id, customerId: named } },
+        });
+        const customerId = customerRedacted ? null : named;
+        const requested: string[] = [];
+        // A request for an erased customer keeps none of the orders it names: they are that customer's.
+        for (const batch of customerRedacted ? [] : batches(orderGids(payload!.orders_requested))) {
+          // Named in an earlier redaction, or stored and redacted through its customer.
+          const redacted = new Set([
+            ...(await db.shopifyRedactedOrder.findMany({ where: { integrationId: integration.id, orderId: { in: batch } }, select: { orderId: true } }))
+              .map(row => row.orderId),
+            ...(await db.shopifyOrder.findMany({ where: { integrationId: integration.id, shopifyId: { in: batch }, customerRedacted: true }, select: { shopifyId: true } }))
+              .map(row => row.shopifyId),
+          ]);
+          requested.push(...batch.filter(orderId => !redacted.has(orderId)));
+        }
+        const held = (await matchingOrders(db, integration.id, customerId, requested)).length;
+        await db.shopifyDataRequest.create({
+          data: { integrationId: integration.id, requestId, customerId, requestedOrderIds: JSON.stringify(requested) },
+        });
+        await db.notification.create({
+          data: {
+            organizationId: integration.client.organizationId,
+            clientId: integration.client.id,
+            severity: 'WARNING',
+            title: 'Shopify customer data request',
+            // No customer or order IDs here: alerts are listed to the whole client team.
+            message: (held ? `ChannelSync stores ${held} of this customer's orders. ` : 'ChannelSync stores none of this customer\'s orders. ')
+              + 'A manager downloads the export from this alert and sends it to the store owner within 30 days of the request.',
+            metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE,
+            metricKey: SHOPIFY_DATA_REQUEST_METRIC_KEY,
+            subjectKey: key,
+            currentValue: BigInt(held),
+            valueScale: 0,
+            sourceAt: new Date(),
+            dedupeKey: 'shopify-data-request:' + key,
+          },
+        });
+        return held;
+      });
+    } catch (error) {
+      // Shopify retries deliveries; the first one already recorded this request.
+      if ((error as { code?: string }).code !== 'P2002') throw error;
+      return 0;
     }
   }
 
@@ -365,4 +555,41 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     });
   }
   return 0;
+}
+
+/**
+ * Everything ChannelSync stores for one data request, as the JSON a manager sends the store owner.
+ * Built from what is stored now, so data redacted since the request is not included. The first
+ * download records the request as fulfilled and resolves its alert.
+ */
+export async function shopifyDataRequestExport(integrationId: string, requestId: string, shop: string): Promise<string> {
+  return prisma.$transaction(async db => {
+    const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
+    if (!request) return '';
+    const matched = await matchingOrders(db, integrationId, request.customerId, JSON.parse(request.requestedOrderIds) as string[]);
+    const orders = [];
+    for (const batch of batches(matched.map(order => order.id))) {
+      orders.push(...await db.shopifyOrder.findMany({
+        where: { id: { in: batch } },
+        orderBy: { processedAt: 'asc' },
+        select: {
+          shopifyId: true, createdAt: true, processedAt: true, cancelledAt: true, test: true, currency: true,
+          lines: { omit: { id: true, orderId: true } },
+          refunds: { omit: { id: true, orderId: true }, include: { lines: { omit: { id: true, refundId: true, orderLineId: true } } } },
+        },
+      }));
+    }
+    if (!request.exportedAt) {
+      await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date() } });
+      await db.notification.updateMany({
+        where: { metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE, subjectKey: dataRequestKey(integrationId, requestId), resolvedAt: null },
+        data: { resolvedAt: new Date() },
+      });
+    }
+    return JSON.stringify({
+      shop, requestId, receivedAt: request.createdAt.toISOString(), customerId: request.customerId,
+      note: 'Shopify order data stored by ChannelSync for this request. ChannelSync does not store customer names, emails or addresses.',
+      orders,
+    }, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2);
+  });
 }

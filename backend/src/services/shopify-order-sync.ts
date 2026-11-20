@@ -183,9 +183,12 @@ async function storeOrder(
     });
     if (existing && existing.shopifyUpdatedAt > shopifyUpdatedAt) return;
     const customerId = order.customer?.id ?? null;
-    const customerRedacted = existing?.customerRedacted || (customerId !== null && !!await db.shopifyRedactedCustomer.findUnique({
-      where: { integrationId_customerId: { integrationId, customerId } },
-    }));
+    // A customers/redact webhook names the customer, the orders, or both; either keeps the customer off this order.
+    const customerRedacted = existing?.customerRedacted
+      || !!await db.shopifyRedactedOrder.findUnique({ where: { integrationId_orderId: { integrationId, orderId: order.id } } })
+      || (customerId !== null && !!await db.shopifyRedactedCustomer.findUnique({
+        where: { integrationId_customerId: { integrationId, customerId } },
+      }));
     const data = { ...orderData, customerId: customerRedacted ? null : customerId, customerRedacted };
     const saved = await db.shopifyOrder.upsert({
       where, create: { integrationId, shopifyId: order.id, ...data }, update: data,

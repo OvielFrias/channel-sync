@@ -4,7 +4,7 @@ import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient
 import { safeIntegration } from './client-resolvers.js';
 import { stripInvisible } from './services/email-text.js';
 import {
-  isValidShopDomain, normalizeShopDomain, platformAppConfigured, registerShopifyApp, shopifySetupInfo,
+  isValidShopDomain, normalizeShopDomain, platformAppConfigured, parseDataRequestKey, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
 } from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
 import { fetchInventoryPage, fetchProducts } from './services/shopify-inventory.js';
@@ -32,6 +32,17 @@ export function decimalText(scaled: bigint, scale: number): string {
 }
 
 export const shopifyQueries = {
+  shopifyDataRequestExport: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
+    const client = await managedClient(ctx, args.clientId);
+    const key = parseDataRequestKey(args.requestKey);
+    // The store must belong to this client, so a key from another client's alert finds nothing.
+    const request = key && await prisma.shopifyDataRequest.findFirst({
+      where: { integrationId: key.integrationId, requestId: key.requestId, integration: { clientId: client.id, platform: 'shopify' } },
+      select: { integrationId: true, requestId: true, integration: { select: { sourceAccountId: true } } },
+    });
+    if (!request) return forbidden();
+    return shopifyDataRequestExport(request.integrationId, request.requestId, request.integration.sourceAccountId);
+  },
   // Admin-only setup values for the Shopify Dev Dashboard. Never contains a secret.
   shopifySetup: async (_: unknown, __: unknown, ctx: Context) => {
     await admin(ctx);

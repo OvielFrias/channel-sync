@@ -233,6 +233,13 @@ export const GET_CLIENT_NOTES = gql`
   }
 `;
 
+// What ChannelSync stores for one Shopify customer data request, as JSON for the store owner. Managers only.
+export const SHOPIFY_DATA_REQUEST_EXPORT = gql`
+  query ShopifyDataRequestExport($clientId: ID!, $requestKey: ID!) {
+    shopifyDataRequestExport(clientId: $clientId, requestKey: $requestKey)
+  }
+`;
+
 export const GET_NOTIFICATIONS = gql`
   query GetNotifications($first: Int, $filter: NotificationFilter) {
     notifications(first: $first, filter: $filter) {
