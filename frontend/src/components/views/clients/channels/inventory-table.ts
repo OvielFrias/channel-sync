@@ -1,4 +1,4 @@
-import type { ShopifyInventoryItem } from '@/types';
+import type { ShopifyInventoryItem, ShopifyInventoryStockPlan } from '@/types';
 import type { StockRunway } from '@/lib/business-health';
 import { addDays } from '@/lib/date-range';
 import { isLowStock, LOW_STOCK_THRESHOLD } from './channel-utils';
@@ -10,15 +10,6 @@ const MAX_STOCK_OUT_MS = Date.UTC(10_000, 0, 1);
 const stockDateLabel = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
 type RunwayMetrics = Pick<StockRunway, 'velocity30' | 'daysLeft' | 'stockOutDate' | 'leadTimeDays' | 'belowLeadTime'>;
-
-export interface StockPlan extends RunwayMetrics {
-  reorderBy: string | null;
-  reorderNow: boolean;
-  needsReorder: boolean;
-  suggestedOrder: number | null;
-}
-
-export type InventoryRow = ShopifyInventoryItem & { stockPlan?: StockPlan };
 
 export function formatStockDate(date: string | null | undefined) {
   return date ? stockDateLabel.format(new Date(date)) : '—';
@@ -37,7 +28,7 @@ export function reorderDeadline(
   };
 }
 
-export function stockPlan({ velocity30, leadTimeDays }: Pick<RunwayMetrics, 'velocity30' | 'leadTimeDays'>, quantity: number | null, today: string): StockPlan {
+export function stockPlan({ velocity30, leadTimeDays }: Pick<RunwayMetrics, 'velocity30' | 'leadTimeDays'>, quantity: number | null, today: string): ShopifyInventoryStockPlan {
   // Recover the 30-day sales total from the daily rate so day boundaries match the backend's calculation.
   const units30 = Number(((velocity30 ?? 0) * 30).toFixed(6));
   const daysLeft = quantity === null || units30 <= 0 ? null : Math.max(quantity, 0) * 30 / units30;
@@ -55,7 +46,7 @@ export function stockPlan({ velocity30, leadTimeDays }: Pick<RunwayMetrics, 'vel
   };
 }
 
-export function joinInventoryRunway(items: ShopifyInventoryItem[], runway: readonly StockRunway[], today: string): InventoryRow[] {
+export function joinInventoryRunway(items: ShopifyInventoryItem[], runway: readonly StockRunway[], today: string): ShopifyInventoryItem[] {
   const byVariant = new Map(runway.map((row) => [row.variantId, row]));
   return items.map((item) => {
     const row = byVariant.get(item.variantId);
@@ -63,7 +54,7 @@ export function joinInventoryRunway(items: ShopifyInventoryItem[], runway: reado
   });
 }
 
-export function summarizeStockPlans(plans: readonly (StockPlan | undefined)[], today: string) {
+export function summarizeStockPlans(plans: readonly (ShopifyInventoryStockPlan | null | undefined)[], today: string) {
   let needsReorder = 0;
   let nextStockOut: string | null = null;
   for (const plan of plans) {
@@ -96,7 +87,7 @@ export function hasInventoryFilters(filters: InventoryFilters) {
 }
 
 /** Search covers product, variant and SKU. */
-export function filterInventory<T extends InventoryRow>(items: T[], filters: InventoryFilters) {
+export function filterInventory<T extends ShopifyInventoryItem>(items: T[], filters: InventoryFilters) {
   const search = filters.search.trim().toLowerCase();
   return items.filter((item) => {
     if (search && ![item.productTitle, item.variantTitle, item.sku].some((text) => text?.toLowerCase().includes(search))) return false;
@@ -114,7 +105,7 @@ export type InventorySort = { key: InventorySortKey; dir: 'asc' | 'desc' } | nul
 
 const REORDER_SORT = { key: 'reorderBy', dir: 'asc' } as const;
 
-export function defaultInventorySort(items: readonly InventoryRow[]): InventorySort {
+export function defaultInventorySort(items: readonly ShopifyInventoryItem[]): InventorySort {
   return items.some((item) => item.stockPlan) ? REORDER_SORT : null;
 }
 
@@ -126,7 +117,7 @@ function compareDefault(a: ShopifyInventoryItem, b: ShopifyInventoryItem): numbe
   return a.productTitle.localeCompare(b.productTitle);
 }
 
-function sortValue(item: InventoryRow, key: InventorySortKey): string | number | null {
+function sortValue(item: ShopifyInventoryItem, key: InventorySortKey): string | number | null {
   if (key === 'product') return `${item.productTitle} ${item.variantTitle ?? ''}`.toLowerCase();
   if (key === 'sku') return item.sku?.toLowerCase() || null;
   // Ascending puts tracked variants first.
@@ -136,11 +127,10 @@ function sortValue(item: InventoryRow, key: InventorySortKey): string | number |
 }
 
 /** Stable sort over the default order, so ties keep low stock first; rows without a value go last. */
-export function sortInventory<T extends InventoryRow>(items: T[], sort: InventorySort = null) {
+export function sortInventory<T extends ShopifyInventoryItem>(items: T[], sort: InventorySort = defaultInventorySort(items)) {
   const ordered = [...items].sort(compareDefault);
-  const activeSort = sort ?? defaultInventorySort(items);
-  if (!activeSort) return ordered;
-  const { key, dir } = activeSort;
+  if (!sort) return ordered;
+  const { key, dir } = sort;
   const sign = dir === 'asc' ? 1 : -1;
   return ordered.sort((a, b) => {
     const x = sortValue(a, key);
