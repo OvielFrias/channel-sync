@@ -86,7 +86,9 @@ describe('ClientHeader status and connections', () => {
       />,
     );
 
-    const chip = screen.getByRole('button', { name: /act_1092837465.*Not registered/i });
+    // The chip reads as a short account label; the raw id stays in the tooltip for support.
+    const chip = screen.getByRole('button', { name: /act_…7465.*Not registered/i });
+    expect(chip).toHaveTextContent('act_…7465');
     expect(chip).toHaveAttribute('title', 'act_1092837465 · Not registered');
 
     await user.click(chip);
@@ -97,5 +99,29 @@ describe('ClientHeader status and connections', () => {
     render(<ClientHeader {...props({ range: { from: '2026-10-01', to: '2026-10-31', preset: null } })} />);
 
     expect(screen.getByRole('button', { name: 'Date range: Oct 1 – Oct 31, 2026' })).toBeInTheDocument();
+  });
+
+  it('hides Connect once the client has Shopify, Meta and an email platform', () => {
+    const connected = (platform: string): Integration => ({
+      ...metaIntegration,
+      id: `int-${platform}`,
+      platform,
+      sourceAccountId: `${platform}-account`,
+      connectionStatus: 'connected',
+    });
+    const { rerender } = render(
+      <ClientHeader {...props({ isAdmin: true, integrations: [connected('shopify'), connected('meta_ads')] })} />,
+    );
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument();
+
+    rerender(
+      <ClientHeader
+        {...props({
+          isAdmin: true,
+          integrations: [connected('shopify'), connected('meta_ads'), connected('klaviyo')],
+        })}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
   });
 });

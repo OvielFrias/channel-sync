@@ -168,6 +168,7 @@ export function ConnectionsView() {
           client={dialog.client}
           clients={clients}
           prefillShop={dialog.shop}
+          integrations={integrations}
           onClose={() => {
             setDialog(null);
             void refetchIntegrations();

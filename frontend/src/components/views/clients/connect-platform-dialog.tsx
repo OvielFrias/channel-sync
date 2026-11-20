@@ -11,6 +11,7 @@ import {
 } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
 import { useOrganization } from '@/context/OrganizationContext';
+import { shortId } from '@/lib/connection-label';
 import type { Client, Integration, MetaAdAccount, ShopifySetup } from '@/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -24,6 +25,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
+import { connectablePlatforms, platformLabel, type ConnectablePlatform } from '@/components/views/clients/channels';
 
 const TIMEZONES = [
   { value: 'UTC', label: 'UTC' },
@@ -33,7 +35,14 @@ const TIMEZONES = [
   { value: 'America/Los_Angeles', label: 'America/Los_Angeles (Pacific)' },
 ];
 
-type Platform = 'shopify' | 'meta_ads' | 'klaviyo' | 'omnisend';
+type Platform = ConnectablePlatform;
+
+const PLATFORM_OPTIONS: Record<Platform, string> = {
+  shopify: 'Shopify store',
+  meta_ads: 'Meta Ads (Facebook / Instagram)',
+  klaviyo: 'Klaviyo',
+  omnisend: 'Omnisend',
+};
 
 const EMAIL_HELP: Record<'klaviyo' | 'omnisend', { label: string; keyHelp: string; placeholder: string }> = {
   klaviyo: {
@@ -64,6 +73,8 @@ export interface ConnectPlatformDialogProps {
   prefillShop?: string;
   /** Preselect the platform tab; defaults to Shopify. */
   initialPlatform?: Platform;
+  /** Existing connections. Platforms the chosen client already has are left out of the menu. */
+  integrations?: Integration[];
   onClose: () => void;
   onSaved: (message: string) => void;
 }
@@ -78,12 +89,13 @@ export function ConnectPlatformDialog({
   clients,
   prefillShop,
   initialPlatform = 'shopify',
+  integrations = [],
   onClose,
   onSaved,
 }: ConnectPlatformDialogProps) {
   const { isAdmin } = useAuth();
   // Shopify stores are registered by platform admins; organization managers link Meta ad accounts.
-  const [platform, setPlatform] = useState<Platform>(isAdmin ? initialPlatform : 'meta_ads');
+  const [chosenPlatform, setPlatform] = useState<Platform>(isAdmin ? initialPlatform : 'meta_ads');
   const [selectedClientId, setSelectedClientId] = useState('');
   const [store, setStore] = useState(prefillShop ?? '');
   const [timezone, setTimezone] = useState('UTC');
@@ -105,6 +117,20 @@ export function ConnectPlatformDialog({
   });
   const clientOptions = client ? [] : (clients ?? clientsData?.clients ?? []);
   const selectedClient = client ?? clientOptions.find((entry) => entry.id === selectedClientId);
+
+  // One of each per client, and one email platform. "Finish setup" reopens a pending Shopify store, so it stays.
+  const clientConnections = selectedClient
+    ? integrations.filter((integration) => integration.clientId === selectedClient.id)
+    : [];
+  const open = connectablePlatforms(clientConnections);
+  const availablePlatforms = (Object.keys(PLATFORM_OPTIONS) as Platform[]).filter(
+    (option) =>
+      (option !== 'shopify' || isAdmin) && (open.includes(option) || (option === 'shopify' && !!prefillShop)),
+  );
+  const connectedNames = [...new Set(clientConnections.map((integration) => platformLabel(integration.platform)))];
+  const platform: Platform | null = availablePlatforms.includes(chosenPlatform)
+    ? chosenPlatform
+    : (availablePlatforms[0] ?? null);
 
   const isMeta = platform === 'meta_ads';
   const emailPlatform = platform === 'klaviyo' || platform === 'omnisend' ? platform : null;
@@ -148,6 +174,7 @@ export function ConnectPlatformDialog({
       setError('Choose a client first.');
       return;
     }
+    if (!platform) return;
 
     if (emailPlatform) {
       const { label } = EMAIL_HELP[emailPlatform];
@@ -339,20 +366,32 @@ export function ConnectPlatformDialog({
             <Label htmlFor="int-platform">Platform</Label>
             <Select
               id="int-platform"
-              value={platform}
+              value={platform ?? ''}
+              disabled={!platform}
               onChange={(event) => {
                 setPlatform(event.target.value as Platform);
                 setError(null);
               }}
             >
-              {isAdmin && <option value="shopify">Shopify store</option>}
-              <option value="meta_ads">Meta Ads (Facebook / Instagram)</option>
-              <option value="klaviyo">Klaviyo</option>
-              <option value="omnisend">Omnisend</option>
+              {availablePlatforms.map((option) => (
+                <option key={option} value={option}>
+                  {PLATFORM_OPTIONS[option]}
+                </option>
+              ))}
             </Select>
+            {connectedNames.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                Already connected: {connectedNames.join(', ')}. A client can have one of each, and one email
+                platform. To replace one, remove it under Settings → Connections first.
+              </p>
+            )}
           </div>
 
-          {emailPlatform ? (
+          {!platform ? (
+            <p className="text-sm text-muted-foreground">
+              {selectedClient?.name ?? 'This client'} has every platform connected.
+            </p>
+          ) : emailPlatform ? (
             <div className="space-y-1.5">
               <Label htmlFor="int-api-key">{EMAIL_HELP[emailPlatform].label} API key</Label>
               <Input
@@ -392,7 +431,7 @@ export function ConnectPlatformDialog({
                       !!account.linkedClientId && account.linkedClientId !== selectedClient?.id;
                     return (
                       <option key={account.id} value={account.id} disabled={takenElsewhere}>
-                        {account.name} ({account.id}) · {account.currency}
+                        {account.name} ({shortId(account.id)}) · {account.currency}
                         {takenElsewhere
                           ? ' · linked to another client'
                           : account.linkedClientId
@@ -514,7 +553,7 @@ export function ConnectPlatformDialog({
             </Button>
             <Button
               type="submit"
-              disabled={saving || (platform === 'shopify' && !platformStatusKnown)}
+              disabled={!platform || saving || (platform === 'shopify' && !platformStatusKnown)}
             >
               {saving
                 ? emailPlatform
@@ -522,7 +561,7 @@ export function ConnectPlatformDialog({
                   : isMeta
                     ? 'Saving…'
                     : 'Creating…'
-                : emailPlatform
+                : emailPlatform || !platform
                   ? 'Connect'
                   : isMeta
                     ? 'Save integration'

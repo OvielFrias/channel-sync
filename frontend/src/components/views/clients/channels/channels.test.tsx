@@ -18,7 +18,7 @@ import {
   AdsTab,
   InventoryTab,
   OrdersTab,
-  shortAccountLabel,
+  formatConnectionLabel,
 } from './index';
 
 const mockUseAuth = vi.fn();
@@ -143,13 +143,13 @@ beforeEach(() => {
   });
 });
 
-describe('shortAccountLabel', () => {
+describe('formatConnectionLabel', () => {
   it('strips .myshopify.com for Shopify stores', () => {
     const intg = makeIntegration({
       platform: 'shopify',
       sourceAccountId: 'move-fwd-brand-a.myshopify.com',
     });
-    expect(shortAccountLabel(intg)).toBe('move-fwd-brand-a');
+    expect(formatConnectionLabel(intg)).toBe('move-fwd-brand-a');
   });
 
   it('preserves Shopify store name without .myshopify.com', () => {
@@ -157,7 +157,20 @@ describe('shortAccountLabel', () => {
       platform: 'shopify',
       sourceAccountId: 'urban-apparel',
     });
-    expect(shortAccountLabel(intg)).toBe('urban-apparel');
+    expect(formatConnectionLabel(intg)).toBe('urban-apparel');
+  });
+
+  it('shortens a Shopify shop GID and long numeric store ids', () => {
+    expect(
+      formatConnectionLabel(
+        makeIntegration({ platform: 'shopify', sourceAccountId: 'gid://shopify/Shop/12345678' }),
+      ),
+    ).toBe('Shopify · …5678');
+    expect(
+      formatConnectionLabel(
+        makeIntegration({ platform: 'shopify', sourceAccountId: '1234567890' }),
+      ),
+    ).toBe('Shopify · …7890');
   });
 
   it('formats Meta ad accounts with act_… and last 4 digits', () => {
@@ -165,33 +178,59 @@ describe('shortAccountLabel', () => {
       platform: 'meta_ads',
       sourceAccountId: 'act_1092837465',
     });
-    expect(shortAccountLabel(withPrefix)).toBe('act_…7465');
+    expect(formatConnectionLabel(withPrefix)).toBe('act_…7465');
 
     const withoutPrefix = makeIntegration({
       platform: 'meta_ads',
       sourceAccountId: '9928172635',
     });
-    expect(shortAccountLabel(withoutPrefix)).toBe('act_…2635');
+    expect(formatConnectionLabel(withoutPrefix)).toBe('act_…2635');
   });
 
   it('falls back to raw id if Meta account id is short', () => {
     expect(
-      shortAccountLabel(
+      formatConnectionLabel(
         makeIntegration({ platform: 'meta_ads', sourceAccountId: 'act_123' }),
       ),
     ).toBe('act_123');
 
     expect(
-      shortAccountLabel(
+      formatConnectionLabel(
         makeIntegration({ platform: 'meta_ads', sourceAccountId: 'act_7465' }),
       ),
     ).toBe('act_7465');
 
     expect(
-      shortAccountLabel(
+      formatConnectionLabel(
         makeIntegration({ platform: 'meta_ads', sourceAccountId: '123' }),
       ),
     ).toBe('123');
+  });
+
+  it('prefers a stored account name over any id', () => {
+    expect(
+      formatConnectionLabel(
+        makeIntegration({
+          platform: 'klaviyo',
+          sourceAccountId: 'NwB7kQ',
+          accountName: 'Brand A Email',
+        }),
+      ),
+    ).toBe('Brand A Email');
+  });
+
+  it('labels an email account without a stored name with the platform and short id', () => {
+    expect(
+      formatConnectionLabel(
+        makeIntegration({ platform: 'omnisend', sourceAccountId: '64f1c2a9e83b7d0012a4c5e1' }),
+      ),
+    ).toBe('Omnisend · …c5e1');
+  });
+
+  it('falls back to the platform account when the id is empty', () => {
+    expect(
+      formatConnectionLabel(makeIntegration({ platform: 'klaviyo', sourceAccountId: '' })),
+    ).toBe('Klaviyo account');
   });
 });
 

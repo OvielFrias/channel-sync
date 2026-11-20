@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { ExternalLink, Plug } from 'lucide-react';
 import { DELETE_INTEGRATION, SET_INTEGRATION_ENABLED } from '@/lib/graphql';
+import { formatConnectionLabel, platformLabel } from '@/lib/connection-label';
 import { integrationRemovalNotes } from '@/lib/removal';
 import { ROUTES } from '@/lib/routes';
 import { cn } from '@/lib/utils';
@@ -28,12 +29,8 @@ function StatusBadge({ status }: { status: IntegrationConnectionStatus }) {
   }
 }
 
-function platformLabel(integration: Integration) {
-  if (integration.platform === 'shopify') return 'Shopify';
-  if (integration.platform === 'meta_ads') return 'Meta Ads';
-  if (integration.platform === 'klaviyo') return 'Klaviyo';
-  if (integration.platform === 'omnisend') return 'Omnisend';
-  return integration.platform;
+function platformName(integration: Integration) {
+  return integration.platform === 'meta_ads' ? 'Meta Ads' : platformLabel(integration.platform);
 }
 
 /** Email accounts are connected but not synced yet, so there is no data page to open. */
@@ -92,6 +89,21 @@ function FilterToggle({
   );
 }
 
+/** The account cell: readable name first, with the raw provider id kept small for support. */
+function AccountCell({ integration }: { integration: Integration }) {
+  const label = formatConnectionLabel(integration);
+  return (
+    <TableCell className="max-w-[16rem] text-xs text-muted-foreground">
+      <div className="truncate font-medium text-foreground">{label}</div>
+      {label !== integration.sourceAccountId && (
+        <div className="truncate font-mono text-[11px]" title={integration.sourceAccountId}>
+          {integration.sourceAccountId}
+        </div>
+      )}
+    </TableCell>
+  );
+}
+
 export interface IntegrationConnectionsTableProps {
   integrations: Integration[];
   clients: Client[];
@@ -143,7 +155,7 @@ export function IntegrationConnectionsTable({
     if (byAction !== 0) return byAction;
     const byClient = clientName(a).localeCompare(clientName(b));
     if (byClient !== 0) return byClient;
-    const byPlatform = platformLabel(a).localeCompare(platformLabel(b));
+    const byPlatform = platformName(a).localeCompare(platformName(b));
     if (byPlatform !== 0) return byPlatform;
     return a.sourceAccountId.localeCompare(b.sourceAccountId);
   });
@@ -287,7 +299,7 @@ export function IntegrationConnectionsTable({
     >
       {removing && (
         <ConfirmRemoveDialog
-          title={`Remove ${platformLabel(removing)} ${removing.sourceAccountId} from ${clientName(removing)}?`}
+          title={`Remove ${platformName(removing)} ${removing.sourceAccountId} from ${clientName(removing)}?`}
           notes={integrationRemovalNotes(
             removing.platform,
             removing.connectionStatus === 'connected' || removing.connectionStatus === 'disabled',
@@ -358,11 +370,8 @@ export function IntegrationConnectionsTable({
                     clientName(integration)
                   )}
                 </TableCell>
-                <TableCell className="whitespace-nowrap">{platformLabel(integration)}</TableCell>
-                <TableCell className="text-xs text-muted-foreground">
-                  {integration.accountName && <div className="text-foreground">{integration.accountName}</div>}
-                  <span className="font-mono">{integration.sourceAccountId}</span>
-                </TableCell>
+                <TableCell className="whitespace-nowrap">{platformName(integration)}</TableCell>
+                <AccountCell integration={integration} />
                 <TableCell>
                   <div className="space-y-1">
                     <StatusBadge status={integration.connectionStatus} />

@@ -68,6 +68,19 @@ export async function saveEmailAccount(db: Prisma.TransactionClient, input: {
   clientId: string; platform: EmailPlatform; apiKey: string; account: EmailAccount;
 }): Promise<string> {
   const { account } = input;
+  // One email platform per client. Reconnecting the same account (a new key) is still allowed.
+  const other = await db.integration.findFirst({
+    where: {
+      clientId: input.clientId,
+      platform: { in: [...emailPlatforms] },
+      NOT: { platform: input.platform, sourceAccountId: account.accountId },
+    },
+    select: { platform: true },
+  });
+  if (other) {
+    const name = other.platform === 'klaviyo' ? 'Klaviyo' : 'Omnisend';
+    return badInput(`${name} is already connected for this client. Remove it before connecting another email account.`);
+  }
   const integration = await db.integration.upsert({
     where: { platform_sourceAccountId: { platform: input.platform, sourceAccountId: account.accountId } },
     create: {

@@ -12,45 +12,24 @@ export function formatMoney(amount: string, currency: string) {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(num);
 }
 
-export function platformLabel(platform: string) {
-  if (platform === 'shopify') return 'Shopify';
-  if (platform === 'meta_ads') return 'Meta';
-  if (platform === 'klaviyo') return 'Klaviyo';
-  if (platform === 'omnisend') return 'Omnisend';
-  return platform.replace('_', ' ');
-}
+// Account labels live in one place (lib/connection-label) so every screen names an
+// account the same way. Re-exported here because the channel tabs import them together.
+export { channelLabel, formatConnectionLabel, platformLabel, shortId } from '@/lib/connection-label';
 
-/** Tab label, e.g. `Shopify · my-brand.myshopify.com` or `Meta · 1234567890`. */
-export function channelLabel(integration: Integration) {
-  return `${platformLabel(integration.platform)} · ${integration.sourceAccountId}`;
-}
+export type ConnectablePlatform = 'shopify' | 'meta_ads' | 'klaviyo' | 'omnisend';
+
+const EMAIL_PLATFORMS: readonly string[] = ['klaviyo', 'omnisend'];
 
 /**
- * Compact account label for selectors and tables:
- * - Shopify: strip `.myshopify.com` (e.g. `move-fwd-brand-a`)
- * - Meta: `act_` + `…` + last 4 digits (e.g. `act_…7465`)
- * - Falls back to raw id if short (e.g. `act_123`, `act_7465`)
+ * Platforms a client can still connect. A client has at most one Shopify store, one Meta ad account and one email
+ * platform, so a connected Klaviyo hides Omnisend too until it is removed. Pending connections count as taken.
  */
-export function shortAccountLabel(integration: Integration): string {
-  const raw = integration.sourceAccountId ?? '';
-  if (integration.platform === 'shopify') {
-    return raw.replace(/\.myshopify\.com$/i, '') || raw;
-  }
-  if (integration.platform === 'meta_ads') {
-    const digits = raw.replace(/^act_/, '');
-    if (/^\d+$/.test(digits)) {
-      if (digits.length <= 4) {
-        return raw;
-      }
-      return `act_\u2026${digits.slice(-4)}`;
-    }
-    const match = raw.match(/^(?:act_)?(.+)(\d{4})$/);
-    if (match && match[1].length > 0) {
-      return `act_\u2026${match[2]}`;
-    }
-    return raw;
-  }
-  return raw;
+export function connectablePlatforms(integrations: Pick<Integration, 'platform'>[]): ConnectablePlatform[] {
+  const taken = new Set(integrations.map((integration) => integration.platform));
+  const hasEmail = EMAIL_PLATFORMS.some((platform) => taken.has(platform));
+  return (['shopify', 'meta_ads', 'klaviyo', 'omnisend'] as const).filter((platform) =>
+    EMAIL_PLATFORMS.includes(platform) ? !hasEmail : !taken.has(platform),
+  );
 }
 
 export function isLowStock(item: Pick<ShopifyInventoryItem, 'tracked' | 'quantity'>): boolean {
