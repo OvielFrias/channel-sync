@@ -353,7 +353,8 @@ describe('ClientDetailView', () => {
     expect(within(header).getByRole('button', { name: /move-fwd-brand-a.*Connected/i })).toBe(
       shopifyChip,
     );
-    expect(within(header).getByRole('button', { name: /act_1092837465.*Connected/i })).toBe(metaChip);
+    // The chip reads as a short label; the raw account id is still there for support.
+    expect(within(header).getByRole('button', { name: /act_…7465.*Connected/i })).toBe(metaChip);
 
     // Click Shopify chip -> switches to Inventory tab
     await user.click(shopifyChip);

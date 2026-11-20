@@ -86,7 +86,9 @@ describe('ClientHeader status and connections', () => {
       />,
     );
 
-    const chip = screen.getByRole('button', { name: /act_1092837465.*Not registered/i });
+    // The chip reads as a short account label; the raw id stays in the tooltip for support.
+    const chip = screen.getByRole('button', { name: /act_…7465.*Not registered/i });
+    expect(chip).toHaveTextContent('act_…7465');
     expect(chip).toHaveAttribute('title', 'act_1092837465 · Not registered');
 
     await user.click(chip);
