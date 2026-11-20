@@ -509,6 +509,7 @@ type EmailActivityStats {
   revenue: String!
   orders: String!
   recipients: String
+  opens: String
   clicks: String
   activityId: ID
   sentAt: String
@@ -574,6 +575,8 @@ type EmailPerformance {
   currency: String
   from: String!
   to: String!
+  windowFrom: String!
+  windowTo: String!
   revenue: String
   orders: String
   campaigns: [EmailActivityStats!]!
@@ -894,7 +897,7 @@ type Query {
   metaAdAccounts(organizationId: ID): [MetaAdAccount!]!
   metaDailyStats(integrationId: ID!, from: String!, to: String!): [MetaDayStats!]!
   metaTodayInsights(integrationId: ID!): MetaDayStats!
-  clientEmailPerformance(clientId: ID!): [EmailPerformance!]!
+  clientEmailPerformance(clientId: ID!, from: String, to: String): [EmailPerformance!]!
 
   """
   One entry per connected email account, with all six groupings, ranked by metric.

@@ -152,7 +152,7 @@ export function OverviewTab({
                 const label = intg ? shortAccountLabel(intg) : chan.sourceAccountId;
                 const isShopify = chan.platform === 'shopify';
                 const isMeta = chan.platform === 'meta_ads';
-                const targetTab = isShopify ? 'orders' : isMeta ? 'ads' : 'overview';
+                const targetTab = isShopify ? 'inventory' : isMeta ? 'ads' : 'overview';
                 const stateLabel = intg ? connectionStateLabel(intg.connectionStatus) : null;
                 const needsSetup = intg ? intg.connectionStatus !== 'connected' : false;
                 const updatedAt = formatAgo(chan.lastDataAt);

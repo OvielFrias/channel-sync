@@ -27,6 +27,12 @@ interface QueryOptions {
 }
 
 const overviewCalls: QueryOptions[] = [];
+/** Opens the page's date range picker and picks one of its quick ranges. */
+async function pickQuickRange(user: ReturnType<typeof userEvent.setup>, label: string) {
+  await user.click(screen.getByRole('button', { name: /^Date range:/ }));
+  await user.click(screen.getByRole('button', { name: label }));
+}
+
 const ordersCalls: QueryOptions[] = [];
 const insightsCalls: QueryOptions[] = [];
 
@@ -319,7 +325,7 @@ describe('ClientDetailView', () => {
     expect(screen.getAllByText(/10\.0%/).length).toBeGreaterThanOrEqual(1);
   });
 
-  it('renders channel chips with short labels and clicking a Shopify chip switches to Orders tab (?tab=orders)', async () => {
+  it('renders channel chips with short labels and clicking a Shopify chip switches to the Inventory tab', async () => {
     const user = userEvent.setup();
     render(<ClientDetailView clientId="client-1" />);
 
@@ -338,10 +344,10 @@ describe('ClientDetailView', () => {
     );
     expect(within(header).getByRole('button', { name: /act_1092837465.*Connected/i })).toBe(metaChip);
 
-    // Click Shopify chip -> switches to Orders tab
+    // Click Shopify chip -> switches to Inventory tab
     await user.click(shopifyChip);
-    expect(window.location.search).toContain('tab=orders');
-    expect(screen.getByRole('tab', { name: /orders/i })).toHaveAttribute('data-state', 'active');
+    expect(window.location.search).toContain('tab=inventory');
+    expect(screen.getByRole('tab', { name: /inventory/i })).toHaveAttribute('data-state', 'active');
   });
 
   it('refetches with new from/to when range control is clicked', async () => {
@@ -354,14 +360,31 @@ describe('ClientDetailView', () => {
     expect(initialFrom).toBeDefined();
     expect(initialTo).toBeDefined();
 
-    // Click 7D
-    const btn7d = screen.getByRole('button', { name: '7D' });
-    await user.click(btn7d);
+    await pickQuickRange(user, 'Last 7 days');
 
     expect(window.location.search).toContain('range=7d');
     expect(overviewCalls.length).toBeGreaterThan(1);
     const lastCall = overviewCalls[overviewCalls.length - 1];
     expect(lastCall.variables?.from).not.toBe(initialFrom);
+  });
+
+  it('reads a custom range from the URL and drops it when a preset is picked', async () => {
+    window.history.replaceState({}, '', '/clients/client-1?from=2026-10-01&to=2026-10-31');
+    const user = userEvent.setup();
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(overviewCalls[0].variables).toMatchObject({ from: '2026-10-01', to: '2026-10-31' });
+    expect(screen.getByRole('button', { name: 'Date range: Oct 1 – Oct 31, 2026' })).toBeInTheDocument();
+    expect(within(screen.getByRole('tabpanel')).getByText('Oct 1 – Oct 31, 2026')).toBeInTheDocument();
+
+    await pickQuickRange(user, 'Last 90 days');
+    expect(window.location.search).toBe('?range=90d');
+  });
+
+  it('ignores an invalid custom range and keeps the preset', () => {
+    window.history.replaceState({}, '', '/clients/client-1?range=7d&from=2026-10-31&to=2026-10-01');
+    render(<ClientDetailView clientId="client-1" />);
+    expect(screen.getByRole('button', { name: 'Date range: Last 7 days' })).toBeInTheDocument();
   });
 
   it('shows "Connect Shopify" hint instead of 0 when client has no Shopify', () => {
@@ -442,7 +465,7 @@ describe('ClientDetailView', () => {
     expect(screen.getByText('Sample data')).toBeInTheDocument();
   });
 
-  it('marks Orders, Inventory and Ads tabs when their channel needs setup', () => {
+  it('marks Inventory and Ads tabs when their channel needs setup', () => {
     mockIntegrations = [
       integration({
         id: 'int-shopify',
@@ -459,9 +482,6 @@ describe('ClientDetailView', () => {
 
     render(<ClientDetailView clientId="client-1" />);
 
-    expect(
-      screen.getByRole('tab', { name: /Orders.*Needs Shopify connection/ }),
-    ).toBeInTheDocument();
     expect(
       screen.getByRole('tab', { name: /Inventory.*Needs Shopify connection/ }),
     ).toBeInTheDocument();
@@ -491,8 +511,15 @@ describe('ClientDetailView', () => {
   it('does not mark tabs when the channels are connected', () => {
     render(<ClientDetailView clientId="client-1" />);
 
-    expect(screen.getByRole('tab', { name: 'Orders' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Inventory' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Ads' })).toBeInTheDocument();
+  });
+
+  it('has no Orders tab and opens an old ?tab=orders link on Overview', () => {
+    window.history.replaceState({}, '', '/clients/client-1?tab=orders');
+    render(<ClientDetailView clientId="client-1" />);
+    expect(screen.queryByRole('tab', { name: /orders/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('shows connection state and last update in the channel breakdown', async () => {
@@ -523,14 +550,14 @@ describe('ClientDetailView', () => {
     const user = userEvent.setup();
     render(<ClientDetailView clientId="client-1" />);
 
-    expect(screen.getByText('Last 30 days')).toBeInTheDocument();
+    expect(within(screen.getByRole('tabpanel')).getByText('Last 30 days')).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Blended CPA' })).toBeInTheDocument();
     // Oct 15: $100 spend / 8 orders; Oct 16: $120 / 10.
     expect(screen.getByText('$12.50')).toBeInTheDocument();
     expect(screen.getByText('$12.00')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '7D' }));
-    expect(screen.getByText('Last 7 days')).toBeInTheDocument();
+    await pickQuickRange(user, 'Last 7 days');
+    expect(within(screen.getByRole('tabpanel')).getByText('Last 7 days')).toBeInTheDocument();
   });
 
   it('shows "No data" in the header when the range has no spend or revenue', () => {
@@ -595,7 +622,7 @@ describe('client investigation handoff', () => {
     render(<ClientDetailView clientId="client-1" />);
     expect(screen.getByRole('region', { name: 'Investigation context' })).toHaveTextContent('no longer breached');
     expect(screen.getByLabelText('MER — investigation focus')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '7D' }));
+    await pickQuickRange(userEvent.setup(), 'Last 7 days');
     expect(screen.getByRole('region', { name: 'Investigation context' })).toHaveTextContent('Last 7 days');
     expect(window.location.search).toContain('investigate=mer');
   });

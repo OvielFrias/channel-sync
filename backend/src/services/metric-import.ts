@@ -34,6 +34,8 @@ const definitions = {
   // Window totals per campaign or automation only, keyed by the same attributionKey.
   email_recipients: { platform: ['klaviyo', 'omnisend'], unit: 'count', scale: 6, attributed: true },
   email_clicks: { platform: ['klaviyo', 'omnisend'], unit: 'count', scale: 6, attributed: true },
+  // Unique opens, like recipients and clicks: no row when the provider does not report them.
+  email_opens: { platform: ['klaviyo', 'omnisend'], unit: 'count', scale: 6, attributed: true },
 } as const;
 
 export type MetricKey = keyof typeof definitions;

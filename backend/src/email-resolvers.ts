@@ -10,13 +10,16 @@ import { addDays, closedDayRange, storeDate } from './services/shopify-daily.js'
 import { startFirstSync } from './sync-scheduler.js';
 import { shopifyGraphql } from './services/shopify-orders.js';
 import { emailInsights, type InsightMetric } from './services/email-insights.js';
+import { validateOverviewDates } from './services/client-overview.js';
 
 const EMAIL_METRICS = ['email_revenue', 'email_orders'];
-const WINDOW_METRICS = [...EMAIL_METRICS, 'email_recipients', 'email_clicks'];
+const WINDOW_METRICS = [...EMAIL_METRICS, 'email_recipients', 'email_opens', 'email_clicks'];
 // Matches the nightly sync window when nothing has been stored yet.
 const DEFAULT_WINDOW_DAYS = 365;
 
-interface ActivityStats { id: string; revenue: bigint; orders: bigint; recipients: bigint | null; clicks: bigint | null }
+interface ActivityStats { id: string; revenue: bigint; orders: bigint; recipients: bigint | null; opens: bigint | null; clicks: bigint | null }
+// Inclusive days in the account timezone.
+type DayRange = { from: string; to: string };
 const STORED_ACTIVITY = { id: true, kind: true, sourceId: true, name: true, sentAt: true, audiences: true, linkHandles: true,
   suggestedFormat: true, suggestedIntent: true, suggestedBy: true, suggestedProductIds: true, format: true, intent: true, productIds: true,
   reviewedAt: true, taggedByUserId: true, taggedVia: true } as const;
@@ -163,12 +166,14 @@ async function tagEmails(ctx: Context, user: Actor, items: TagItem[], mode: TagM
 /**
  * Stored email numbers for one integration: totals over the stored campaign/automation window
  * (or the default window before the first sync) and one row per campaign and automation.
+ * With a range, the totals cover the range and only campaigns sent in it are listed. Campaign and automation
+ * numbers stay window totals: they are stored once per window, not per day.
  */
 async function storedEmailPerformance(integration: {
   id: string; platform: string; sourceTimezone: string; currency: string | null;
   emailCredential: { accountName: string } | null;
   emailActivities: StoredActivity[];
-}, userEmails: Map<string, string>) {
+}, userEmails: Map<string, string>, range?: DayRange) {
   const timeZone = integration.sourceTimezone;
   const currencies = ['', integration.currency ?? ''];
   const windowRows = await prisma.metric.findMany({ where: { integrationId: integration.id, granularity: 'window',
@@ -180,9 +185,10 @@ async function storedEmailPerformance(integration: {
   } else {
     ({ since: from, until: to } = closedDayRange(Date.now(), timeZone, DEFAULT_WINDOW_DAYS));
   }
+  const totalsFrom = range?.from ?? from, totalsTo = range?.to ?? to;
   const dayRows = await prisma.metric.findMany({ where: { integrationId: integration.id, granularity: 'day',
     attributionKey: 'total', isMock: false, metricKey: { in: EMAIL_METRICS }, currency: { in: currencies },
-    sourceKey: { gte: 'day:' + from, lte: 'day:' + to } } });
+    sourceKey: { gte: 'day:' + totalsFrom, lte: 'day:' + totalsTo } } });
 
   const sum = (metricKey: string) => {
     const rows = dayRows.filter(row => row.metricKey === metricKey);
@@ -193,22 +199,31 @@ async function storedEmailPerformance(integration: {
   for (const row of windowRows) {
     const [kind, ...rest] = row.attributionKey.split(':');
     const id = rest.join(':');
-    const stats = activities.get(row.attributionKey) ?? { kind, id, revenue: 0n, orders: 0n, recipients: null, clicks: null };
+    const stats = activities.get(row.attributionKey) ?? { kind, id, revenue: 0n, orders: 0n, recipients: null, opens: null, clicks: null };
     // All window email metrics are stored at the same scale.
     if (row.metricKey === 'email_revenue') stats.revenue = row.valueScaled;
     else if (row.metricKey === 'email_orders') stats.orders = row.valueScaled;
     else if (row.metricKey === 'email_recipients') stats.recipients = row.valueScaled;
+    else if (row.metricKey === 'email_opens') stats.opens = row.valueScaled;
     else stats.clicks = row.valueScaled;
     activities.set(row.attributionKey, stats);
   }
   const scale = windowRows[0]?.scale ?? 0;
-  const list = (kind: string) => [...activities.values()].filter(a => a.kind === kind)
+  // A campaign is in the range when its send day, in the account timezone like the window, is. Automations have no send day.
+  const sentInRange = (a: { kind: string; id: string }) => {
+    if (!range || a.kind !== 'campaign') return true;
+    const sentAt = stored.get(a.kind + ':' + a.id)?.sentAt;
+    const day = sentAt ? storeDate(sentAt.getTime(), timeZone) : null;
+    return day != null && day >= range.from && day <= range.to;
+  };
+  const list = (kind: string) => [...activities.values()].filter(a => a.kind === kind && sentInRange(a))
     .sort((a, b) => (b.revenue > a.revenue ? 1 : b.revenue < a.revenue ? -1 : b.orders > a.orders ? 1 : b.orders < a.orders ? -1 : 0))
     .map(a => {
       const row = stored.get(a.kind + ':' + a.id);
       return {
         id: a.id, name: row?.name ?? null, revenue: decimalText(a.revenue, scale), orders: decimalText(a.orders, scale),
         recipients: a.recipients == null ? null : decimalText(a.recipients, scale),
+        opens: a.opens == null ? null : decimalText(a.opens, scale),
         clicks: a.clicks == null ? null : decimalText(a.clicks, scale),
         activityId: row?.id ?? null, sentAt: row?.sentAt?.toISOString() ?? null,
         audiences: jsonList(row?.audiences ?? null), linkHandles: jsonList(row?.linkHandles ?? null),
@@ -223,7 +238,7 @@ async function storedEmailPerformance(integration: {
   return {
     integrationId: integration.id, platform: integration.platform,
     accountName: integration.emailCredential?.accountName ?? null, currency: integration.currency,
-    from, to, revenue: sum('email_revenue'), orders: sum('email_orders'),
+    from: totalsFrom, to: totalsTo, windowFrom: from, windowTo: to, revenue: sum('email_revenue'), orders: sum('email_orders'),
     campaigns: list('campaign'), automations: list('automation'),
     lastSyncedAt: imported.length ? new Date(Math.max(...imported)).toISOString() : null,
   };
@@ -254,8 +269,12 @@ export const emailQueries = {
       };
     });
   },
-  // Readable by anyone who can read the client, like its other stored metrics.
-  clientEmailPerformance: async (_: unknown, args: { clientId: string }, ctx: Context) => {
+  // Readable by anyone who can read the client, like its other stored metrics. from and to go together.
+  clientEmailPerformance: async (_: unknown, args: { clientId: string; from?: string | null; to?: string | null }, ctx: Context) => {
+    if ((args.from == null) !== (args.to == null)) return badInput('Give both from and to, or neither');
+    const range = args.from != null && args.to != null ? { from: args.from, to: args.to } : undefined;
+    // YYYY-MM-DD calendar days, from <= to, at most 366 days.
+    if (range) validateOverviewDates(range.from, range.to);
     const user = await actor(ctx);
     const client = await prisma.client.findFirst({ where: { id: args.clientId, ...clientScope(user) }, select: { id: true } });
     if (!client) return forbidden();
@@ -269,7 +288,7 @@ export const emailQueries = {
     const taggers = [...new Set(integrations.flatMap(i => i.emailActivities.flatMap(a => a.taggedByUserId ?? [])))];
     const userEmails = new Map((await prisma.user.findMany({ where: { id: { in: taggers } }, select: { id: true, email: true } }))
       .map(tagger => [tagger.id, tagger.email]));
-    return Promise.all(integrations.map(integration => storedEmailPerformance(integration, userEmails)));
+    return Promise.all(integrations.map(integration => storedEmailPerformance(integration, userEmails, range)));
   },
   // Read on its own so the list query stays small. Same access rule as clientEmailPerformance.
   emailActivityContent: async (_: unknown, args: { activityId: string }, ctx: Context) => {
