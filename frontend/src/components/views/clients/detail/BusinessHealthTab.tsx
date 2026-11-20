@@ -4,7 +4,7 @@ import { Section } from '@/components/ui/section';
 import { StatStrip } from '@/components/ui/stat-strip';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { variantName, type ClientBusinessHealth, type MarginStatus } from '@/lib/business-health';
-import { formatStockDate, stockPlan } from '../channels/inventory-table';
+import { formatStockDate, reorderDeadline } from '../channels/inventory-table';
 
 const marginHints: Record<Exclude<MarginStatus, 'READY'>, string> = {
   NO_SHOPIFY: 'Connect Shopify to calculate break-even ROAS.',
@@ -23,7 +23,7 @@ export function BusinessHealthTab({ health, today, openInventory, openSettings }
   openSettings: (missingCost: boolean) => void;
 }) {
   const coverage = health.costCoverage == null ? null : number(Number(health.costCoverage));
-  const plans = health.stockRunway.map((row) => ({ row, plan: stockPlan(row, row.quantity, today) }));
+  const plans = health.runwayAvailable ? health.stockRunway.map((row) => ({ row, plan: reorderDeadline(row, today) })) : [];
   const atRisk = plans.filter(({ plan }) => plan.needsReorder).length;
   const urgent = plans.filter(({ plan }) => plan.reorderNow || plan.reorderBy !== null)
     .sort((a, b) => (a.plan.reorderBy ?? today).localeCompare(b.plan.reorderBy ?? today))
@@ -73,10 +73,10 @@ export function BusinessHealthTab({ health, today, openInventory, openSettings }
       )}>
         {!health.hasShopify ? <p className="text-sm text-muted-foreground">Connect Shopify to see stock runway.</p>
           : !health.inventoryAvailable ? <p role="status" className="text-sm">Shopify inventory could not be loaded.</p>
+          : !health.runwayAvailable ? <p role="status" className="text-sm text-muted-foreground">Sales forecast unavailable.</p>
           : health.stockRunway.length === 0 ? <p className="text-sm text-muted-foreground">No product variants found.</p>
           : <>
             <p className="text-sm font-medium">{atRisk} {atRisk === 1 ? 'variant' : 'variants'} at risk</p>
-            {!health.runwayAvailable && <p role="status" className="mt-1 text-xs text-muted-foreground">Some sales data could not be loaded.</p>}
             {urgent.length > 0 && <Table className="mt-2 [&_td]:py-2">
               <TableHeader><TableRow>
                 <TableHead>Variant</TableHead><TableHead>Reorder by</TableHead><TableHead>Stock-out date</TableHead>
@@ -88,7 +88,7 @@ export function BusinessHealthTab({ health, today, openInventory, openSettings }
                     <TableCell className={plan.reorderNow ? 'font-semibold text-destructive' : undefined}>
                       {plan.reorderNow ? 'Now' : formatStockDate(plan.reorderBy)}
                     </TableCell>
-                    <TableCell>{formatStockDate(plan.stockOutDate)}</TableCell>
+                    <TableCell>{formatStockDate(row.stockOutDate)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

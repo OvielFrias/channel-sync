@@ -139,7 +139,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const rawTab = (searchParams.get('tab') ?? '').toLowerCase();
   const activeTab: TabKey = VALID_TABS.includes(rawTab as TabKey) ? (rawTab as TabKey) : 'overview';
 
-  // One range drives every tab: ?from=&to= for custom days, otherwise the ?range= preset (30 days by default).
+  // Performance reports use custom days or the selected preset (30 days by default).
   const activeRange = parseRangePreset(searchParams.get('range'));
   const customFrom = searchParams.get('from');
   const customTo = searchParams.get('to');
@@ -212,9 +212,11 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const today = client ? reportingToday(client.reportingTimezone) : to;
   // Presets read closed reporting days (the 30-day one is the nightly snapshot); custom ranges are used as picked.
   const healthRange = range.preset ? closedDateRange(range.preset, today) : { from, to };
+  const inventoryActive = activeTab === 'inventory';
   const businessHealthQuery = useQuery<{ clientBusinessHealth: ClientBusinessHealth }>(GET_CLIENT_BUSINESS_HEALTH, {
-    variables: { clientId, ...healthRange },
-    skip: !client || (activeTab !== 'business-health' && activeTab !== 'business-settings' && activeTab !== 'inventory'),
+    variables: { clientId, ...(inventoryActive ? closedDateRange('30d', today) : healthRange) },
+    skip: !client || (inventoryActive ? shopifyIntegrations.length === 0
+      : activeTab !== 'business-health' && activeTab !== 'business-settings'),
     fetchPolicy: 'cache-and-network',
   });
   const businessHealth = businessHealthQuery.data?.clientBusinessHealth;
@@ -392,7 +394,10 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
             stockPlanning={{
               today,
               runway: businessHealth?.stockRunway ?? [],
+              runwayAvailable: businessHealth?.runwayAvailable ?? false,
+              computedAt: businessHealth?.computedAt,
               loading: businessHealthQuery.loading,
+              error: businessHealthQuery.error,
               reorderOnly: searchParams.get('reorder') === '1',
               setReorderOnly: (reorderOnly) => updateSearch({ reorderOnly, variant: null }),
             }}

@@ -427,6 +427,14 @@ describe('sample data on every screen', () => {
     }
   });
 
+  it('dates the stock forecast from the client reporting day across UTC midnight', () => {
+    const health = demoBusinessHealth('demo-client-copperleaf-coffee', '2026-10-19', '2026-11-17', Date.parse('2026-11-19T01:00:00Z'));
+    const [lowStock] = demoInventory('demo-shopify-copperleaf-coffee').items;
+    expect(health.stockRunway.find((row) => row.variantId === lowStock.variantId)).toMatchObject({
+      daysLeft: 2, stockOutDate: '2026-11-20',
+    });
+  });
+
   it('prorates fixed expenses over the requested range', () => {
     const clientId = demoClients[0].id;
     expect(demoBusinessHealth(clientId, '2026-11-01', '2026-11-30', now).fixedExpenses).toBe('1450');

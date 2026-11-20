@@ -95,6 +95,14 @@ describe('Business Health', () => {
     ]);
   });
 
+  it('shows an unavailable forecast without a risk count when the sales read fails', () => {
+    render(<BusinessHealthTab today={today} openInventory={vi.fn()} openSettings={vi.fn()} health={{ ...health, runwayAvailable: false }} />);
+
+    expect(screen.getByText('Sales forecast unavailable.')).toBeInTheDocument();
+    expect(screen.queryByText(/variants? at risk/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  });
+
   it('reopens the editor from saved settings and sends only changed fields', async () => {
     const { productKey } = savedProduct;
     const updated = { ...savedProduct, leadTimeDays: 9 };

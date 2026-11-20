@@ -5,6 +5,8 @@ import { isLowStock, LOW_STOCK_THRESHOLD } from './channel-utils';
 
 export const COVER_DAYS = 30;
 const REORDER_WINDOW_DAYS = 14;
+const DAY_MS = 86_400_000;
+const MAX_STOCK_OUT_MS = Date.UTC(10_000, 0, 1);
 const stockDateLabel = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
 type RunwayMetrics = Pick<StockRunway, 'velocity30' | 'daysLeft' | 'stockOutDate' | 'leadTimeDays' | 'belowLeadTime'>;
@@ -22,18 +24,34 @@ export function formatStockDate(date: string | null | undefined) {
   return date ? stockDateLabel.format(new Date(date)) : '—';
 }
 
-export function stockPlan(runway: RunwayMetrics, quantity: number | null, today: string): StockPlan {
-  const { stockOutDate, leadTimeDays, belowLeadTime, velocity30, daysLeft } = runway;
+export function reorderDeadline(
+  { stockOutDate, leadTimeDays, belowLeadTime }: Pick<RunwayMetrics, 'stockOutDate' | 'leadTimeDays' | 'belowLeadTime'>,
+  today: string,
+) {
   const reorderBy = stockOutDate === null ? null : addDays(stockOutDate, -leadTimeDays);
   const reorderNow = belowLeadTime || (reorderBy !== null && reorderBy < today);
   return {
-    stockOutDate, leadTimeDays, belowLeadTime, velocity30, daysLeft,
     reorderBy,
     reorderNow,
     needsReorder: reorderNow || (reorderBy !== null && reorderBy <= addDays(today, REORDER_WINDOW_DAYS)),
+  };
+}
+
+export function stockPlan({ velocity30, leadTimeDays }: Pick<RunwayMetrics, 'velocity30' | 'leadTimeDays'>, quantity: number | null, today: string): StockPlan {
+  // Recover the 30-day sales total from the daily rate so day boundaries match the backend's calculation.
+  const units30 = Number(((velocity30 ?? 0) * 30).toFixed(6));
+  const daysLeft = quantity === null || units30 <= 0 ? null : Math.max(quantity, 0) * 30 / units30;
+  const stockOutMs = daysLeft === null ? null : Date.parse(today) + Math.floor(daysLeft) * DAY_MS;
+  const stockOutDate = stockOutMs === null || stockOutMs >= MAX_STOCK_OUT_MS
+    ? null : new Date(stockOutMs).toISOString().slice(0, 10);
+  const belowLeadTime = daysLeft !== null && daysLeft < leadTimeDays;
+
+  return {
+    stockOutDate, leadTimeDays, belowLeadTime, velocity30, daysLeft,
+    ...reorderDeadline({ stockOutDate, leadTimeDays, belowLeadTime }, today),
     suggestedOrder: velocity30 === null || quantity === null
       ? null
-      : Math.max(0, Math.ceil(velocity30 * (leadTimeDays + COVER_DAYS)) - quantity),
+      : Math.max(0, Math.ceil(Number((velocity30 * (leadTimeDays + COVER_DAYS)).toFixed(6))) - quantity),
   };
 }
 
@@ -41,7 +59,7 @@ export function joinInventoryRunway(items: ShopifyInventoryItem[], runway: reado
   const byVariant = new Map(runway.map((row) => [row.variantId, row]));
   return items.map((item) => {
     const row = byVariant.get(item.variantId);
-    return row ? { ...item, stockPlan: stockPlan(row, item.quantity, today) } : item;
+    return row ? { ...item, stockPlan: stockPlan(row, item.tracked ? item.quantity : null, today) } : item;
   });
 }
 

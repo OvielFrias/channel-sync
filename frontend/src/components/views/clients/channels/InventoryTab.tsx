@@ -58,7 +58,10 @@ interface VariantLinks {
 interface StockPlanning {
   today: string;
   runway: readonly StockRunway[];
+  runwayAvailable: boolean;
+  computedAt?: string | null;
   loading: boolean;
+  error?: Error;
   reorderOnly: boolean;
   setReorderOnly: (reorderOnly: boolean) => void;
 }
@@ -67,7 +70,7 @@ const formatRate = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const formatUnits = new Intl.NumberFormat('en-US');
 
 function InventoryFilterBar({ filters, onChange, shown, total, hasStockPlanning }: {
-  filters: InventoryFilters; onChange: (filters: InventoryFilters) => void; shown: number; total: number; hasStockPlanning: boolean;
+  filters: InventoryFilters; onChange: (filters: InventoryFilters) => void; shown: number | null; total: number; hasStockPlanning: boolean;
 }) {
   const set = (patch: Partial<InventoryFilters>) => onChange({ ...filters, ...patch });
   return (
@@ -94,9 +97,9 @@ function InventoryFilterBar({ filters, onChange, shown, total, hasStockPlanning 
         <option value="tracked">Tracked</option>
         <option value="untracked">Not tracked</option>
       </Select>
-      <span className="text-xs text-muted-foreground">
+      {shown !== null && <span className="text-xs text-muted-foreground">
         {shown === total ? `${total} variants` : `${shown} of ${total} variants`}
-      </span>
+      </span>}
       {hasInventoryFilters(filters) && (
         <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => onChange(NO_INVENTORY_FILTERS)}>
           Clear filters
@@ -175,11 +178,17 @@ function InventoryStoreView({
 
   const baseItems = data?.shopifyInventory?.items ?? [];
   const rawItems = [...baseItems, ...extraItems];
-  const rows: InventoryRow[] = stockPlanning ? joinInventoryRunway(rawItems, stockPlanning.runway, stockPlanning.today) : rawItems;
+  const forecastStatus = !stockPlanning ? null
+    : stockPlanning.loading && !stockPlanning.error ? 'Loading sales forecast…'
+    : stockPlanning.error || !stockPlanning.runwayAvailable ? 'Sales forecast unavailable.'
+    : null;
+  const rows: InventoryRow[] = stockPlanning && !forecastStatus
+    ? joinInventoryRunway(rawItems, stockPlanning.runway, stockPlanning.today) : rawItems;
   const defaultSort = defaultInventorySort(rows);
   const sort = selectedSort ?? defaultSort;
   const activeFilters = stockPlanning?.reorderOnly ? { ...filters, stock: 'reorder' as const } : filters;
-  const summary = stockPlanning && defaultSort && summarizeStockPlans(
+  const reorderUnavailable = !!forecastStatus && activeFilters.stock === 'reorder' && !focusVariant;
+  const summary = stockPlanning && !error && defaultSort && summarizeStockPlans(
     rows.map((row) => row.stockPlan), stockPlanning.today,
   );
 
@@ -210,8 +219,25 @@ function InventoryStoreView({
           <div className="flex flex-wrap items-center gap-2">{accountSelector}</div>
 
           {connected && (
-            <InventoryFilterBar filters={activeFilters} onChange={changeFilters} shown={items.length} total={rawItems.length}
+            <InventoryFilterBar filters={activeFilters} onChange={changeFilters} shown={reorderUnavailable ? null : items.length} total={rawItems.length}
               hasStockPlanning={!!stockPlanning} />
+          )}
+        </div>
+      )}
+
+      {connected && stockPlanning && (
+        <div className="space-y-1 text-xs text-muted-foreground">
+          {forecastStatus ? <p role="status">{forecastStatus}</p>
+            : summary ? <p>
+              <span className={cn('font-medium text-foreground', summary.needsReorder > 0 && 'text-warning')}>
+                {summary.needsReorder} {summary.needsReorder === 1 ? 'variant needs' : 'variants need'} reordering
+              </span>
+              {' in this store'}
+              {nextCursor && ' (loaded variants)'}
+              {summary.nextStockOut && ` · next stock-out ${formatStockDate(summary.nextStockOut)}`}
+            </p> : rawItems.length > 0 && <p>Stock runway unavailable for these variants.</p>}
+          {!forecastStatus && stockPlanning.computedAt && (
+            <p>Sales rates as of <time dateTime={stockPlanning.computedAt}>{new Date(stockPlanning.computedAt).toLocaleString()}</time></p>
           )}
         </div>
       )}
@@ -244,7 +270,7 @@ function InventoryStoreView({
         />
       ) : error ? (
         <p className="text-sm text-destructive">{error.message}</p>
-      ) : loading && rawItems.length === 0 ? (
+      ) : reorderUnavailable ? null : loading && rawItems.length === 0 ? (
         <div className="space-y-2">
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
@@ -256,17 +282,6 @@ function InventoryStoreView({
         </p>
       ) : (
         <div className="space-y-3">
-          {stockPlanning && (
-            <p className="text-xs text-muted-foreground">
-              {summary ? <>
-                <span className={cn('font-medium text-foreground', summary.needsReorder > 0 && 'text-warning')}>
-                  {summary.needsReorder} {summary.needsReorder === 1 ? 'variant needs' : 'variants need'} reordering
-                </span>
-                {summary.nextStockOut && ` · next stock-out ${formatStockDate(summary.nextStockOut)}`}
-                {nextCursor && ' (loaded variants)'}
-              </> : stockPlanning.loading ? 'Loading stock runway…' : 'Stock runway unavailable for these variants.'}
-            </p>
-          )}
           <div className="rounded-md border [&>div]:max-h-[500px]">
             <Table className="[&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
               <TableHeader className="sticky top-0 bg-background z-10 shadow-xs">
@@ -371,9 +386,7 @@ export function InventoryTab({ integrations, ...props }: VariantLinks & { integr
   const shopifyIntegrations = integrations.filter((i) => i.platform === 'shopify');
 
   // Multi-account selection: per-store only, no "All"
-  const [selectedId, setSelectedId] = useState<string>(
-    shopifyIntegrations[0]?.id ?? '',
-  );
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   // 1. Empty platform prompt
   if (shopifyIntegrations.length === 0) {
@@ -381,7 +394,9 @@ export function InventoryTab({ integrations, ...props }: VariantLinks & { integr
   }
 
   const selectedIntegration =
-    shopifyIntegrations.find((i) => i.id === selectedId) || shopifyIntegrations[0];
+    shopifyIntegrations.find((i) => i.id === selectedId) ??
+    shopifyIntegrations.find((i) => i.connectionStatus === 'connected') ??
+    shopifyIntegrations[0];
 
   const accountOptions = shopifyIntegrations.map((i) => ({
     id: i.id,

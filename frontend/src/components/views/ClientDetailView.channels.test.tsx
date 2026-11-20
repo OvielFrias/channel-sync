@@ -13,6 +13,7 @@ import {
   GET_SHOPIFY_ORDERS,
 } from '@/lib/graphql';
 import { demoBusinessHealth } from '@/lib/demoData';
+import { closedDateRange, reportingToday } from '@/lib/date-range';
 import type { Client, ClientNote, ClientOverview, Integration } from '@/types';
 import { ClientDetailView } from './ClientDetailView';
 
@@ -49,7 +50,7 @@ const SERUM_STOCK = {
 };
 const SERUM_HEALTH = {
   ...demoBusinessHealth('client-1', '2026-09-20', '2026-10-19'),
-  hasShopify: true, inventoryAvailable: true,
+  hasShopify: true, inventoryAvailable: true, runwayAvailable: true,
   stockRunway: [{
     variantId: SERUM_VARIANT, productTitle: 'Serum', variantTitle: '30 ml', sku: 'SER-30', quantity: 3, unitCost: '4.25',
     fallbackUnitCost: null, variantLeadTimeDays: null, velocity30: 1, velocity7: 1, daysLeft: 3, stockOutDate: null,
@@ -63,6 +64,9 @@ let mockOverviewData: ClientOverview | null = null;
 let overviewLoading = false;
 let overviewError: Error | null = null;
 let clientsLoading = false;
+let mockHealth: typeof SERUM_HEALTH;
+let healthLoading = false;
+let healthError: Error | undefined;
 
 vi.mock('@/context/AuthContext', () => ({
   useAuth: () => mockUseAuth(),
@@ -207,6 +211,9 @@ beforeEach(() => {
   overviewLoading = false;
   overviewError = null;
   clientsLoading = false;
+  mockHealth = SERUM_HEALTH;
+  healthLoading = false;
+  healthError = undefined;
   localStorage.removeItem('channelsync:overview-chart');
 
   mockUseAuth.mockReturnValue({ isAdmin: true });
@@ -274,7 +281,10 @@ beforeEach(() => {
       return { data: { shopifyInventory: { items: [SERUM_STOCK], nextCursor: null } }, loading: false, error: undefined };
     }
     if (query === GET_CLIENT_BUSINESS_HEALTH) {
-      return { data: options?.skip ? undefined : { clientBusinessHealth: SERUM_HEALTH }, loading: false, error: undefined, refetch: mockRefetch };
+      return {
+        data: options?.skip ? undefined : { clientBusinessHealth: mockHealth },
+        loading: healthLoading, error: healthError, refetch: mockRefetch,
+      };
     }
     if (query === GET_META_INSIGHTS) {
       insightsCalls.push(options ?? {});
@@ -680,17 +690,28 @@ describe('variant links between Inventory and Product settings', () => {
 describe('stock planning handoff', () => {
   it('opens Inventory with Needs reorder selected and shows joined stock data', async () => {
     const user = userEvent.setup();
+    const today = reportingToday(clients[0].reportingTimezone);
+    mockIntegrations.unshift(integration({ id: 'int-disconnected', sourceAccountId: 'disconnected.myshopify.com', connectionStatus: 'not_registered' }));
     window.history.replaceState({}, '', '/clients/client-1?range=7d&tab=business-health');
     render(<ClientDetailView clientId="client-1" />);
 
     expect(screen.getByText('1 variant at risk')).toBeInTheDocument();
+    expect(mockUseQuery).toHaveBeenCalledWith(GET_CLIENT_BUSINESS_HEALTH, expect.objectContaining({
+      skip: false, variables: { clientId: 'client-1', ...closedDateRange('7d', today) },
+    }));
     mockUseQuery.mockClear();
     await user.click(screen.getByRole('button', { name: 'Open in Inventory' }));
     expect(window.location.search).toBe('?range=7d&tab=inventory&reorder=1');
-    expect(mockUseQuery).toHaveBeenCalledWith(GET_CLIENT_BUSINESS_HEALTH, expect.objectContaining({ skip: false }));
+    expect(mockUseQuery).toHaveBeenCalledWith(GET_CLIENT_BUSINESS_HEALTH, expect.objectContaining({
+      skip: false, variables: { clientId: 'client-1', ...closedDateRange('30d', today) },
+    }));
+    expect(mockUseQuery).toHaveBeenCalledWith(GET_SHOPIFY_INVENTORY, expect.objectContaining({
+      skip: false, variables: { integrationId: 'int-shopify', first: 25 },
+    }));
     expect(screen.getByRole('combobox', { name: 'Filter by stock status' })).toHaveValue('reorder');
     expect(screen.getByRole('columnheader', { name: 'Reorder by' })).toHaveAttribute('aria-sort', 'ascending');
-    expect(screen.getByText('1 variant needs reordering')).toBeInTheDocument();
+    expect(screen.getByText('1 variant needs reordering').parentElement).toHaveTextContent('in this store');
+    expect(screen.getByText(/Sales rates as of/).querySelector('time')).toHaveAttribute('datetime', SERUM_HEALTH.computedAt);
     const row = within(screen.getByRole('row', { name: /Serum.*Runs out before reorder/ }));
     expect(row.getByRole('cell', { name: 'Now' })).toHaveClass('text-destructive');
     expect(row.getByRole('cell', { name: '41' })).toBeInTheDocument();
@@ -698,5 +719,35 @@ describe('stock planning handoff', () => {
     await user.click(screen.getByRole('button', { name: 'Clear filters' }));
     expect(window.location.search).toBe('?range=7d&tab=inventory');
     expect(screen.getByRole('combobox', { name: 'Filter by stock status' })).toHaveValue('all');
+  });
+
+  it('skips the forecast in Inventory without a Shopify integration', () => {
+    mockIntegrations = mockIntegrations.filter(({ platform }) => platform !== 'shopify');
+    window.history.replaceState({}, '', '/clients/client-1?tab=inventory');
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(mockUseQuery).toHaveBeenCalledWith(GET_CLIENT_BUSINESS_HEALTH, expect.objectContaining({ skip: true }));
+  });
+
+  it.each([
+    { available: false, loading: false, error: undefined, message: 'Sales forecast unavailable.' },
+    { available: true, loading: true, error: undefined, message: 'Loading sales forecast…' },
+    { available: true, loading: false, error: new Error('Network error'), message: 'Sales forecast unavailable.' },
+  ])('shows $message on a direct reorder link while the forecast cannot be used', async ({ available, loading, error, message }) => {
+    mockHealth = { ...SERUM_HEALTH, runwayAvailable: available };
+    healthLoading = loading;
+    healthError = error;
+    window.history.replaceState({}, '', '/clients/client-1?tab=inventory&reorder=1');
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/variants? needs? reordering/)).not.toBeInTheDocument();
+    expect(screen.queryByText('No matching products found.')).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Filter by stock status' })).toHaveValue('reorder');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getByText('Serum')).toBeInTheDocument();
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/variants? needs? reordering/)).not.toBeInTheDocument();
   });
 });
