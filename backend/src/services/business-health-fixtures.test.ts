@@ -68,7 +68,7 @@ test('max affordable and actual new-customer CAC match the worked fixtures', () 
   }
 });
 
-test('a same-day line refund removes coverage weight and reverses only frozen COGS', () => {
+test('a same-day line refund removes coverage weight and reverses COGS at the resolved sale cost', () => {
   const input = businessHealthFixtures.partialMonthWithRefunds.input;
   const data = activity(input);
   const { coverage, profitPerOrder } = calculateProfit({
@@ -79,7 +79,8 @@ test('a same-day line refund removes coverage weight and reverses only frozen CO
   }, { from: '2026-04-01', to: '2026-04-01' }, []);
   assert.deepEqual(coverage, { positiveSales: '40.00', knownCostSales: '40.00', costCoverage: '100', isEstimate: false });
   assert.equal(profitPerOrder.totals.netSales, '40.00');
-  assert.equal(profitPerOrder.totals.cogs, '30.00');
+  // Sale COGS 30.00 (white 15 stored, blue 15 fallback, pouch unknown) less the blue mug's 15.00 fallback.
+  assert.equal(profitPerOrder.totals.cogs, '15.00');
   assert.equal(profitPerOrder.totals.paymentFees, '2.00');
   assert.equal(profitPerOrder.orderCount, 1);
   assert.equal(profitPerOrder.products[0].units, 2);

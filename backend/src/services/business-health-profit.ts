@@ -132,7 +132,9 @@ function ledger(activity: Activity) {
     } else {
       const original = lines.get(refund.lineId);
       if (!original || original.orderId !== refund.orderId) continue;
-      const cogs = new Decimal(original.line.storedUnitCost ?? 0).times(-refund.units);
+      // Reverse at the same resolved cost the sale used (stored, else fallback), so a
+      // refunded unit never leaves its fallback cost behind in COGS.
+      const cogs = new Decimal(original.unitCost ?? 0).times(-refund.units);
       addEntry(refund.day, refund.lineId, original.line.productId, sales, cogs, original.unitCost !== null, 0, refund.units);
     }
   }

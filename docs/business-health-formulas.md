@@ -25,7 +25,7 @@ For each day, start with Shopify merchandise line totals after allocated discoun
 
 **D2 changes PR #130.** The first slice used retained quantities and merchandise totals on the original order day and left standalone refunds out. Store refunds as dated rows and recognize them on their own processed reporting day, even when the original order falls outside the selected range. Use this rule for both profit per order and break-even, including when the refund is in a later period.
 
-- A line refund subtracts the discounted merchandise subtotal excluding tax and reverses `refunded units × stored unit cost` as COGS on the refund day. Orders and units sold stay on the order day.
+- A line refund subtracts the discounted merchandise subtotal excluding tax and reverses `refunded units × resolved unit cost` (stored, else fallback) as COGS on the refund day. Orders and units sold stay on the order day.
 - A standalone money refund (including a merchandise order adjustment) subtracts its merchandise amount. Shipping and tax refunds are excluded, and COGS is unchanged.
 - COGS on a sale is `units × resolved unit cost`. See **Cost coverage** for cost precedence.
 - An effective-dated flat expense is charged once per counted order using the order day. Refunds leave it unchanged. A percentage expense is `daily net merchandise sales × percentage / 100` using the refund-adjusted sales of its effective day. Net-negative days can create a percentage expense credit. Expense start and end dates are inclusive. Within the active period, replacing a row closes it the day before the successor starts. An earlier explicit end retains its gap.
@@ -175,6 +175,6 @@ Request `read_all_orders` in the Shopify authorize URL only when `SHOPIFY_REQUES
 ## Open notes
 
 - D8 gives zero totals for zero orders, while D2–D4 allow refunds, ad spend, and fixed costs on days without orders. The zero totals in `emptyRange` apply when those inputs are absent. Keep any dated activity in its totals and leave averages null, including in refund-only ranges.
-- D2 specifies the stored cost for reversals. A refunded line whose stored cost is null reverses zero COGS. The fallback in D1 resolves sale COGS at read time.
+- A refund reverses COGS at the same resolved unit cost as the sale: the stored cost, else the ProductSetting fallback. A refunded line with neither reverses zero COGS.
 - Product attribution for standalone refunds is unspecified. The example leaves a standalone refund and its percentage expense adjustment unallocated when the refund identifies no product. Coverage uses positive line/day merchandise and gives standalone adjustments no coverage weight.
 - The first-order floor includes refunds on those orders processed inside the selected range. When full history is present and the floor is used with no new customers, it has cohort size zero and returns a null value. A valid historical cohort can still produce max affordable CAC when the selected range has zero new customers.

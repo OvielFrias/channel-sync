@@ -564,7 +564,8 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
   const line = { id: 'prior-local-day-line' };
   await prisma.shopifyOrderLine.update({ where: line, data: { unitCost: null, costSource: 'none' } });
   const withFallback = await fetchClientBusinessHealth(client, range, now);
-  assert.equal(withFallback.breakEvenRoas, '6.666666666666666666666666666666666666667');
+  // The refund reverses the fallback cost it sold at, matching #130's retained-unit result.
+  assert.equal(withFallback.breakEvenRoas, '2.857142857142857142857142857142857142857');
   assert.equal(withFallback.isEstimate, false);
   await prisma.shopifyOrderLine.update({ where: line, data: { unitCost: '3', costSource: 'shopify_at_sync' } });
   shopifyCost = '3';
