@@ -11,6 +11,7 @@ import {
 } from '@/lib/graphql';
 import { useAuth } from '@/context/AuthContext';
 import { useOrganization } from '@/context/OrganizationContext';
+import { shortId } from '@/lib/connection-label';
 import type { Client, Integration, MetaAdAccount, ShopifySetup } from '@/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -392,7 +393,7 @@ export function ConnectPlatformDialog({
                       !!account.linkedClientId && account.linkedClientId !== selectedClient?.id;
                     return (
                       <option key={account.id} value={account.id} disabled={takenElsewhere}>
-                        {account.name} ({account.id}) · {account.currency}
+                        {account.name} ({shortId(account.id)}) · {account.currency}
                         {takenElsewhere
                           ? ' · linked to another client'
                           : account.linkedClientId

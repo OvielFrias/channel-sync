@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { LOW_STOCK_THRESHOLD, shortAccountLabel } from './channel-utils';
+import { LOW_STOCK_THRESHOLD, formatConnectionLabel } from './channel-utils';
 import {
   filterInventory, hasInventoryFilters, NO_INVENTORY_FILTERS, sortInventory,
   type InventoryFilters, type InventorySort, type InventorySortKey,
@@ -324,7 +324,7 @@ export function InventoryTab({ integrations, ...links }: VariantLinks & { integr
 
   const accountOptions = shopifyIntegrations.map((i) => ({
     id: i.id,
-    label: shortAccountLabel(i),
+    label: formatConnectionLabel(i),
   }));
 
   const accountSelector =

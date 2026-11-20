@@ -11,7 +11,7 @@ import { StatusDot } from '@/components/ui/status-dot';
 import {
   channelLabel,
   connectionLabel,
-  shortAccountLabel,
+  formatConnectionLabel,
 } from '@/components/views/clients/channels';
 import type { DateRangeValue } from '@/lib/date-range';
 import { DateRangePicker, type DateRangeSelection } from './DateRangePicker';
@@ -91,7 +91,7 @@ export function ClientHeader({
           {integrations.map((intg) => {
             const isShopify = intg.platform === 'shopify';
             const isMeta = intg.platform === 'meta_ads';
-            const label = shortAccountLabel(intg);
+            const label = formatConnectionLabel(intg);
             const state = connectionLabel(intg.connectionStatus);
             const targetTab = isShopify ? 'inventory' : isMeta ? 'ads' : 'overview';
 
@@ -100,19 +100,20 @@ export function ClientHeader({
                 key={intg.id}
                 type="button"
                 aria-label={`${channelLabel(intg)} — ${state}`}
+                // The full provider id stays reachable for support without taking up the chip.
                 title={`${intg.sourceAccountId} · ${state}`}
                 onClick={() => onSelectTab(targetTab)}
-                className="inline-flex items-center gap-1.5 rounded-full border bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                className="inline-flex max-w-[12rem] items-center gap-1.5 rounded-full border bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
               >
                 {isShopify ? (
-                  <ShoppingBag className="size-3 text-muted-foreground" />
+                  <ShoppingBag className="size-3 shrink-0 text-muted-foreground" />
                 ) : isMeta ? (
-                  <Megaphone className="size-3 text-muted-foreground" />
+                  <Megaphone className="size-3 shrink-0 text-muted-foreground" />
                 ) : null}
-                <span className="font-mono">{label}</span>
+                <span className="truncate">{label}</span>
                 <span
                   aria-hidden
-                  className={cn('size-1.5 rounded-full', statusDotClass(intg.connectionStatus))}
+                  className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(intg.connectionStatus))}
                 />
               </button>
             );

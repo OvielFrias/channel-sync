@@ -17,7 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { OverviewChart } from '@/components/OverviewChart';
 import {
   connectionStateLabel,
-  shortAccountLabel,
+  formatConnectionLabel,
 } from '@/components/views/clients/channels';
 import { NOTE_TYPE_LABEL } from './note-types';
 
@@ -193,7 +193,7 @@ export function OverviewTab({
               <div className="divide-y">
                 {overview.channels.map((chan) => {
                   const intg = integrationMap.get(chan.integrationId);
-                  const label = intg ? shortAccountLabel(intg) : chan.sourceAccountId;
+                  const label = formatConnectionLabel(intg ?? chan);
                   const isShopify = chan.platform === 'shopify';
                   const isMeta = chan.platform === 'meta_ads';
                   const isEmail = EMAIL_PLATFORMS.has(chan.platform);
@@ -217,7 +217,7 @@ export function OverviewTab({
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
                           <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="truncate font-mono text-xs font-medium" title={chan.sourceAccountId}>
+                          <span className="truncate text-xs font-medium" title={chan.sourceAccountId}>
                             {label}
                           </span>
                         </div>

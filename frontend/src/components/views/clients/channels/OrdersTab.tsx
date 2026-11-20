@@ -9,7 +9,7 @@ import { Section } from '@/components/ui/section';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { formatMoney, shortAccountLabel } from './channel-utils';
+import { formatMoney, formatConnectionLabel } from './channel-utils';
 import {
   AccountSelector,
   ChannelStatusCard,
@@ -175,7 +175,7 @@ function AllOrdersView({
         mergedOrders.push({
           ...ord,
           storeId: intg.id,
-          storeLabel: shortAccountLabel(intg),
+          storeLabel: formatConnectionLabel(intg),
         });
       }
     }
@@ -196,7 +196,7 @@ function AllOrdersView({
 
       {skipped.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          Not showing {skipped.map((intg) => shortAccountLabel(intg)).join(', ')} — the
+          Not showing {skipped.map((intg) => formatConnectionLabel(intg)).join(', ')} — the
           connection needs setup.
         </p>
       )}
@@ -251,7 +251,7 @@ function AllOrdersView({
                       {(ord.financialStatus ?? 'UNPAID').toLowerCase()}
                     </span>
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-xs text-muted-foreground font-mono">
+                  <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                     {ord.storeLabel}
                   </TableCell>
                   <TableCell className="text-right font-medium tabular-nums">
@@ -400,7 +400,7 @@ export function OrdersTab({
     { id: 'all', label: 'All' },
     ...shopifyIntegrations.map((i) => ({
       id: i.id,
-      label: shortAccountLabel(i),
+      label: formatConnectionLabel(i),
     })),
   ];
 
