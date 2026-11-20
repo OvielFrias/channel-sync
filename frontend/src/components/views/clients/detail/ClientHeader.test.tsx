@@ -10,7 +10,8 @@ function props(overrides: Partial<ClientHeaderProps>): ClientHeaderProps {
     healthStatus: 'stable',
     integrations: [],
     isAdmin: false,
-    activeRange: '30d',
+    range: { from: '2026-10-21', to: '2026-11-19', preset: '30d' },
+    today: '2026-11-19',
     onSelectRange: vi.fn(),
     onSelectTab: vi.fn(),
     onConnectPlatform: vi.fn(),
@@ -92,10 +93,9 @@ describe('ClientHeader status and connections', () => {
     expect(onSelectTab).toHaveBeenCalledWith('ads');
   });
 
-  it('marks the active date range for assistive technology', () => {
-    render(<ClientHeader {...props({ activeRange: '90d' })} />);
+  it('shows the selected range on the range picker', () => {
+    render(<ClientHeader {...props({ range: { from: '2026-10-01', to: '2026-10-31', preset: null } })} />);
 
-    expect(screen.getByRole('button', { name: '90D' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: '30D' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'Date range: Oct 1 – Oct 31, 2026' })).toBeInTheDocument();
   });
 });

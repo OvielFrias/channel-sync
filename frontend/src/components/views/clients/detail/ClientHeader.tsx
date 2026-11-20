@@ -13,7 +13,8 @@ import {
   connectionLabel,
   shortAccountLabel,
 } from '@/components/views/clients/channels';
-import type { DateRangePreset } from './date-range';
+import type { DateRangeValue } from '@/lib/date-range';
+import { DateRangePicker, type DateRangeSelection } from './DateRangePicker';
 
 export interface ClientHeaderProps {
   client: Client;
@@ -23,8 +24,10 @@ export interface ClientHeaderProps {
   healthReasons?: string[];
   integrations: Integration[];
   isAdmin: boolean;
-  activeRange: DateRangePreset;
-  onSelectRange: (range: DateRangePreset) => void;
+  range: DateRangeValue;
+  /** The latest day the range picker offers. */
+  today: string;
+  onSelectRange: (selection: DateRangeSelection) => void;
   onSelectTab: (tab: string) => void;
   onConnectPlatform: () => void;
   onOpenTimezone: () => void;
@@ -46,7 +49,8 @@ export function ClientHeader({
   healthReasons,
   integrations,
   isAdmin,
-  activeRange,
+  range,
+  today,
   onSelectRange,
   onSelectTab,
   onConnectPlatform,
@@ -89,7 +93,7 @@ export function ClientHeader({
             const isMeta = intg.platform === 'meta_ads';
             const label = shortAccountLabel(intg);
             const state = connectionLabel(intg.connectionStatus);
-            const targetTab = isShopify ? 'orders' : isMeta ? 'ads' : 'overview';
+            const targetTab = isShopify ? 'inventory' : isMeta ? 'ads' : 'overview';
 
             return (
               <button
@@ -128,29 +132,7 @@ export function ClientHeader({
       </div>
 
       <div className="flex items-center gap-2 self-end sm:self-auto">
-        {/* Date range segmented control */}
-        <div
-          role="group"
-          aria-label="Date range"
-          className="inline-flex items-center rounded-md border bg-muted/30 p-0.5 text-xs"
-        >
-          {(['7d', '30d', '90d'] as const).map((r) => (
-            <button
-              key={r}
-              type="button"
-              aria-pressed={activeRange === r}
-              onClick={() => onSelectRange(r)}
-              className={cn(
-                'rounded-sm px-2.5 py-1 font-medium transition-colors',
-                activeRange === r
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              {r.toUpperCase()}
-            </button>
-          ))}
-        </div>
+        <DateRangePicker value={range} today={today} onChange={onSelectRange} />
 
         {/* Overflow menu: admin settings, plus delete for organization owners/admins */}
         {(isAdmin || canDelete) && (
