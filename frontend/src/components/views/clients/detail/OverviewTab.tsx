@@ -1,11 +1,20 @@
-import { ChevronRight, Megaphone, Plus, ShoppingBag } from 'lucide-react';
+import { useState } from 'react';
+import { ChevronRight, Mail, Megaphone, Plus, ShoppingBag } from 'lucide-react';
 import { cn, formatCurrency } from '@/lib/utils';
 import { formatAgo, isStale } from '@/lib/relative-time';
-import type { ClientNote, ClientOverview, Integration } from '@/types';
+import {
+  SERIES,
+  availableSeries,
+  formatSeriesValue,
+  useOverviewChartPrefs,
+  visibleSeries,
+  type SeriesDef,
+} from '@/lib/overview-chart';
+import type { ClientNote, ClientOverview, Integration, OverviewEmailSend } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Section } from '@/components/ui/section';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { TrendOverlayChart, type DailyPoint } from '@/components/TrendOverlayChart';
+import { OverviewChart } from '@/components/OverviewChart';
 import {
   connectionStateLabel,
   shortAccountLabel,
@@ -16,11 +25,16 @@ export interface OverviewTabProps {
   overview: ClientOverview;
   notes: ClientNote[];
   integrations: Integration[];
-  /** Period of the data, e.g. "Last 30 days"; keeps the table label in step with the range control. */
+  /** Period of the data, e.g. "Last 30 days" or "Oct 1 – Oct 31, 2026"; labels the daily table. */
   rangeLabel?: string;
   onSelectTab: (tab: string) => void;
   onAddNote?: () => void;
 }
+
+/** Days the daily table shows before "Show all". */
+const RECENT_DAYS = 7;
+const EMAIL_PLATFORMS = new Set(['klaviyo', 'omnisend']);
+const emailRevenueSeries = SERIES.find(def => def.key === 'emailRevenue') as SeriesDef;
 
 function formatDateLabel(dateStr: string) {
   return new Date(dateStr + 'T00:00:00Z').toLocaleDateString('en-US', {
@@ -28,6 +42,86 @@ function formatDateLabel(dateStr: string) {
     day: 'numeric',
     timeZone: 'UTC',
   });
+}
+
+function listLabels(labels: string[]) {
+  if (labels.length <= 1) return labels.join('');
+  return `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}`;
+}
+
+function DailyMetricsTable({
+  overview,
+  series,
+  rangeLabel,
+}: {
+  overview: ClientOverview;
+  series: SeriesDef[];
+  rangeLabel?: string;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const hasEmail = overview.hasEmail === true;
+  // Email revenue and sends sit beside the chosen series whenever the client has email.
+  const columns = hasEmail && !series.includes(emailRevenueSeries) ? [...series, emailRevenueSeries] : series;
+  const sendsByDate = new Map<string, OverviewEmailSend[]>();
+  for (const send of overview.emailCampaigns ?? []) {
+    sendsByDate.set(send.date, [...(sendsByDate.get(send.date) ?? []), send]);
+  }
+  const newestFirst = [...overview.days].reverse();
+  const canExpand = newestFirst.length > RECENT_DAYS;
+  const shown = showAll ? newestFirst : newestFirst.slice(0, RECENT_DAYS);
+
+  return (
+    <Section
+      title="Daily metrics"
+      description={rangeLabel ?? `${overview.days.length} days`}
+      action={
+        canExpand && (
+          <Button size="sm" variant="ghost" className="text-xs" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+            {showAll ? `Show latest ${RECENT_DAYS}` : `Show all ${newestFirst.length} days`}
+          </Button>
+        )
+      }
+    >
+      {newestFirst.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No days in this range.</p>
+      ) : (
+        <Table className="text-xs [&_td]:px-3 [&_td]:py-2 [&_th]:h-8 [&_th]:px-3">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Date</TableHead>
+              {columns.map(def => (
+                <TableHead key={def.key} className="text-right">{def.label}</TableHead>
+              ))}
+              {hasEmail && <TableHead className="text-right">Email sends</TableHead>}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {shown.map(day => {
+              const sends = sendsByDate.get(day.date) ?? [];
+              return (
+                <TableRow key={day.date}>
+                  <TableCell className="whitespace-nowrap font-medium">{formatDateLabel(day.date)}</TableCell>
+                  {columns.map(def => (
+                    <TableCell key={def.key} className="text-right tabular-nums">
+                      {formatSeriesValue(def, def.value(day))}
+                    </TableCell>
+                  ))}
+                  {hasEmail && (
+                    <TableCell
+                      className="text-right tabular-nums"
+                      title={sends.map(send => send.name ?? 'Untitled campaign').join('\n') || undefined}
+                    >
+                      {day.emailSends ?? '—'}
+                    </TableCell>
+                  )}
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
+    </Section>
+  );
 }
 
 export function OverviewTab({
@@ -38,14 +132,8 @@ export function OverviewTab({
   onSelectTab,
   onAddNote,
 }: OverviewTabProps) {
-  // Transform daily points for TrendOverlayChart
-  const dailyPoints: DailyPoint[] = overview.days.map((d) => ({
-    date: d.date,
-    label: formatDateLabel(d.date),
-    spend: d.spend,
-    revenue: d.revenue,
-    roas: d.spend > 0 ? Number((d.revenue / d.spend).toFixed(2)) : 0,
-  }));
+  const [chartPrefs, setChartPrefs] = useOverviewChartPrefs();
+  const series = visibleSeries(chartPrefs, availableSeries(overview));
 
   // Find upcoming / active notes (max 3)
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -66,216 +154,176 @@ export function OverviewTab({
   const integrationMap = new Map(integrations.map((i) => [i.id, i]));
 
   return (
-    <div className="flex flex-col gap-6 lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:gap-6">
-      {/* Left Column (2/3) */}
-      <div className="flex min-w-0 flex-col gap-5 lg:min-h-0 lg:overflow-y-auto">
-        <Section
-          title="Spend vs revenue"
-          description="Meta ad spend and Shopify revenue with blended MER."
-        >
-          <TrendOverlayChart
-            data={dailyPoints}
-            roasLabel="MER"
-            notes={notes.map((n) => ({
-              id: n.id,
-              startDate: n.startDate,
-              endDate: n.endDate,
-              title: n.title,
-              type: n.type,
-              body: n.body,
-            }))}
-          />
-        </Section>
+    // One scroll area for the whole tab: on lg the page is fixed height and this root scrolls,
+    // below lg the page itself scrolls. Nothing inside has its own scrollbar.
+    <div className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto [scrollbar-width:thin]">
+      <div className="flex flex-col gap-6 lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
+        <div className="flex min-w-0 flex-col gap-5">
+          <Section
+            title="Daily performance"
+            description={`${listLabels(series.map((def) => def.label)) || 'No series'} by day.`}
+          >
+            <OverviewChart
+              overview={overview}
+              prefs={chartPrefs}
+              onPrefsChange={setChartPrefs}
+              notes={notes.map((n) => ({
+                id: n.id,
+                startDate: n.startDate,
+                endDate: n.endDate,
+                title: n.title,
+                type: n.type,
+                body: n.body,
+              }))}
+            />
+          </Section>
 
-        <Section
-          title="Daily metrics"
-          description={rangeLabel ?? `${overview.days.length} days`}
-        >
-          <div className="max-h-72 overflow-y-auto">
-            <Table className="text-xs [&_td]:px-3 [&_td]:py-2 [&_th]:h-8 [&_th]:px-3">
-              <TableHeader className="sticky top-0 bg-background shadow-xs">
-                <TableRow>
-                  <TableHead>Date</TableHead>
-                  <TableHead className="text-right">Spend</TableHead>
-                  <TableHead className="text-right">Revenue</TableHead>
-                  <TableHead className="text-right">MER</TableHead>
-                  <TableHead className="text-right">Orders</TableHead>
-                  <TableHead className="text-right">Blended CPA</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {[...overview.days].reverse().map((day) => {
-                  const mer = day.spend > 0 ? (day.revenue / day.spend).toFixed(2) : null;
-                  const cpa = day.orders > 0 ? day.spend / day.orders : null;
+          <DailyMetricsTable overview={overview} series={series} rangeLabel={rangeLabel} />
+        </div>
+
+        <aside className="flex min-w-0 flex-col gap-5 lg:rounded-xl lg:bg-canvas/70 lg:p-5">
+          {/* Channel Breakdown */}
+          <Section
+            title="Channel breakdown"
+            description="Performance and activity by connected account."
+          >
+            {overview.channels.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No active channels reporting data.</p>
+            ) : (
+              <div className="divide-y">
+                {overview.channels.map((chan) => {
+                  const intg = integrationMap.get(chan.integrationId);
+                  const label = intg ? shortAccountLabel(intg) : chan.sourceAccountId;
+                  const isShopify = chan.platform === 'shopify';
+                  const isMeta = chan.platform === 'meta_ads';
+                  const isEmail = EMAIL_PLATFORMS.has(chan.platform);
+                  const targetTab = isShopify ? 'inventory' : isMeta ? 'ads' : isEmail ? 'email' : 'overview';
+                  const stateLabel = intg ? connectionStateLabel(intg.connectionStatus) : null;
+                  const needsSetup = intg ? intg.connectionStatus !== 'connected' : false;
+                  const updatedAt = formatAgo(chan.lastDataAt);
+                  const Icon = isShopify ? ShoppingBag : isEmail ? Mail : Megaphone;
+
+                  const totalMetric = isShopify ? overview.totals.revenue : overview.totals.spend;
+                  const chanMetric = isShopify ? chan.revenue : chan.spend;
+                  const sharePct = totalMetric > 0 ? Math.min(100, (chanMetric / totalMetric) * 100) : 0;
+
                   return (
-                    <TableRow key={day.date}>
-                      <TableCell className="whitespace-nowrap font-medium">
-                        {formatDateLabel(day.date)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums text-muted-foreground">
-                        {formatCurrency(day.spend, 2)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatCurrency(day.revenue, 2)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {mer != null ? `${mer}x` : '—'}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums text-muted-foreground">
-                        {day.orders}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums text-muted-foreground">
-                        {cpa != null ? formatCurrency(cpa, 2) : '—'}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        </Section>
-      </div>
-
-      {/* Right Column (1/3) */}
-      <aside className="flex min-w-0 flex-col gap-5 lg:min-h-0 lg:overflow-y-auto lg:rounded-xl lg:bg-canvas/70 lg:p-5 [scrollbar-width:thin]">
-        {/* Channel Breakdown */}
-        <Section
-          title="Channel breakdown"
-          description="Performance and activity by connected account."
-        >
-          {overview.channels.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No active channels reporting data.</p>
-          ) : (
-            <div className="divide-y">
-              {overview.channels.map((chan) => {
-                const intg = integrationMap.get(chan.integrationId);
-                const label = intg ? shortAccountLabel(intg) : chan.sourceAccountId;
-                const isShopify = chan.platform === 'shopify';
-                const isMeta = chan.platform === 'meta_ads';
-                const targetTab = isShopify ? 'inventory' : isMeta ? 'ads' : 'overview';
-                const stateLabel = intg ? connectionStateLabel(intg.connectionStatus) : null;
-                const needsSetup = intg ? intg.connectionStatus !== 'connected' : false;
-                const updatedAt = formatAgo(chan.lastDataAt);
-
-                const totalMetric = isShopify ? overview.totals.revenue : overview.totals.spend;
-                const chanMetric = isShopify ? chan.revenue : chan.spend;
-                const sharePct = totalMetric > 0 ? Math.min(100, (chanMetric / totalMetric) * 100) : 0;
-
-                return (
-                  <button
-                    key={chan.integrationId}
-                    type="button"
-                    onClick={() => onSelectTab(targetTab)}
-                    className="flex w-full flex-col gap-1.5 py-3 text-left transition-colors first:pt-0 last:pb-0 hover:bg-muted/30"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {isShopify ? (
-                          <ShoppingBag className="size-3.5 shrink-0 text-muted-foreground" />
-                        ) : (
-                          <Megaphone className="size-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                        <span className="font-mono text-xs font-medium truncate" title={chan.sourceAccountId}>
-                          {label}
-                        </span>
+                    <button
+                      key={chan.integrationId}
+                      type="button"
+                      onClick={() => onSelectTab(targetTab)}
+                      className="flex w-full flex-col gap-1.5 py-3 text-left transition-colors first:pt-0 last:pb-0 hover:bg-muted/30"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate font-mono text-xs font-medium" title={chan.sourceAccountId}>
+                            {label}
+                          </span>
+                        </div>
+                        <ChevronRight className="size-3 text-muted-foreground" />
                       </div>
-                      <ChevronRight className="size-3 text-muted-foreground" />
-                    </div>
 
-                    <div className="flex items-baseline justify-between text-xs">
-                      <span className="font-medium tabular-nums">
-                        {isShopify ? (
-                          <>
-                            {formatCurrency(chan.revenue)}{' '}
-                            <span className="font-normal text-muted-foreground">· {chan.orders} orders</span>
-                          </>
-                        ) : (
-                          <>
-                            {formatCurrency(chan.spend)}{' '}
-                            <span className="font-normal text-muted-foreground">spend</span>
-                          </>
-                        )}
-                      </span>
-                      <span className="text-right text-[11px]">
-                        {stateLabel && (
+                      <div className="flex items-baseline justify-between text-xs">
+                        <span className="font-medium tabular-nums">
+                          {isShopify ? (
+                            <>
+                              {formatCurrency(chan.revenue)}{' '}
+                              <span className="font-normal text-muted-foreground">· {chan.orders} orders</span>
+                            </>
+                          ) : isEmail ? (
+                            // Email accounts report no spend; their revenue is on the Email tab.
+                            <span className="font-normal text-muted-foreground">Email account</span>
+                          ) : (
+                            <>
+                              {formatCurrency(chan.spend)}{' '}
+                              <span className="font-normal text-muted-foreground">spend</span>
+                            </>
+                          )}
+                        </span>
+                        <span className="text-right text-[11px]">
+                          {stateLabel && (
+                            <span
+                              className={cn(
+                                'block',
+                                needsSetup ? 'text-warning' : 'text-muted-foreground',
+                              )}
+                            >
+                              {stateLabel}
+                            </span>
+                          )}
                           <span
                             className={cn(
                               'block',
-                              needsSetup ? 'text-warning' : 'text-muted-foreground',
+                              isStale(chan.lastDataAt) ? 'text-warning' : 'text-muted-foreground',
                             )}
                           >
-                            {stateLabel}
+                            {updatedAt ? `Updated ${updatedAt}` : 'No data yet'}
                           </span>
-                        )}
-                        <span
-                          className={cn(
-                            'block',
-                            isStale(chan.lastDataAt) ? 'text-warning' : 'text-muted-foreground',
-                          )}
-                        >
-                          {updatedAt ? `Updated ${updatedAt}` : 'No data yet'}
                         </span>
+                      </div>
+
+                      {/* Share bar */}
+                      {!isEmail && (
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-border/70">
+                          <div
+                            className="h-full rounded-full bg-primary/55 transition-all"
+                            style={{ width: `${Math.max(4, sharePct)}%` }}
+                          />
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </Section>
+
+          {/* Upcoming / active notes mini-list */}
+          <Section
+            title={hasActiveNotes ? 'Active notes' : 'Recent notes'}
+            description="Context for promo spikes and changes."
+            action={
+              onAddNote && (
+                <Button size="sm" variant="ghost" onClick={onAddNote}>
+                  <Plus className="size-3.5" />
+                  Add
+                </Button>
+              )
+            }
+          >
+            {displayNotes.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No notes recorded.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {displayNotes.map((note) => (
+                  <article key={note.id} className="rounded-md border p-2.5 text-xs">
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span className="font-medium text-foreground">
+                        {NOTE_TYPE_LABEL[note.type]}
+                      </span>
+                      <span>
+                        {new Date(note.startDate).toLocaleDateString()}
+                        {note.endDate && ` – ${new Date(note.endDate).toLocaleDateString()}`}
                       </span>
                     </div>
-
-                    {/* Share bar */}
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-border/70">
-                      <div
-                        className="h-full rounded-full bg-primary/55 transition-all"
-                        style={{ width: `${Math.max(4, sharePct)}%` }}
-                      />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </Section>
-
-        {/* Upcoming / active notes mini-list */}
-        <Section
-          title={hasActiveNotes ? 'Active notes' : 'Recent notes'}
-          description="Context for promo spikes and changes."
-          action={
-            onAddNote && (
-              <Button size="sm" variant="ghost" onClick={onAddNote}>
-                <Plus className="size-3.5" />
-                Add
-              </Button>
-            )
-          }
-        >
-          {displayNotes.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No notes recorded.</p>
-          ) : (
-            <div className="space-y-2.5">
-              {displayNotes.map((note) => (
-                <article key={note.id} className="rounded-md border p-2.5 text-xs">
-                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                    <span className="font-medium text-foreground">
-                      {NOTE_TYPE_LABEL[note.type]}
-                    </span>
-                    <span>
-                      {new Date(note.startDate).toLocaleDateString()}
-                      {note.endDate && ` – ${new Date(note.endDate).toLocaleDateString()}`}
-                    </span>
-                  </div>
-                  <h4 className="mt-1 font-medium">{note.title}</h4>
-                  <p className="mt-0.5 line-clamp-2 text-muted-foreground">{note.body}</p>
-                </article>
-              ))}
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full text-xs"
-                onClick={() => onSelectTab('notes')}
-              >
-                View all notes ({notes.length})
-              </Button>
-            </div>
-          )}
-        </Section>
-      </aside>
+                    <h4 className="mt-1 font-medium">{note.title}</h4>
+                    <p className="mt-0.5 line-clamp-2 text-muted-foreground">{note.body}</p>
+                  </article>
+                ))}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full text-xs"
+                  onClick={() => onSelectTab('notes')}
+                >
+                  View all notes ({notes.length})
+                </Button>
+              </div>
+            )}
+          </Section>
+        </aside>
+      </div>
     </div>
   );
 }

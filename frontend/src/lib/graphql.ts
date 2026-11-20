@@ -802,6 +802,7 @@ export const GET_CLIENT_OVERVIEW = gql`
       isMock
       hasShopify
       hasMeta
+      hasEmail
       days {
         date
         spend
@@ -812,6 +813,14 @@ export const GET_CLIENT_OVERVIEW = gql`
         revenue
         orders
         sessions
+        emailRevenue
+        emailOrders
+        emailSends
+      }
+      emailCampaigns {
+        date
+        name
+        activityId
       }
       totals {
         spend
@@ -829,6 +838,8 @@ export const GET_CLIENT_OVERVIEW = gql`
         ctr
         cpm
         conversionRate
+        emailRevenue
+        emailOrders
       }
       previousTotals {
         spend
@@ -846,6 +857,8 @@ export const GET_CLIENT_OVERVIEW = gql`
         ctr
         cpm
         conversionRate
+        emailRevenue
+        emailOrders
       }
       channels {
         integrationId

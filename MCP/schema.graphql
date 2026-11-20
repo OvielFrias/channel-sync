@@ -752,6 +752,9 @@ type ClientOverviewDay {
   revenue: Float!
   orders: Float!
   sessions: Float
+  emailRevenue: Float
+  emailOrders: Float
+  emailSends: Int
 }
 
 type ClientOverviewTotals {
@@ -770,6 +773,14 @@ type ClientOverviewTotals {
   ctr: Float
   cpm: Float
   conversionRate: Float
+  emailRevenue: Float
+  emailOrders: Float
+}
+
+type OverviewEmailSend {
+  date: String!
+  name: String
+  activityId: ID!
 }
 
 type ClientChannelSummary {
@@ -791,7 +802,9 @@ type ClientOverview {
   isMock: Boolean!
   hasShopify: Boolean!
   hasMeta: Boolean!
+  hasEmail: Boolean!
   days: [ClientOverviewDay!]!
+  emailCampaigns: [OverviewEmailSend!]!
   totals: ClientOverviewTotals!
   previousTotals: ClientOverviewTotals!
   channels: [ClientChannelSummary!]!
