@@ -37,6 +37,8 @@ const insightsCalls: QueryOptions[] = [];
 
 let mockOrdersByIntegration: Record<string, ShopifyOrder[]> = {};
 let mockInventoryByIntegration: Record<string, ShopifyInventoryItem[]> = {};
+/** Items returned by "Load more"; when set, the first page reports a next cursor. */
+let mockInventoryNextPage: ShopifyInventoryItem[] | null = null;
 let mockInsightsByIntegration: Record<string, MetaAdsInsight[]> = {};
 
 vi.mock('@/context/AuthContext', () => ({
@@ -96,6 +98,7 @@ beforeEach(() => {
   insightsCalls.length = 0;
   mockOrdersByIntegration = {};
   mockInventoryByIntegration = {};
+  mockInventoryNextPage = null;
   mockInsightsByIntegration = {};
 
   mockUseAuth.mockReturnValue({ isAdmin: true, user: { role: 'ADMIN' } });
@@ -119,9 +122,10 @@ beforeEach(() => {
       const intId = options?.variables?.integrationId ?? '';
       const items = mockInventoryByIntegration[intId] ?? [];
       return {
-        data: { shopifyInventory: { items, nextCursor: null } },
+        data: { shopifyInventory: { items, nextCursor: mockInventoryNextPage ? 'cursor-2' : null } },
         loading: false,
         error: undefined,
+        fetchMore: async () => ({ data: { shopifyInventory: { items: mockInventoryNextPage ?? [], nextCursor: null } } }),
       };
     }
 
@@ -354,7 +358,7 @@ describe('OrdersTab', () => {
 });
 
 describe('InventoryTab', () => {
-  it('orders low stock first, filters by low stock toggle, and searches by product/SKU', async () => {
+  it('orders low stock first, filters by stock status and tracking, and searches by product/SKU', async () => {
     const store = makeIntegration({
       id: 'int-shop',
       sourceAccountId: 'shop.myshopify.com',
@@ -415,19 +419,37 @@ describe('InventoryTab', () => {
     expect(outOfStockIndex).toBeLessThan(normalStockIndex);
     expect(lowStockIndex).toBeLessThan(normalStockIndex);
 
-    // Click "Low stock" filter toggle
-    const lowStockBtn = screen.getByRole('button', { name: 'Low stock' });
-    await userEvent.click(lowStockBtn);
+    expect(screen.getByText('4 variants')).toBeInTheDocument();
+    const stockFilter = screen.getByRole('combobox', { name: 'Filter by stock status' });
+    const trackingFilter = screen.getByRole('combobox', { name: 'Filter by tracking' });
 
-    // Only low stock items should now appear
+    await userEvent.selectOptions(stockFilter, 'low');
     expect(screen.getByText('Low Stock Cap')).toBeInTheDocument();
-    expect(screen.getByText('Out of Stock Socks')).toBeInTheDocument();
+    expect(screen.queryByText('Out of Stock Socks')).not.toBeInTheDocument();
     expect(screen.queryByText('Normal Stock Hoodie')).not.toBeInTheDocument();
+    expect(screen.getByText('1 of 4 variants')).toBeInTheDocument();
+
+    await userEvent.selectOptions(stockFilter, 'out');
+    expect(screen.getByText('Out of Stock Socks')).toBeInTheDocument();
+    expect(screen.queryByText('Low Stock Cap')).not.toBeInTheDocument();
+
+    await userEvent.selectOptions(stockFilter, 'in');
+    expect(screen.getByText('Normal Stock Hoodie')).toBeInTheDocument();
     expect(screen.queryByText('Untracked Sticker')).not.toBeInTheDocument();
 
-    // Toggle low stock filter off
-    await userEvent.click(lowStockBtn);
-    expect(screen.getByText('Normal Stock Hoodie')).toBeInTheDocument();
+    await userEvent.selectOptions(stockFilter, 'all');
+    await userEvent.selectOptions(trackingFilter, 'untracked');
+    expect(screen.getByText('Untracked Sticker')).toBeInTheDocument();
+    expect(screen.getByText('1 of 4 variants')).toBeInTheDocument();
+
+    await userEvent.selectOptions(trackingFilter, 'tracked');
+    expect(screen.queryByText('Untracked Sticker')).not.toBeInTheDocument();
+    expect(screen.getByText('3 of 4 variants')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(trackingFilter).toHaveValue('all');
+    expect(screen.getByText('4 variants')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).not.toBeInTheDocument();
 
     // Search by SKU
     const searchInput = screen.getByRole('searchbox', { name: 'Search product or SKU' });
@@ -435,6 +457,103 @@ describe('InventoryTab', () => {
 
     expect(screen.getByText('Normal Stock Hoodie')).toBeInTheDocument();
     expect(screen.queryByText('Low Stock Cap')).not.toBeInTheDocument();
+  });
+
+  const stockItem = (productTitle: string, quantity: number | null, sku: string | null): ShopifyInventoryItem => ({
+    productId: `p-${productTitle}`, productTitle, variantId: `gid://shopify/ProductVariant/${productTitle}`,
+    variantTitle: 'Default Title', sku, tracked: quantity !== null, quantity,
+  });
+  const productNames = () => screen.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[0].textContent);
+
+  it('sorts by clicking column headers and toggles the direction', async () => {
+    const store = makeIntegration({ id: 'int-shop' });
+    mockInventoryByIntegration['int-shop'] = [
+      stockItem('Hoodie', 20, 'B-2'), stockItem('Cap', 2, 'C-1'), stockItem('Belt', 40, null), stockItem('Sticker', null, 'A-9'),
+    ];
+    render(<InventoryTab integrations={[store]} />);
+
+    expect(productNames()).toEqual(['Cap', 'Belt', 'Hoodie', 'Sticker']);
+    const product = screen.getByRole('columnheader', { name: 'Product' });
+    expect(product).toHaveAttribute('aria-sort', 'none');
+
+    await userEvent.click(within(product).getByRole('button'));
+    expect(product).toHaveAttribute('aria-sort', 'ascending');
+    expect(productNames()).toEqual(['Belt', 'Cap', 'Hoodie', 'Sticker']);
+
+    await userEvent.click(within(product).getByRole('button'));
+    expect(product).toHaveAttribute('aria-sort', 'descending');
+    expect(productNames()[0]).toBe('Sticker');
+
+    const sku = screen.getByRole('columnheader', { name: 'SKU' });
+    await userEvent.click(within(sku).getByRole('button'));
+    expect(product).toHaveAttribute('aria-sort', 'none');
+    expect(sku).toHaveAttribute('aria-sort', 'ascending');
+    expect(productNames()).toEqual(['Sticker', 'Hoodie', 'Cap', 'Belt']);
+
+    const inStock = screen.getByRole('columnheader', { name: 'In stock' });
+    await userEvent.click(within(inStock).getByRole('button'));
+    await userEvent.click(within(inStock).getByRole('button'));
+    expect(inStock).toHaveAttribute('aria-sort', 'descending');
+    expect(productNames()).toEqual(['Belt', 'Hoodie', 'Cap', 'Sticker']);
+
+    await userEvent.click(within(screen.getByRole('columnheader', { name: 'Tracked' })).getByRole('button'));
+    expect(productNames().at(-1)).toBe('Sticker');
+  });
+
+  it('says that sorting and filters cover only loaded rows while more products remain', async () => {
+    mockInventoryByIntegration['int-shop'] = [stockItem('Cap', 2, 'C-1')];
+    mockInventoryNextPage = [stockItem('Belt', 40, 'B-1')];
+    render(<InventoryTab integrations={[makeIntegration({ id: 'int-shop' })]} />);
+
+    expect(screen.getByText(/Sorting and filters cover only the 1 loaded variants/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Belt')).toBeInTheDocument();
+    expect(screen.queryByText(/Sorting and filters cover only/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
+  });
+
+  it('links each row to its cost and lead time settings by variant GID', async () => {
+    const openProductSettings = vi.fn();
+    mockInventoryByIntegration['int-shop'] = [stockItem('Cap', 2, 'C-1')];
+    render(<InventoryTab integrations={[makeIntegration({ id: 'int-shop' })]} openProductSettings={openProductSettings} />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cost & lead time for Cap' }));
+    expect(openProductSettings).toHaveBeenCalledWith('gid://shopify/ProductVariant/Cap');
+  });
+
+  it('shows only the variant opened from Product settings until the user shows all or changes a filter', async () => {
+    const clearFocus = vi.fn();
+    mockInventoryByIntegration['int-shop'] = [stockItem('Cap', 2, 'C-1'), stockItem('Belt', 40, 'B-1')];
+    render(<InventoryTab integrations={[makeIntegration({ id: 'int-shop' })]}
+      focusVariant="gid://shopify/ProductVariant/Belt" clearFocus={clearFocus} />);
+
+    expect(screen.getByText('Showing 1 variant from Product settings.')).toBeInTheDocument();
+    expect(screen.queryByText('Cap')).not.toBeInTheDocument();
+    expect(screen.getByRole('row', { name: /Belt/ })).toHaveAttribute('aria-current', 'true');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(clearFocus).toHaveBeenCalledTimes(1);
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Filter by tracking' }), 'tracked');
+    expect(clearFocus).toHaveBeenCalledTimes(2);
+  });
+
+  it('offers Load more when the opened variant is not loaded yet, then shows it', async () => {
+    mockInventoryByIntegration['int-shop'] = [stockItem('Cap', 2, 'C-1')];
+    mockInventoryNextPage = [stockItem('Belt', 40, 'B-1')];
+    render(<InventoryTab integrations={[makeIntegration({ id: 'int-shop' })]} focusVariant="gid://shopify/ProductVariant/Belt" />);
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('That variant is not in the products loaded so far.');
+    await userEvent.click(within(status).getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Showing 1 variant from Product settings.')).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: /Belt/ })).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('says when the opened variant is not in this store', () => {
+    mockInventoryByIntegration['int-a'] = [stockItem('Cap', 2, 'C-1')];
+    render(<InventoryTab integrations={[makeIntegration({ id: 'int-a' }), makeIntegration({ id: 'int-b', sourceAccountId: 'b.myshopify.com' })]}
+      focusVariant="gid://shopify/ProductVariant/Elsewhere" />);
+    expect(screen.getByRole('status')).toHaveTextContent('That variant was not found in this store. It may belong to another store.');
   });
 
   it('explains that stock is live-only when the store is not registered', () => {

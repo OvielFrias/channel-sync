@@ -20,11 +20,11 @@ const MAX_RETRY_WAIT_S = 60;
 const labels: Record<EmailPlatform, string> = { klaviyo: 'Klaviyo', omnisend: 'Omnisend' };
 
 export type ActivityKind = 'campaign' | 'automation';
-// recipients and clicks stay null when the provider does not report them.
-interface ActivityStats { revenue: bigint; orders: bigint; recipients?: bigint; clicks?: bigint }
+// recipients, unique opens and unique clicks stay null when the provider does not report them.
+interface ActivityStats { revenue: bigint; orders: bigint; recipients?: bigint; opens?: bigint; clicks?: bigint }
 export interface ActivityTotal {
   kind: ActivityKind; id: string; name?: string; revenue: bigint; orders: bigint;
-  recipients: bigint | null; clicks: bigint | null; messageIds: string[];
+  recipients: bigint | null; opens: bigint | null; clicks: bigint | null; messageIds: string[];
 }
 export interface EmailReport {
   // Every closed day in the window, scaled by 10^6.
@@ -105,10 +105,11 @@ function emptyDays(since: string, until: string) {
 function addActivity(totals: Map<string, ActivityTotal>, kind: ActivityKind, id: unknown, stats: ActivityStats, name?: unknown, messageId?: unknown) {
   if (typeof id !== 'string' || !id) throw new Error(`Provider returned a ${kind} without an ID`);
   const key = kind + ':' + id;
-  const total = totals.get(key) ?? { kind, id, revenue: 0n, orders: 0n, recipients: null, clicks: null, messageIds: [] };
+  const total = totals.get(key) ?? { kind, id, revenue: 0n, orders: 0n, recipients: null, opens: null, clicks: null, messageIds: [] };
   total.revenue += stats.revenue;
   total.orders += stats.orders;
   if (stats.recipients != null) total.recipients = (total.recipients ?? 0n) + stats.recipients;
+  if (stats.opens != null) total.opens = (total.opens ?? 0n) + stats.opens;
   if (stats.clicks != null) total.clicks = (total.clicks ?? 0n) + stats.clicks;
   if (typeof name === 'string' && name) total.name = name;
   if (typeof messageId === 'string' && messageId && !total.messageIds.includes(messageId)) total.messageIds.push(messageId);
@@ -190,7 +191,7 @@ export async function fetchKlaviyoReport(apiKey: string, timeZone: string, since
 
   // The offset is ignored: Klaviyo reads these in the account timezone, which is ours.
   const attributes = {
-    statistics: ['conversions', 'conversion_value', 'recipients', 'clicks_unique'], conversion_metric_id: metricId,
+    statistics: ['conversions', 'conversion_value', 'recipients', 'opens_unique', 'clicks_unique'], conversion_metric_id: metricId,
     timeframe: { start: `${since}T00:00:00+00:00`, end: `${until}T23:59:59+00:00` },
     filter: 'equals(send_channel,"email")',
   };
@@ -200,7 +201,8 @@ export async function fetchKlaviyoReport(apiKey: string, timeZone: string, since
   } } });
   const stats = (statistics: Record<string, number | null>): ActivityStats => ({
     revenue: scaled(statistics.conversion_value, 'revenue'), orders: scaled(statistics.conversions, 'order count'),
-    recipients: optionalCount(statistics.recipients, 'recipient count'), clicks: optionalCount(statistics.clicks_unique, 'click count'),
+    recipients: optionalCount(statistics.recipients, 'recipient count'), opens: optionalCount(statistics.opens_unique, 'open count'),
+    clicks: optionalCount(statistics.clicks_unique, 'click count'),
   });
   for (const { groupings, statistics } of campaigns) {
     addActivity(activities, 'campaign', groupings.campaign_id, stats(statistics), undefined, groupings.campaign_message_id);
@@ -329,7 +331,7 @@ export async function fetchOmnisendReport(apiKey: string, timeZone: string, sinc
     dailyAliases.push(alias);
     queries.push({ alias, metrics, dimensions: [{ name: 'timestamp', granularity: 'day' }], dateRange: dateRange(from, to), filters });
   }
-  queries.push({ alias: 'activities', metrics: [...metrics, { name: 'sent' }, { name: 'clickedUnique' }],
+  queries.push({ alias: 'activities', metrics: [...metrics, { name: 'sent' }, { name: 'openedUnique' }, { name: 'clickedUnique' }],
     dimensions: [{ name: 'marketingActivityType' }, { name: 'marketingActivityID' }], dateRange: dateRange(since, addDays(until, 1)), filters });
   // At most 4 queries per request: a 365-day window takes 2 of the brand's 55 requests a day.
   const reports: { alias: string; rows: Record<string, string | number | null>[] }[] = [];
@@ -358,7 +360,8 @@ export async function fetchOmnisendReport(apiKey: string, timeZone: string, sinc
     if (!kind) continue;
     addActivity(activities, kind, row.marketingActivityID, {
       revenue: scaled(row.attributedRevenue, 'revenue'), orders: scaled(row.attributedOrders, 'order count'),
-      recipients: optionalCount(row.sent, 'sent count'), clicks: optionalCount(row.clickedUnique, 'click count'),
+      recipients: optionalCount(row.sent, 'sent count'), opens: optionalCount(row.openedUnique, 'open count'),
+      clicks: optionalCount(row.clickedUnique, 'click count'),
     });
   }
   return { days, activities: [...activities.values()] };
@@ -529,6 +532,7 @@ export async function syncEmailReportsFor(integration: EmailIntegration, days: n
     observations.push({ ...window, attributionKey, metricKey: 'email_revenue', value: decimalText(activity.revenue, SCALE), currency });
     observations.push({ ...window, attributionKey, metricKey: 'email_orders', value: decimalText(activity.orders, SCALE) });
     if (activity.recipients != null) observations.push({ ...window, attributionKey, metricKey: 'email_recipients', value: decimalText(activity.recipients, SCALE) });
+    if (activity.opens != null) observations.push({ ...window, attributionKey, metricKey: 'email_opens', value: decimalText(activity.opens, SCALE) });
     if (activity.clicks != null) observations.push({ ...window, attributionKey, metricKey: 'email_clicks', value: decimalText(activity.clicks, SCALE) });
   }
   let imported = 0;

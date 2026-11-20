@@ -3,13 +3,16 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GET_CLIENTS,
+  GET_CLIENT_BUSINESS_HEALTH,
   GET_CLIENT_EMAIL_PERFORMANCE,
   GET_CLIENT_NOTES,
   GET_CLIENT_OVERVIEW,
   GET_INTEGRATIONS,
   GET_META_INSIGHTS,
+  GET_SHOPIFY_INVENTORY,
   GET_SHOPIFY_ORDERS,
 } from '@/lib/graphql';
+import { demoBusinessHealth } from '@/lib/demoData';
 import type { Client, ClientNote, ClientOverview, Integration } from '@/types';
 import { ClientDetailView } from './ClientDetailView';
 
@@ -24,6 +27,12 @@ interface QueryOptions {
 }
 
 const overviewCalls: QueryOptions[] = [];
+/** Opens the page's date range picker and picks one of its quick ranges. */
+async function pickQuickRange(user: ReturnType<typeof userEvent.setup>, label: string) {
+  await user.click(screen.getByRole('button', { name: /^Date range:/ }));
+  await user.click(screen.getByRole('button', { name: label }));
+}
+
 const ordersCalls: QueryOptions[] = [];
 const insightsCalls: QueryOptions[] = [];
 
@@ -32,6 +41,22 @@ const UNTAGGED_EMAIL = {
   recipients: null, clicks: null, activityId: null, sentAt: null, audiences: [], linkHandles: [],
   suggestedFormat: null, suggestedIntent: null, suggestedBy: null, suggestedProductIds: [], format: null, intent: null, productIds: [], reviewed: false,
 };
+// One Shopify variant that both the Inventory tab and Product settings list, keyed by the same GID.
+const SERUM_VARIANT = 'gid://shopify/ProductVariant/101';
+const SERUM_STOCK = {
+  productId: 'gid://shopify/Product/10', productTitle: 'Serum', variantId: SERUM_VARIANT, variantTitle: '30 ml',
+  sku: 'SER-30', tracked: true, quantity: 3,
+};
+const SERUM_HEALTH = {
+  ...demoBusinessHealth('client-1', '2026-09-20', '2026-10-19'),
+  hasShopify: true, inventoryAvailable: true,
+  stockRunway: [{
+    variantId: SERUM_VARIANT, productTitle: 'Serum', variantTitle: '30 ml', sku: 'SER-30', quantity: 3, unitCost: '4.25',
+    fallbackUnitCost: null, variantLeadTimeDays: null, velocity30: 1, velocity7: 1, daysLeft: 3, stockOutDate: null,
+    leadTimeDays: 14, belowLeadTime: true,
+  }],
+};
+
 let mockIntegrations: Integration[] = [];
 let mockNotes: ClientNote[] = [];
 let mockOverviewData: ClientOverview | null = null;
@@ -245,6 +270,12 @@ beforeEach(() => {
         refetch: mockRefetch,
       };
     }
+    if (query === GET_SHOPIFY_INVENTORY) {
+      return { data: { shopifyInventory: { items: [SERUM_STOCK], nextCursor: null } }, loading: false, error: undefined };
+    }
+    if (query === GET_CLIENT_BUSINESS_HEALTH) {
+      return { data: { clientBusinessHealth: SERUM_HEALTH }, loading: false, error: undefined, refetch: mockRefetch };
+    }
     if (query === GET_META_INSIGHTS) {
       insightsCalls.push(options ?? {});
       return {
@@ -295,7 +326,7 @@ describe('ClientDetailView', () => {
     expect(screen.getAllByText(/10\.0%/).length).toBeGreaterThanOrEqual(1);
   });
 
-  it('renders channel chips with short labels and clicking a Shopify chip switches to Orders tab (?tab=orders)', async () => {
+  it('renders channel chips with short labels and clicking a Shopify chip switches to the Inventory tab', async () => {
     const user = userEvent.setup();
     render(<ClientDetailView clientId="client-1" />);
 
@@ -314,10 +345,10 @@ describe('ClientDetailView', () => {
     );
     expect(within(header).getByRole('button', { name: /act_1092837465.*Connected/i })).toBe(metaChip);
 
-    // Click Shopify chip -> switches to Orders tab
+    // Click Shopify chip -> switches to Inventory tab
     await user.click(shopifyChip);
-    expect(window.location.search).toContain('tab=orders');
-    expect(screen.getByRole('tab', { name: /orders/i })).toHaveAttribute('data-state', 'active');
+    expect(window.location.search).toContain('tab=inventory');
+    expect(screen.getByRole('tab', { name: /inventory/i })).toHaveAttribute('data-state', 'active');
   });
 
   it('refetches with new from/to when range control is clicked', async () => {
@@ -330,14 +361,31 @@ describe('ClientDetailView', () => {
     expect(initialFrom).toBeDefined();
     expect(initialTo).toBeDefined();
 
-    // Click 7D
-    const btn7d = screen.getByRole('button', { name: '7D' });
-    await user.click(btn7d);
+    await pickQuickRange(user, 'Last 7 days');
 
     expect(window.location.search).toContain('range=7d');
     expect(overviewCalls.length).toBeGreaterThan(1);
     const lastCall = overviewCalls[overviewCalls.length - 1];
     expect(lastCall.variables?.from).not.toBe(initialFrom);
+  });
+
+  it('reads a custom range from the URL and drops it when a preset is picked', async () => {
+    window.history.replaceState({}, '', '/clients/client-1?from=2026-10-01&to=2026-10-31');
+    const user = userEvent.setup();
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(overviewCalls[0].variables).toMatchObject({ from: '2026-10-01', to: '2026-10-31' });
+    expect(screen.getByRole('button', { name: 'Date range: Oct 1 – Oct 31, 2026' })).toBeInTheDocument();
+    expect(within(screen.getByRole('tabpanel')).getByText('Oct 1 – Oct 31, 2026')).toBeInTheDocument();
+
+    await pickQuickRange(user, 'Last 90 days');
+    expect(window.location.search).toBe('?range=90d');
+  });
+
+  it('ignores an invalid custom range and keeps the preset', () => {
+    window.history.replaceState({}, '', '/clients/client-1?range=7d&from=2026-10-31&to=2026-10-01');
+    render(<ClientDetailView clientId="client-1" />);
+    expect(screen.getByRole('button', { name: 'Date range: Last 7 days' })).toBeInTheDocument();
   });
 
   it('shows "Connect Shopify" hint instead of 0 when client has no Shopify', () => {
@@ -418,7 +466,7 @@ describe('ClientDetailView', () => {
     expect(screen.getByText('Sample data')).toBeInTheDocument();
   });
 
-  it('marks Orders, Inventory and Ads tabs when their channel needs setup', () => {
+  it('marks Inventory and Ads tabs when their channel needs setup', () => {
     mockIntegrations = [
       integration({
         id: 'int-shopify',
@@ -435,9 +483,6 @@ describe('ClientDetailView', () => {
 
     render(<ClientDetailView clientId="client-1" />);
 
-    expect(
-      screen.getByRole('tab', { name: /Orders.*Needs Shopify connection/ }),
-    ).toBeInTheDocument();
     expect(
       screen.getByRole('tab', { name: /Inventory.*Needs Shopify connection/ }),
     ).toBeInTheDocument();
@@ -467,8 +512,15 @@ describe('ClientDetailView', () => {
   it('does not mark tabs when the channels are connected', () => {
     render(<ClientDetailView clientId="client-1" />);
 
-    expect(screen.getByRole('tab', { name: 'Orders' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Inventory' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Ads' })).toBeInTheDocument();
+  });
+
+  it('has no Orders tab and opens an old ?tab=orders link on Overview', () => {
+    window.history.replaceState({}, '', '/clients/client-1?tab=orders');
+    render(<ClientDetailView clientId="client-1" />);
+    expect(screen.queryByRole('tab', { name: /orders/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('shows connection state and last update in the channel breakdown', async () => {
@@ -502,7 +554,7 @@ describe('ClientDetailView', () => {
     const user = userEvent.setup();
     render(<ClientDetailView clientId="client-1" />);
 
-    expect(screen.getByText('Last 30 days')).toBeInTheDocument();
+    expect(within(screen.getByRole('tabpanel')).getByText('Last 30 days')).toBeInTheDocument();
     // The table's columns follow the chart's series; Blended CPA is not on by default.
     expect(screen.queryByRole('columnheader', { name: 'Blended CPA' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /^Series/ }));
@@ -513,8 +565,8 @@ describe('ClientDetailView', () => {
     expect(screen.getByText('$12.50')).toBeInTheDocument();
     expect(screen.getByText('$12.00')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '7D' }));
-    expect(screen.getByText('Last 7 days')).toBeInTheDocument();
+    await pickQuickRange(user, 'Last 7 days');
+    expect(within(screen.getByRole('tabpanel')).getByText('Last 7 days')).toBeInTheDocument();
   });
 
   it('shows "No data" in the header when the range has no spend or revenue', () => {
@@ -579,7 +631,7 @@ describe('client investigation handoff', () => {
     render(<ClientDetailView clientId="client-1" />);
     expect(screen.getByRole('region', { name: 'Investigation context' })).toHaveTextContent('no longer breached');
     expect(screen.getByLabelText('MER — investigation focus')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '7D' }));
+    await pickQuickRange(userEvent.setup(), 'Last 7 days');
     expect(screen.getByRole('region', { name: 'Investigation context' })).toHaveTextContent('Last 7 days');
     expect(window.location.search).toContain('investigate=mer');
   });
@@ -588,5 +640,39 @@ describe('client investigation handoff', () => {
     window.history.replaceState({}, '', '/clients/client-1?investigate=unknown');
     render(<ClientDetailView clientId="client-1" />);
     expect(screen.queryByRole('region', { name: 'Investigation context' })).not.toBeInTheDocument();
+  });
+
+});
+
+describe('variant links between Inventory and Product settings', () => {
+  it('links Inventory and Product settings by variant and drops the variant on other tab switches', async () => {
+    const user = userEvent.setup();
+    const variantParam = () => new URLSearchParams(window.location.search).get('variant');
+    window.history.replaceState({}, '', '/clients/client-1?range=7d&tab=inventory');
+    render(<ClientDetailView clientId="client-1" />);
+
+    await user.click(screen.getByRole('button', { name: 'Cost & lead time for Serum · 30 ml' }));
+    expect(new URLSearchParams(window.location.search).get('tab')).toBe('business-settings');
+    expect(variantParam()).toBe(SERUM_VARIANT);
+    expect(window.location.search).toContain('range=7d');
+    expect(screen.getByRole('row', { name: /Serum · 30 ml/ })).toHaveAttribute('aria-current', 'true');
+
+    await user.click(screen.getByRole('button', { name: 'Stock for Serum · 30 ml' }));
+    expect(new URLSearchParams(window.location.search).get('tab')).toBe('inventory');
+    expect(variantParam()).toBe(SERUM_VARIANT);
+    expect(screen.getByText('Showing 1 variant from Product settings.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(variantParam()).toBeNull();
+    expect(window.location.search).toBe('?range=7d&tab=inventory');
+    expect(screen.queryByText('Showing 1 variant from Product settings.')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Expenses & product settings' }));
+    expect(screen.queryByRole('row', { current: true })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Stock for Serum · 30 ml' }));
+    expect(variantParam()).toBe(SERUM_VARIANT);
+    await user.click(screen.getByRole('tab', { name: 'Overview' }));
+    expect(variantParam()).toBeNull();
+    expect(window.location.search).toBe('?range=7d');
   });
 });
