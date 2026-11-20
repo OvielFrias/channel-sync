@@ -2,7 +2,7 @@ import { prisma } from './prisma.js';
 import { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
 import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, organizationClientScope, platform, timezone } from './access.js';
-import { hasShopifyAllOrders, installUrl as shopifyInstallUrl } from './services/shopify-oauth.js';
+import { hasShopifyAllOrders, installUrl as shopifyInstallUrl, requestsShopifyAllOrders } from './services/shopify-oauth.js';
 import { fetchBusinessHealthSignals, fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
 import { deleteIntegrations, revokeShopifyTokens } from './services/integration-removal.js';
 
@@ -53,7 +53,8 @@ export const integrationResolvers = {
     const backfillComplete = state?.readAllOrdersGranted === readAllOrdersGranted && state.backfillComplete;
     return {
       readAllOrdersGranted,
-      needsReapproval: connected && !readAllOrdersGranted,
+      // Re-approving only helps once the app actually requests the scope.
+      needsReapproval: connected && !readAllOrdersGranted && requestsShopifyAllOrders(),
       backfillComplete,
       historyComplete: backfillComplete && !!state?.historyComplete,
       oldestOrderAt: state?.oldestOrderAt?.toISOString() ?? null,

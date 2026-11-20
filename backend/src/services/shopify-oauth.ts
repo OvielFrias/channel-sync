@@ -10,6 +10,11 @@ import { startFirstSync } from '../sync-scheduler.js';
 export const SHOPIFY_SCOPES = 'read_orders,read_products,read_inventory,read_reports';
 export const SHOPIFY_ALL_ORDERS_SCOPE = 'read_all_orders';
 
+/** Off until Shopify approves read_all_orders for the app. */
+export function requestsShopifyAllOrders(): boolean {
+  return process.env.SHOPIFY_REQUEST_ALL_ORDERS?.trim() === 'true';
+}
+
 export function hasShopifyAllOrders(scopes: string | null): boolean {
   return scopes?.split(',').some(scope => scope.trim() === SHOPIFY_ALL_ORDERS_SCOPE) ?? false;
 }
@@ -229,7 +234,7 @@ export async function registerShopifyApp(input: {
 export async function buildAuthorizeUrl(query: URLSearchParams, state: string): Promise<string> {
   const shop = query.get('shop') ?? '';
   const app = await resolveStoreApp(query);
-  const scope = process.env.SHOPIFY_REQUEST_ALL_ORDERS?.trim() === 'true'
+  const scope = requestsShopifyAllOrders()
     ? SHOPIFY_SCOPES + ',' + SHOPIFY_ALL_ORDERS_SCOPE
     : SHOPIFY_SCOPES;
   return `https://${shop}/admin/oauth/authorize?` + new URLSearchParams({

@@ -964,6 +964,10 @@ test('order history works without optional access and backfills older orders aft
     oldestOrderAt: '2026-11-19T03:00:00.000Z',
   });
   assert.ok((await request(statusQuery, 'outsider')).errors?.length);
+  // With the flag off, re-approving cannot add the scope, so no prompt is shown.
+  process.env.SHOPIFY_REQUEST_ALL_ORDERS = 'false';
+  assert.equal((await status()).needsReapproval, false);
+  process.env.SHOPIFY_REQUEST_ALL_ORDERS = 'true';
 
   scopeGranted += ',read_all_orders';
   await completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' }));
