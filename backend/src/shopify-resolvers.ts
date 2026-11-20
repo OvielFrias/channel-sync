@@ -8,6 +8,7 @@ import {
 } from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
 import { fetchInventoryPage, fetchProducts } from './services/shopify-inventory.js';
+import { inventoryCursor, readInventoryView, type InventoryViewOptions } from './services/shopify-inventory-view.js';
 import { shopifyOrderBatch } from './services/shopify-metric-mapping.js';
 import { importMetrics } from './services/metric-import.js';
 import { closedDayRange, fetchClosedDays, fetchRefundsPage, localMidnightInstant, shopifyDailyBatch, shopifyRefundBatches } from './services/shopify-daily.js';
@@ -49,14 +50,28 @@ export const shopifyQueries = {
     return orders;
   },
   // Live stock per variant straight from Shopify, never stored. Same access rule as shopifyOrders.
-  shopifyInventory: async (_: unknown, args: { integrationId: string; first?: number; after?: string }, ctx: Context) => {
+  shopifyInventory: async (_: unknown, args: InventoryViewOptions & { integrationId: string; first?: number; after?: string }, ctx: Context) => {
     const user = await actor(ctx);
     const integration = await prisma.integration.findFirst({
       where: { id: args.integrationId, platform: 'shopify', enabled: true, client: clientScope(user) },
-      select: { id: true },
+      select: {
+        id: true, sourceAccountId: true,
+        client: { select: { id: true, reportingTimezone: true } },
+        shopifyCredential: { select: { updatedAt: true, encryptedAccessToken: true } },
+      },
     });
     if (!integration) return forbidden();
-    const page = await fetchInventoryPage(integration.id, { first: boundedInt(args.first ?? 50, 'first', 50), after: args.after });
+    const first = boundedInt(args.first ?? 50, 'first', 50);
+    const wholeStore = [args.search, args.stock, args.tracking, args.sort, args.variantId].some(value => value != null);
+    if (wholeStore && !integration.shopifyCredential?.encryptedAccessToken) {
+      throw new Error('Shopify store is not connected yet: finish the app install first');
+    }
+    const page = wholeStore
+      ? await readInventoryView(
+        integration.id, JSON.stringify([integration.client.id, integration.sourceAccountId, integration.shopifyCredential?.updatedAt]),
+        integration.client, args, first, inventoryCursor(args.after),
+      )
+      : await fetchInventoryPage(integration.id, { first, after: args.after });
     if (!ctx.mcp) return page;
     return { ...page, items: page.items.map(item => ({
       ...item, productTitle: stripInvisible(item.productTitle), variantTitle: stripInvisible(item.variantTitle),

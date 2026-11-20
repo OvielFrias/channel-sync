@@ -108,40 +108,60 @@ export async function fetchProducts(integrationId: string): Promise<ShopifyProdu
 }
 
 // A flat connection includes every variant of large products without a nested page per product.
-const COST_INVENTORY_QUERY = `#graphql
-  query BusinessHealthInventory($after: String) {
+const VARIANT_PAGE_LIMIT = 250;
+const variantInventoryQuery = (withCost: boolean) => `#graphql
+  query ${withCost ? 'BusinessHealthInventory' : 'InventoryVariants'}($after: String) {
     productVariants(first: 100, after: $after) {
-      nodes { id title sku inventoryQuantity product { id title } inventoryItem { tracked unitCost { amount } } }
+      nodes { id title sku inventoryQuantity product { id title } inventoryItem { tracked ${withCost ? 'unitCost { amount }' : ''} } }
       pageInfo { hasNextPage endCursor }
     }
   }`;
 
-async function fetchInventoryCostPage(integrationId: string, after: string | null) {
+const VARIANT_INVENTORY_QUERY = variantInventoryQuery(false);
+const COST_INVENTORY_QUERY = variantInventoryQuery(true);
+
+async function fetchVariantInventoryPage(integrationId: string, after: string | null, withCost: boolean) {
   const { productVariants } = await shopifyGraphql<{ productVariants: {
     nodes: Array<InventoryVariant & { product: { id: string; title: string } }>;
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
-  } }>(integrationId, COST_INVENTORY_QUERY, { after }, undefined, { allowMissingUnitCost: true, retryThrottled: true });
+  } }>(integrationId, withCost ? COST_INVENTORY_QUERY : VARIANT_INVENTORY_QUERY,
+    { after }, undefined, { allowMissingUnitCost: withCost, retryThrottled: true });
   if (productVariants.pageInfo.hasNextPage && !productVariants.pageInfo.endCursor) {
     throw new Error('Shopify returned an inventory page without its continuation cursor');
   }
   return {
     items: productVariants.nodes.map(variant => ({
       ...inventoryItem(variant.product, variant),
-      unitCost: variant.inventoryItem.unitCost?.amount ?? null,
+      ...(withCost ? { unitCost: variant.inventoryItem.unitCost?.amount ?? null } : {}),
     })),
     nextCursor: productVariants.pageInfo.hasNextPage ? productVariants.pageInfo.endCursor : null,
   };
 }
 
+export async function scanStoreVariants(integrationId: string, withCost = false) {
+  const items: ShopifyInventoryItem[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < VARIANT_PAGE_LIMIT; page++) {
+    const result = await fetchVariantInventoryPage(integrationId, cursor, withCost);
+    items.push(...result.items);
+    cursor = result.nextCursor;
+    if (!cursor) return { items, truncated: false };
+  }
+  return { items, truncated: true };
+}
+
 /** Read the full catalogue or fail, so alert checks never act on partial inventory. */
 export async function fetchStoreInventory(integrationId: string, withCost = false): Promise<ShopifyInventoryItem[]> {
   const items: ShopifyInventoryItem[] = [];
-  const maxPages = withCost ? 250 : 40;
+  if (withCost) {
+    const result = await scanStoreVariants(integrationId, true);
+    if (!result.truncated) return result.items;
+    throw new Error(`Inventory for integration ${integrationId} did not finish in ${VARIANT_PAGE_LIMIT} pages`);
+  }
+  const maxPages = 40;
   let cursor: string | null = null;
   for (let page = 0; page < maxPages; page++) {
-    const result: { items: ShopifyInventoryItem[]; nextCursor: string | null } = withCost
-      ? await fetchInventoryCostPage(integrationId, cursor)
-      : await fetchInventoryPage(integrationId, { first: 50, after: cursor });
+    const result = await fetchInventoryPage(integrationId, { first: 50, after: cursor });
     items.push(...result.items);
     cursor = result.nextCursor;
     if (!cursor) return items;

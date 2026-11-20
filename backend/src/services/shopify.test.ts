@@ -322,6 +322,125 @@ test('shopifyInventory fails loudly when a product has more variants than one pa
   assert.match(result.errors[0].message, /more than 100 variants/);
 });
 
+const INVENTORY_VIEW_QUERY = `query (
+  $id: ID!, $first: Int, $after: String, $search: String, $stock: InventoryStockFilter,
+  $tracking: InventoryTrackingFilter, $sort: InventorySort, $variantId: ID
+) {
+  shopifyInventory(integrationId: $id, first: $first, after: $after, search: $search,
+    stock: $stock, tracking: $tracking, sort: $sort, variantId: $variantId) {
+    nextCursor totalCount filteredCount needsReorderCount nextStockOut truncated runwayAvailable computedAt
+    items { variantId quantity stockPlan { daysLeft stockOutDate reorderBy reorderNow suggestedOrder } }
+  }
+}`;
+
+test('the inventory view caches live variants and applies every filter, sort and cursor before returning store totals', async (t) => {
+  const id = (n: number) => variant(String(n), null).id;
+  const nodes = Array.from({ length: 30 }, (_, i) => ({
+    ...variant(String(100 + i), i === 27 ? 5 : i === 28 ? -2 : i === 29 ? 12 : 80, i !== 26),
+    product: { id: 'product-' + i, title: `Tee ${i.toString().padStart(2, '0')}` },
+  }));
+  const computedAt = new Date();
+  const { BUSINESS_HEALTH_FORMULA_VERSION } = await import('./client-business-health.js');
+  await prisma.businessHealthSnapshot.create({ data: {
+    clientId: 'client-a', reportingTimezone: 'UTC', computedAt, formulaVersion: BUSINESS_HEALTH_FORMULA_VERSION,
+    runwayAvailable: true, comparisonAvailable: false,
+    lowRunwayCount: 0, belowBreakEven: false, isEstimate: false,
+    read: { runwayAvailable: true, stockRunway: [
+      { variantId: id(128), velocity30: 1, units30: 30, leadTimeDays: 0, quantity: 500 },
+      { variantId: id(129), velocity30: 2, units30: 60, leadTimeDays: 14, quantity: 500 },
+    ] },
+  } });
+  t.after(() => prisma.businessHealthSnapshot.delete({ where: { clientId: 'client-a' } }));
+
+  let scans = 0;
+  let cap = false;
+  globalThis.fetch = async (_input, init) => {
+    const { query, variables } = JSON.parse(String(init?.body));
+    assert.match(query, /query InventoryVariants/);
+    assert.doesNotMatch(query, /unitCost/);
+    scans++;
+    const next = variables.after ? 1 + Number(variables.after) : 1;
+    const data = cap ? [{ ...nodes[0], id: id(1_000 + next) }] : variables.after ? nodes.slice(20) : nodes.slice(0, 20);
+    return Response.json({ data: { productVariants: {
+      nodes: data, pageInfo: { hasNextPage: cap || !variables.after, endCursor: String(next) },
+    } } });
+  };
+  const get = async (options: Record<string, unknown> = {}) => {
+    const result = await request(INVENTORY_VIEW_QUERY, 'member', { id: integrationId, first: 25, stock: 'ALL', ...options });
+    assert.equal(result.errors, undefined, JSON.stringify(result.errors));
+    return result.data.shopifyInventory;
+  };
+
+  const [first, productPage] = await Promise.all([get(), get({ sort: { key: 'product', dir: 'asc' } })]);
+  assert.deepEqual([first.totalCount, first.filteredCount, first.needsReorderCount, first.nextStockOut], [30, 30, 2, today]);
+  assert.match(first.nextCursor, /^offset:25:/);
+  assert.equal(first.truncated, false);
+  assert.equal(first.computedAt, computedAt.toISOString());
+  assert.equal(first.runwayAvailable, true);
+  assert.equal(productPage.items[0].variantId, id(100));
+  assert.equal(productPage.items.some((item: { variantId: string }) => item.variantId === id(129)), false);
+  assert.deepEqual(first.items.slice(0, 2).map((item: { variantId: string }) => item.variantId), [id(129), id(128)]);
+  assert.deepEqual(first.items[0].stockPlan, {
+    daysLeft: 6, stockOutDate: dayOffset(6), reorderBy: dayOffset(-8), reorderNow: true, suggestedOrder: 76,
+  });
+
+  const second = await get({ after: first.nextCursor });
+  assert.equal(second.items.length, 5);
+  assert.equal(second.nextCursor, null);
+  assert.equal(second.needsReorderCount, 2);
+  assert.equal(new Set([...first.items, ...second.items].map(item => item.variantId)).size, 30);
+  const reorder = await get({ stock: 'REORDER', search: '  sku-129  ', tracking: 'TRACKED' });
+  assert.deepEqual([reorder.totalCount, reorder.filteredCount, reorder.needsReorderCount], [30, 1, 2]);
+  assert.equal(reorder.items[0].variantId, id(129));
+  assert.equal((await get({ tracking: 'UNTRACKED', search: 'v126' })).items[0].quantity, null);
+  assert.equal((await get({ stock: 'LOW' })).items[0].variantId, id(127));
+  assert.equal((await get({ stock: 'OUT' })).items[0].variantId, id(128));
+  assert.equal((await get({ stock: 'IN' })).filteredCount, 27);
+  const quantitySort = { key: 'quantity', dir: 'desc' };
+  const byQuantity = await get({ sort: quantitySort });
+  assert.equal((await get({ sort: quantitySort, after: byQuantity.nextCursor })).items.at(-1).variantId, id(126));
+  assert.equal((await get({ variantId: id(129), search: 'no match' })).items[0].variantId, id(129));
+  assert.equal((await request(INVENTORY_VIEW_QUERY, 'outsider', { id: integrationId, stock: 'ALL' })).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await request(INVENTORY_VIEW_QUERY, 'member', { id: integrationId, stock: 'ALL', after: 'cursor-1' })).errors[0].extensions.code, 'BAD_USER_INPUT');
+  assert.equal(scans, 2);
+
+  await prisma.businessHealthSnapshot.update({
+    where: { clientId: 'client-a' }, data: { computedAt: new Date(computedAt.getTime() - 48 * 60 * 60_000) },
+  });
+  const stale = await get({ stock: 'REORDER' });
+  assert.deepEqual([stale.totalCount, stale.filteredCount, stale.needsReorderCount, stale.runwayAvailable], [30, 0, null, false]);
+  const expired = await request(INVENTORY_VIEW_QUERY, 'member', { id: integrationId, stock: 'ALL', after: first.nextCursor });
+  assert.equal(expired.errors[0].extensions.code, 'INVENTORY_CURSOR_EXPIRED');
+  assert.equal(scans, 2);
+
+  cap = true;
+  // Renewing the connection invalidates the cached inventory.
+  await prisma.shopifyCredential.update({
+    where: { integrationId }, data: { updatedAt: new Date(computedAt.getTime() + 1_000) },
+  });
+  const capped = await get();
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.totalCount, 250);
+  assert.equal(scans, 252);
+});
+
+test('inventory stock plans match Business Health runway math for current quantities', async () => {
+  const { inventoryStockPlan } = await import('./shopify-inventory-view.js');
+  const { stockRunway } = await import('./business-health.js');
+  for (const units30 of [0, 1, 31, 60]) {
+    for (const quantity of [null, -3, 0, 5, 31, 2_147_483_647]) {
+      const expected = stockRunway(today, quantity, units30, 0, 30, null);
+      for (const snapshotUnits of [units30, undefined]) {
+        const { daysLeft, stockOutDate, belowLeadTime } = inventoryStockPlan(
+          { velocity30: expected.velocity30, units30: snapshotUnits, leadTimeDays: 30 }, quantity, today,
+        );
+        assert.deepEqual([daysLeft, stockOutDate, belowLeadTime], [expected.daysLeft, expected.stockOutDate, expected.belowLeadTime]);
+      }
+    }
+  }
+  assert.equal(inventoryStockPlan({ velocity30: 31 / 30, leadTimeDays: 0 }, 0, today).suggestedOrder, 31);
+});
+
 test('syncShopifyOrders imports order metrics that the metrics query reads back', async () => {
   const sync = `mutation ($id: ID!) { syncShopifyOrders(integrationId: $id, days: 7) { ordersSynced metricsImported } }`;
   assert.equal((await request(sync, 'member', { id: integrationId })).errors[0].extensions.code, 'FORBIDDEN');
