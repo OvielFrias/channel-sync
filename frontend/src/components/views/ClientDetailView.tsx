@@ -391,7 +391,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         </TabsContent>
 
         <TabsContent value="email" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <EmailTab clientId={client.id} />
+          <EmailTab clientId={client.id} from={from} to={to} />
         </TabsContent>
 
         <TabsContent value="business-health" className="mt-0 min-h-0 flex-1 overflow-y-auto">
