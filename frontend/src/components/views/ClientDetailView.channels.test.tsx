@@ -274,7 +274,7 @@ beforeEach(() => {
       return { data: { shopifyInventory: { items: [SERUM_STOCK], nextCursor: null } }, loading: false, error: undefined };
     }
     if (query === GET_CLIENT_BUSINESS_HEALTH) {
-      return { data: { clientBusinessHealth: SERUM_HEALTH }, loading: false, error: undefined, refetch: mockRefetch };
+      return { data: options?.skip ? undefined : { clientBusinessHealth: SERUM_HEALTH }, loading: false, error: undefined, refetch: mockRefetch };
     }
     if (query === GET_META_INSIGHTS) {
       insightsCalls.push(options ?? {});
@@ -674,5 +674,29 @@ describe('variant links between Inventory and Product settings', () => {
     await user.click(screen.getByRole('tab', { name: 'Overview' }));
     expect(variantParam()).toBeNull();
     expect(window.location.search).toBe('?range=7d');
+  });
+});
+
+describe('stock planning handoff', () => {
+  it('opens Inventory with Needs reorder selected and shows joined stock data', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/clients/client-1?range=7d&tab=business-health');
+    render(<ClientDetailView clientId="client-1" />);
+
+    expect(screen.getByText('1 variant at risk')).toBeInTheDocument();
+    mockUseQuery.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Open in Inventory' }));
+    expect(window.location.search).toBe('?range=7d&tab=inventory&reorder=1');
+    expect(mockUseQuery).toHaveBeenCalledWith(GET_CLIENT_BUSINESS_HEALTH, expect.objectContaining({ skip: false }));
+    expect(screen.getByRole('combobox', { name: 'Filter by stock status' })).toHaveValue('reorder');
+    expect(screen.getByRole('columnheader', { name: 'Reorder by' })).toHaveAttribute('aria-sort', 'ascending');
+    expect(screen.getByText('1 variant needs reordering')).toBeInTheDocument();
+    const row = within(screen.getByRole('row', { name: /Serum.*Runs out before reorder/ }));
+    expect(row.getByRole('cell', { name: 'Now' })).toHaveClass('text-destructive');
+    expect(row.getByRole('cell', { name: '41' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(window.location.search).toBe('?range=7d&tab=inventory');
+    expect(screen.getByRole('combobox', { name: 'Filter by stock status' })).toHaveValue('all');
   });
 });

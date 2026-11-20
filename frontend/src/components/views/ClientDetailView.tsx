@@ -151,7 +151,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const rangeLabel = formatRangeLabel(range);
   const investigationFocus = parseInvestigationFocus(searchParams.get('investigate'));
 
-  const updateSearch = (changes: { tab?: string; range?: DateRangeSelection; missingCost?: boolean; variant?: string | null }) => {
+  const updateSearch = (changes: { tab?: string; range?: DateRangeSelection; missingCost?: boolean; variant?: string | null; reorderOnly?: boolean }) => {
     const params = new URLSearchParams(window.location.search);
     if (changes.tab !== undefined) {
       if (changes.tab === 'overview') {
@@ -176,6 +176,8 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
     // A variant link opens one tab on that variant; any other tab switch drops it.
     if (changes.variant) params.set('variant', changes.variant);
     else if (changes.variant === null || changes.tab !== undefined) params.delete('variant');
+    if (changes.reorderOnly) params.set('reorder', '1');
+    else if (changes.reorderOnly === false || changes.tab !== undefined) params.delete('reorder');
     const qs = params.toString();
     replaceNavigate(`${window.location.pathname}${qs ? `?${qs}` : ''}`);
   };
@@ -212,7 +214,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const healthRange = range.preset ? closedDateRange(range.preset, today) : { from, to };
   const businessHealthQuery = useQuery<{ clientBusinessHealth: ClientBusinessHealth }>(GET_CLIENT_BUSINESS_HEALTH, {
     variables: { clientId, ...healthRange },
-    skip: !client || (activeTab !== 'business-health' && activeTab !== 'business-settings'),
+    skip: !client || (activeTab !== 'business-health' && activeTab !== 'business-settings' && activeTab !== 'inventory'),
     fetchPolicy: 'cache-and-network',
   });
   const businessHealth = businessHealthQuery.data?.clientBusinessHealth;
@@ -387,6 +389,13 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
 
         <TabsContent value="inventory" className="mt-0 flex min-h-0 flex-1 flex-col">
           <InventoryTab integrations={shopifyIntegrations} focusVariant={searchParams.get('variant')}
+            stockPlanning={{
+              today,
+              runway: businessHealth?.stockRunway ?? [],
+              loading: businessHealthQuery.loading,
+              reorderOnly: searchParams.get('reorder') === '1',
+              setReorderOnly: (reorderOnly) => updateSearch({ reorderOnly, variant: null }),
+            }}
             openProductSettings={(variant) => updateSearch({ tab: 'business-settings', variant })}
             clearFocus={() => updateSearch({ variant: null })} />
         </TabsContent>
@@ -401,7 +410,8 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
 
         <TabsContent value="business-health" className="mt-0 min-h-0 flex-1 overflow-y-auto">
           {businessHealthQuery.error ? <p role="alert" className="text-sm text-destructive">Could not load Business Health.</p>
-            : businessHealth ? <BusinessHealthTab health={businessHealth}
+            : businessHealth ? <BusinessHealthTab health={businessHealth} today={today}
+              openInventory={() => updateSearch({ tab: 'inventory', reorderOnly: true })}
               openSettings={(missingCost) => updateSearch({ tab: 'business-settings', missingCost })} />
             : <Skeleton className="h-40 w-full" />}
         </TabsContent>

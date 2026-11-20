@@ -55,7 +55,7 @@ function renderSettings(mocks: MockLink.MockedResponse[] = [settings()], canWrit
 describe('Business Health', () => {
   it('links estimates to missing costs and explains unreachable and no-Meta states', () => {
     const openSettings = vi.fn();
-    render(<BusinessHealthTab health={{
+    render(<BusinessHealthTab today={today} openInventory={vi.fn()} health={{
       ...health, hasMeta: false, metaRoasAvailable: false, actualMetaRoas: null, breakEvenRoas: null, notReachable: true, belowBreakEven: false,
     }} openSettings={openSettings} />);
     expect(screen.getByText('Not reachable')).toBeInTheDocument();
@@ -66,19 +66,33 @@ describe('Business Health', () => {
   });
 
   it('shows an unavailable comparison when Meta reporting days are incomplete', () => {
-    render(<BusinessHealthTab health={{ ...health, comparisonAvailable: false, metaRoasAvailable: false, actualMetaRoas: null }} openSettings={vi.fn()} />);
+    render(<BusinessHealthTab today={today} openInventory={vi.fn()} health={{ ...health, comparisonAvailable: false, metaRoasAvailable: false, actualMetaRoas: null }} openSettings={vi.fn()} />);
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
     expect(screen.getByText(/complete Meta reporting days/)).toBeInTheDocument();
   });
 
   it('shows standalone Meta ROAS when Shopify history is unavailable', () => {
-    render(<BusinessHealthTab health={{
+    render(<BusinessHealthTab today={today} openInventory={vi.fn()} health={{
       ...health, comparisonAvailable: false, actualMetaRoas: '2', breakEvenRoas: null,
       marginStatus: 'HISTORY_UNAVAILABLE', belowBreakEven: false,
     }} openSettings={vi.fn()} />);
     expect(screen.getByText('2×')).toBeInTheDocument();
     expect(screen.getByText(/Shopify order access/)).toBeInTheDocument();
     expect(screen.queryByText('Below break-even')).not.toBeInTheDocument();
+  });
+
+  it('counts all variants at risk and shows only the five earliest reorder deadlines', () => {
+    const stockRunway = [28, 27, 26, 25, 24, 23].map((day) => ({
+      ...health.stockRunway[0], variantId: `variant-${day}`, productTitle: `Product ${day}`, variantTitle: 'Default Title',
+      stockOutDate: `2026-11-${day}`, leadTimeDays: 7, belowLeadTime: day === 23,
+    }));
+    render(<BusinessHealthTab today={today} openInventory={vi.fn()} openSettings={vi.fn()} health={{ ...health, stockRunway }} />);
+
+    expect(screen.getByText('6 variants at risk')).toBeInTheDocument();
+    const shown = within(screen.getByRole('table')).getAllByRole('row').slice(1);
+    expect(shown.map((row) => within(row).getAllByRole('cell')[0].textContent)).toEqual([
+      'Product 23', 'Product 24', 'Product 25', 'Product 26', 'Product 27',
+    ]);
   });
 
   it('reopens the editor from saved settings and sends only changed fields', async () => {

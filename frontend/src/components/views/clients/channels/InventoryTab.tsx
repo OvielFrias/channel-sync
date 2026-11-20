@@ -2,7 +2,10 @@ import { useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react';
 import { GET_SHOPIFY_INVENTORY } from '@/lib/graphql';
+import type { StockRunway } from '@/lib/business-health';
+import { cn } from '@/lib/utils';
 import type { Integration, ShopifyInventoryItem, ShopifyInventoryPage } from '@/types';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -10,8 +13,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { LOW_STOCK_THRESHOLD, shortAccountLabel } from './channel-utils';
 import {
-  filterInventory, hasInventoryFilters, NO_INVENTORY_FILTERS, sortInventory,
-  type InventoryFilters, type InventorySort, type InventorySortKey,
+  defaultInventorySort, filterInventory, formatStockDate, hasInventoryFilters, joinInventoryRunway, NO_INVENTORY_FILTERS,
+  sortInventory, summarizeStockPlans,
+  type InventoryFilters, type InventoryRow, type InventorySort, type InventorySortKey,
 } from './inventory-table';
 import { AccountSelector, ChannelStatusCard, EmptyPlatformPrompt } from './shared';
 
@@ -21,14 +25,14 @@ function stockClass(quantity: number) {
   return 'tabular-nums';
 }
 
-function SortHead({ label, sortKey, sort, onSort, align }: {
-  label: string; sortKey: InventorySortKey; sort: InventorySort; onSort: (sort: InventorySort) => void; align?: 'right';
+function SortHead({ label, sortKey, sort, onSort, align, className }: {
+  label: string; sortKey: InventorySortKey; sort: InventorySort; onSort: (sort: InventorySort) => void; align?: 'right'; className?: string;
 }) {
   const dir = sort?.key === sortKey ? sort.dir : null;
   // Every column starts ascending: A to Z, tracked first, lowest stock first.
   const Icon = !dir ? ChevronsUpDown : dir === 'asc' ? ArrowUp : ArrowDown;
   return (
-    <TableHead className={align === 'right' ? 'text-right' : undefined}
+    <TableHead className={cn(align === 'right' && 'text-right', className)}
       aria-sort={dir ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
       <button type="button" onClick={() => onSort({ key: sortKey, dir: dir === 'asc' ? 'desc' : 'asc' })}
         className={`inline-flex items-center gap-1 hover:text-foreground ${dir ? 'text-foreground' : ''}`}>
@@ -51,8 +55,19 @@ interface VariantLinks {
   clearFocus?: () => void;
 }
 
-function InventoryFilterBar({ filters, onChange, shown, total }: {
-  filters: InventoryFilters; onChange: (filters: InventoryFilters) => void; shown: number; total: number;
+interface StockPlanning {
+  today: string;
+  runway: readonly StockRunway[];
+  loading: boolean;
+  reorderOnly: boolean;
+  setReorderOnly: (reorderOnly: boolean) => void;
+}
+
+const formatRate = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const formatUnits = new Intl.NumberFormat('en-US');
+
+function InventoryFilterBar({ filters, onChange, shown, total, hasStockPlanning }: {
+  filters: InventoryFilters; onChange: (filters: InventoryFilters) => void; shown: number; total: number; hasStockPlanning: boolean;
 }) {
   const set = (patch: Partial<InventoryFilters>) => onChange({ ...filters, ...patch });
   return (
@@ -71,6 +86,7 @@ function InventoryFilterBar({ filters, onChange, shown, total }: {
         <option value="out">Out of stock</option>
         <option value="low">Low stock (1–{LOW_STOCK_THRESHOLD})</option>
         <option value="in">In stock</option>
+        {hasStockPlanning && <option value="reorder">Needs reorder</option>}
       </Select>
       <Select aria-label="Filter by tracking" value={filters.tracking} className="h-8 w-36 py-1 text-xs"
         onChange={(e) => set({ tracking: e.target.value as InventoryFilters['tracking'] })}>
@@ -101,15 +117,17 @@ function InventoryStoreView({
   focusVariant,
   openProductSettings,
   clearFocus,
+  stockPlanning,
 }: VariantLinks & {
   integration: Integration;
   accountSelector?: React.ReactNode;
   otherStores: boolean;
+  stockPlanning?: StockPlanning;
 }) {
   const connected = integration.connectionStatus === 'connected';
 
   const [filters, setFilters] = useState(NO_INVENTORY_FILTERS);
-  const [sort, setSort] = useState<InventorySort>(null);
+  const [selectedSort, setSort] = useState<InventorySort>(null);
   const [extraItems, setExtraItems] = useState<ShopifyInventoryItem[]>([]);
   const [currentCursor, setCurrentCursor] = useState<string | null | undefined>(undefined);
   const [moreLoading, setMoreLoading] = useState(false);
@@ -157,17 +175,26 @@ function InventoryStoreView({
 
   const baseItems = data?.shopifyInventory?.items ?? [];
   const rawItems = [...baseItems, ...extraItems];
+  const rows: InventoryRow[] = stockPlanning ? joinInventoryRunway(rawItems, stockPlanning.runway, stockPlanning.today) : rawItems;
+  const defaultSort = defaultInventorySort(rows);
+  const sort = selectedSort ?? defaultSort;
+  const activeFilters = stockPlanning?.reorderOnly ? { ...filters, stock: 'reorder' as const } : filters;
+  const summary = stockPlanning && defaultSort && summarizeStockPlans(
+    rows.map((row) => row.stockPlan), stockPlanning.today,
+  );
 
   // A variant opened from Product settings replaces the filters; changing a filter shows the full list again.
   const items = focusVariant
-    ? rawItems.filter((item) => item.variantId === focusVariant)
-    : sortInventory(filterInventory(rawItems, filters), sort);
+    ? rows.filter((item) => item.variantId === focusVariant)
+    : sortInventory(filterInventory(rows, activeFilters), sort);
   const changeFilters = (next: InventoryFilters) => {
-    setFilters(next);
-    if (focusVariant) clearFocus?.();
+    const reorderOnly = next.stock === 'reorder';
+    setFilters(reorderOnly ? { ...next, stock: 'all' } : next);
+    if (stockPlanning && stockPlanning.reorderOnly !== reorderOnly) stockPlanning.setReorderOnly(reorderOnly);
+    else if (focusVariant) clearFocus?.();
   };
   const head = { sort, onSort: setSort };
-  const columns = openProductSettings ? 5 : 4;
+  const columns = 4 + (stockPlanning ? 6 : 0) + (openProductSettings ? 1 : 0);
 
   const loadMoreButton = (
     <Button variant="outline" size="sm" onClick={handleLoadMore} disabled={loading || moreLoading}>
@@ -183,7 +210,8 @@ function InventoryStoreView({
           <div className="flex flex-wrap items-center gap-2">{accountSelector}</div>
 
           {connected && (
-            <InventoryFilterBar filters={filters} onChange={changeFilters} shown={items.length} total={rawItems.length} />
+            <InventoryFilterBar filters={activeFilters} onChange={changeFilters} shown={items.length} total={rawItems.length}
+              hasStockPlanning={!!stockPlanning} />
           )}
         </div>
       )}
@@ -228,14 +256,33 @@ function InventoryStoreView({
         </p>
       ) : (
         <div className="space-y-3">
-          <div className="overflow-y-auto max-h-[500px] rounded-md border">
+          {stockPlanning && (
+            <p className="text-xs text-muted-foreground">
+              {summary ? <>
+                <span className={cn('font-medium text-foreground', summary.needsReorder > 0 && 'text-warning')}>
+                  {summary.needsReorder} {summary.needsReorder === 1 ? 'variant needs' : 'variants need'} reordering
+                </span>
+                {summary.nextStockOut && ` · next stock-out ${formatStockDate(summary.nextStockOut)}`}
+                {nextCursor && ' (loaded variants)'}
+              </> : stockPlanning.loading ? 'Loading stock runway…' : 'Stock runway unavailable for these variants.'}
+            </p>
+          )}
+          <div className="rounded-md border [&>div]:max-h-[500px]">
             <Table className="[&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
               <TableHeader className="sticky top-0 bg-background z-10 shadow-xs">
                 <TableRow>
                   <SortHead label="Product" sortKey="product" {...head} />
                   <SortHead label="SKU" sortKey="sku" {...head} />
-                  <SortHead label="Tracked" sortKey="tracked" {...head} />
+                  <SortHead label="Tracked" sortKey="tracked" className={stockPlanning ? 'hidden xl:table-cell' : undefined} {...head} />
                   <SortHead label="In stock" sortKey="quantity" align="right" {...head} />
+                  {stockPlanning && <>
+                    <SortHead label="Reorder by" sortKey="reorderBy" {...head} />
+                    <SortHead label="Suggested order" sortKey="suggestedOrder" align="right" {...head} />
+                    <SortHead label="Days left" sortKey="daysLeft" align="right" {...head} />
+                    <SortHead label="Stock-out date" sortKey="stockOutDate" {...head} />
+                    <TableHead className="text-right">Sold/day (30d)</TableHead>
+                    <TableHead className="text-right">Lead time</TableHead>
+                  </>}
                   {openProductSettings && <TableHead><span className="sr-only">Links</span></TableHead>}
                 </TableRow>
               </TableHeader>
@@ -247,41 +294,57 @@ function InventoryStoreView({
                     </TableCell>
                   </TableRow>
                 ) : (
-                  items.map((item) => (
-                    <TableRow key={item.variantId} aria-current={item.variantId === focusVariant || undefined}
-                      className={item.variantId === focusVariant ? 'row-flash' : undefined}>
-                      <TableCell className="font-medium">
-                        {item.productTitle}
-                        {item.variantTitle && item.variantTitle !== 'Default Title' && (
-                          <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
-                            {item.variantTitle}
-                          </span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">{item.sku || '—'}</TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {item.tracked ? 'Tracked' : 'Not tracked'}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        {item.quantity === null ? (
-                          <span className="text-muted-foreground">
-                            {item.tracked ? '—' : 'Not tracked'}
-                          </span>
-                        ) : (
-                          <span className={stockClass(item.quantity)}>{item.quantity}</span>
-                        )}
-                      </TableCell>
-                      {openProductSettings && (
-                        <TableCell className="text-right">
-                          <Button variant="link" size="sm" className="h-auto p-0 text-xs"
-                            aria-label={`Cost & lead time for ${itemName(item)}`}
-                            onClick={() => openProductSettings(item.variantId)}>
-                            Cost & lead time
-                          </Button>
+                  items.map((item) => {
+                    const plan = item.stockPlan;
+                    return (
+                      <TableRow key={item.variantId} aria-current={item.variantId === focusVariant || undefined}
+                        className={item.variantId === focusVariant ? 'row-flash' : undefined}>
+                        <TableCell className={cn('font-medium', stockPlanning && 'min-w-36')}>
+                          {item.productTitle}
+                          {item.variantTitle && item.variantTitle !== 'Default Title' && (
+                            <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
+                              {item.variantTitle}
+                            </span>
+                          )}
+                          {plan?.belowLeadTime && (
+                            <Badge variant="outline" className="mt-1 flex w-fit whitespace-normal text-warning">Runs out before reorder</Badge>
+                          )}
                         </TableCell>
-                      )}
-                    </TableRow>
-                  ))
+                        <TableCell className="text-xs text-muted-foreground">{item.sku || '—'}</TableCell>
+                        <TableCell className={cn('text-xs text-muted-foreground', stockPlanning && 'hidden xl:table-cell')}>
+                          {item.tracked ? 'Tracked' : 'Not tracked'}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {item.quantity === null ? (
+                            <span className="text-muted-foreground">
+                              {item.tracked ? '—' : 'Not tracked'}
+                            </span>
+                          ) : (
+                            <span className={stockClass(item.quantity)}>{item.quantity}</span>
+                          )}
+                        </TableCell>
+                        {stockPlanning && <>
+                          <TableCell className={cn('whitespace-nowrap', plan?.reorderNow && 'font-semibold text-destructive')}>
+                            {plan?.reorderNow ? 'Now' : formatStockDate(plan?.reorderBy)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">{plan?.suggestedOrder == null ? '—' : formatUnits.format(plan.suggestedOrder)}</TableCell>
+                          <TableCell className="text-right tabular-nums">{plan?.daysLeft == null ? '—' : formatRate.format(plan.daysLeft)}</TableCell>
+                          <TableCell className="whitespace-nowrap">{formatStockDate(plan?.stockOutDate)}</TableCell>
+                          <TableCell className="text-right tabular-nums">{plan?.velocity30 == null ? '—' : formatRate.format(plan.velocity30)}</TableCell>
+                          <TableCell className="whitespace-nowrap text-right tabular-nums">{plan ? `${plan.leadTimeDays} days` : '—'}</TableCell>
+                        </>}
+                        {openProductSettings && (
+                          <TableCell className="text-right">
+                            <Button variant="link" size="sm" className="h-auto p-0 text-xs"
+                              aria-label={`Cost & lead time for ${itemName(item)}`}
+                              onClick={() => openProductSettings(item.variantId)}>
+                              Cost & lead time
+                            </Button>
+                          </TableCell>
+                        )}
+                      </TableRow>
+                    );
+                  })
                 )}
               </TableBody>
             </Table>
@@ -302,11 +365,9 @@ function InventoryStoreView({
 }
 
 /**
- * InventoryTab: Live Shopify stock per store.
- * Sortable columns (low stock first by default), stock and tracking filters,
- * search by product or SKU, cursor pagination, and links to Product settings.
+ * Live Shopify stock per store, with reorder planning on the client detail page.
  */
-export function InventoryTab({ integrations, ...links }: VariantLinks & { integrations: Integration[] }) {
+export function InventoryTab({ integrations, ...props }: VariantLinks & { integrations: Integration[]; stockPlanning?: StockPlanning }) {
   const shopifyIntegrations = integrations.filter((i) => i.platform === 'shopify');
 
   // Multi-account selection: per-store only, no "All"
@@ -342,7 +403,7 @@ export function InventoryTab({ integrations, ...links }: VariantLinks & { integr
       integration={selectedIntegration}
       accountSelector={accountSelector}
       otherStores={shopifyIntegrations.length > 1}
-      {...links}
+      {...props}
     />
   );
 }
