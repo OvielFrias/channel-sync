@@ -95,6 +95,12 @@ enum ExpenseType {
   PER_ORDER_PERCENT
 }
 
+enum ExpenseCategory {
+  SHIPPING_AND_FULFILMENT
+  PAYMENT_FEES
+  OTHER
+}
+
 enum NotificationSeverity {
   INFO
   WARNING
@@ -167,6 +173,7 @@ type ClientExpense {
   clientId: ID!
   name: String!
   type: ExpenseType!
+  category: ExpenseCategory!
   amount: String!
   startDate: String!
   endDate: String
@@ -211,6 +218,71 @@ type BusinessHealthStockRunway {
   belowLeadTime: Boolean!
 }
 
+type BusinessHealthProfitTotals {
+  netSales: String!
+  cogs: String!
+  shippingAndFulfilment: String!
+  paymentFees: String!
+  otherExpenses: String!
+  contributionBeforeAds: String!
+  adSpend: String
+  contributionAfterAds: String
+  fixedCosts: String!
+  netProfit: String
+}
+
+type BusinessHealthProfitAverages {
+  netSales: String
+  cogs: String
+  shippingAndFulfilment: String
+  paymentFees: String
+  otherExpenses: String
+  contributionBeforeAds: String
+  adSpend: String
+  contributionAfterAds: String
+  fixedCosts: String
+  netProfit: String
+}
+
+type BusinessHealthProfitDay {
+  day: String!
+  orderCount: Int!
+  amounts: BusinessHealthProfitTotals!
+}
+
+type BusinessHealthProductProfit {
+  productId: ID
+  units: Int!
+  netSales: String!
+  cogs: String!
+  contributionBeforeAds: String!
+  costCoverage: String
+}
+
+type BusinessHealthUnallocatedProfit {
+  netSales: String!
+  contributionBeforeAds: String!
+}
+
+type BusinessHealthProfitPerOrder {
+  orderCount: Int!
+  totals: BusinessHealthProfitTotals!
+  perOrder: BusinessHealthProfitAverages!
+  daily: [BusinessHealthProfitDay!]!
+  products: [BusinessHealthProductProfit!]!
+  unallocated: BusinessHealthUnallocatedProfit!
+}
+
+type BusinessHealthCac {
+  newCustomers: Int
+  guestOrdersExcluded: Int!
+  actualNewCustomerCac: String
+  maxAffordableCac: String
+  cohortSize: Int
+  isFirstOrderFloor: Boolean
+  reason: String
+}
+
 type ClientBusinessHealth {
   clientId: ID!
   from: String!
@@ -233,6 +305,8 @@ type ClientBusinessHealth {
   isEstimate: Boolean!
   belowBreakEven: Boolean!
   fixedExpenses: String
+  profitPerOrder: BusinessHealthProfitPerOrder
+  cac(paybackDays: Int! = 90): BusinessHealthCac
 }
 
 enum BusinessHealthAlertType {
@@ -273,6 +347,7 @@ type ClientBusinessDefaults {
 input ClientExpenseInput {
   name: String!
   type: ExpenseType!
+  category: ExpenseCategory
   amount: String!
   startDate: String!
   endDate: String

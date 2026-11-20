@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { after, test } from 'node:test';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,6 +10,7 @@ const folder = process.env.CHANNELSYNC_TEST_DIR;
 if (!folder) throw new Error('Use npm test for an isolated database');
 process.env.DATABASE_URL = 'file:' + path.join(folder, 'business-health.db').replaceAll('\\', '/');
 process.env.JWT_SECRET = 'test-only-secret-not-for-production';
+process.env.CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
 const sql = createClient({ url: process.env.DATABASE_URL, intMode: 'bigint' });
 for (const migration of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort()) {
   await sql.executeMultiple(await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
@@ -453,8 +455,6 @@ test('only client managers can change Business Health rule settings', async () =
 });
 
 test('live reads and scheduled alerts share reporting days, thresholds and recovery', async (t) => {
-  const { randomBytes } = await import('node:crypto');
-  process.env.CREDENTIAL_ENCRYPTION_KEY = randomBytes(32).toString('base64');
   const { encryptSecret } = await import('../src/services/secret-box.js');
   const { fetchClientBusinessHealth, readClientBusinessHealth, closedBusinessHealthRange } = await import('../src/services/client-business-health.js');
   const { addDays } = await import('../src/services/shopify-daily.js');
@@ -471,10 +471,32 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
   await prisma.shopifyCredential.create({ data: { integrationId: 'health-shop', encryptedAccessToken: encryptSecret('test-token') } });
   const variantId = 'gid://shopify/ProductVariant/42';
   const productId = 'gid://shopify/Product/12';
+  await prisma.shopifyOrderSync.create({ data: {
+    integrationId: 'health-shop', readAllOrdersGranted: false, backfillComplete: true, historyComplete: false,
+    lastSyncCursor: now, oldestOrderAt: new Date('2026-11-17T06:00:00Z'),
+  } });
+  for (const [id, at, quantity, subtotal] of [
+    ['prior-local-day', '2026-11-17T06:00:00Z', 40, '250'],
+    ['open-day', '2026-11-18T07:05:00Z', 300, '1700'],
+  ] as const) {
+    await prisma.shopifyOrder.create({ data: {
+      id, shopifyId: id, integrationId: 'health-shop', currency: 'USD', test: false,
+      createdAt: new Date(at), processedAt: new Date(at), shopifyUpdatedAt: new Date(at),
+      lines: { create: {
+        id: id + '-line', shopifyId: id + '-line', variantId, productId, quantity, discountedSubtotal: subtotal,
+        isGiftCard: false, unitCost: '3', costSource: 'shopify_at_sync',
+      } },
+    } });
+  }
+  await prisma.shopifyRefund.create({ data: {
+    shopifyId: 'prior-local-day-refund', orderId: 'prior-local-day', processedAt: new Date('2026-11-18T06:00:00Z'),
+    standaloneAmount: '0', shippingAmount: '0', taxAmount: '0',
+    lines: { create: { sourceKey: 'line', orderLineId: 'prior-local-day-line', quantity: 10, subtotal: '50' } },
+  } });
   await prisma.productSetting.create({ data: { clientId: client.id, productKey: variantId, fallbackUnitCost: '4', leadTimeDays: 9 } });
   await prisma.clientExpense.create({ data: {
     clientId: client.id, name: 'Order handling', type: 'PER_ORDER_FLAT', amount: '10',
-    startDate: '2026-11-17', endDate: '2026-11-17',
+    startDate: '2026-11-16', endDate: '2026-11-16',
   } });
   const metric = { integrationId: 'health-meta', granularity: 'day', scale: 2, unit: 'money', currency: 'USD', isMock: false };
   const range = closedBusinessHealthRange(client, now, 30);
@@ -501,29 +523,15 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
   globalThis.fetch = async (input, init) => {
     assert.match(String(input), /^https:\/\/health-store\.myshopify\.com\//);
     const { query } = JSON.parse(String(init?.body)) as { query: string };
+    assert.match(query, /BusinessHealthInventory/);
     if (shopifyUnavailable) return new Response('Unavailable', { status: 503 });
-    if (query.includes('BusinessHealthInventory')) {
-      return Response.json({ data: { productVariants: {
-        pageInfo: noNext,
-        nodes: [{
-          id: variantId, title: 'Default Title', sku: '42', inventoryQuantity: quantity,
-          product: { id: productId, title: 'Coat' }, inventoryItem: { tracked: true, unitCost: shopifyCost == null ? null : { amount: shopifyCost } },
-        }],
-      } } });
-    }
-    assert.match(query, /BusinessHealthOrders/);
-    return Response.json({ data: {
-      shop: { currencyCode: 'USD' }, orders: { pageInfo: noNext, nodes: [
-        { id: 'prior-local-day', createdAt: '2026-11-18T06:00:00Z', cancelledAt: null, test: false, lineItems: {
-          pageInfo: noNext, nodes: [{ currentQuantity: 30, isGiftCard: false, variant: { id: variantId },
-            priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: '200', currencyCode: 'USD' } } }],
-        } },
-        { id: 'open-day', createdAt: '2026-11-18T07:05:00Z', cancelledAt: null, test: false, lineItems: {
-          pageInfo: noNext, nodes: [{ currentQuantity: 300, isGiftCard: false, variant: { id: variantId },
-            priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: '1700', currencyCode: 'USD' } } }],
-        } },
-      ] },
-    } });
+    return Response.json({ data: { productVariants: {
+      pageInfo: noNext,
+      nodes: [{
+        id: variantId, title: 'Default Title', sku: '42', inventoryQuantity: quantity,
+        product: { id: productId, title: 'Coat' }, inventoryItem: { tracked: true, unitCost: shopifyCost == null ? null : { amount: shopifyCost } },
+      }],
+    } } });
   };
 
   const health = await fetchClientBusinessHealth(client, { ...range, to: '2026-11-18' }, now);
@@ -531,8 +539,8 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
   assert.equal(health.breakEvenRoas, '2');
   assert.equal(health.actualMetaRoas, '1');
   assert.equal(health.belowBreakEven, true);
-  assert.equal(health.stockRunway[0].daysLeft, 4);
-  assert.equal(health.stockRunway[0].stockOutDate, '2026-11-22');
+  assert.equal(health.stockRunway[0].daysLeft, 3);
+  assert.equal(health.stockRunway[0].stockOutDate, '2026-11-21');
   assert.equal(health.stockRunway[0].belowLeadTime, true);
   assert.equal((await fetchClientBusinessHealth(client, { ...range, from: '2026-08-20' }, now)).marginStatus, 'HISTORY_UNAVAILABLE');
   await t.test('shows standalone Meta ROAS for a complete range outside Shopify order access', async () => {
@@ -550,14 +558,26 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
     assert.equal(health.belowBreakEven, false);
   });
   shopifyCost = null;
+  const frozenCost = await fetchClientBusinessHealth(client, range, now);
+  assert.equal(frozenCost.breakEvenRoas, '2');
+  assert.equal(frozenCost.isEstimate, false);
+  const line = { id: 'prior-local-day-line' };
+  await prisma.shopifyOrderLine.update({ where: line, data: { unitCost: null, costSource: 'none' } });
   const withFallback = await fetchClientBusinessHealth(client, range, now);
-  assert.equal(withFallback.breakEvenRoas, '2.857142857142857142857142857142857142857');
+  assert.equal(withFallback.breakEvenRoas, '6.666666666666666666666666666666666666667');
   assert.equal(withFallback.isEstimate, false);
+  await prisma.shopifyOrderLine.update({ where: line, data: { unitCost: '3', costSource: 'shopify_at_sync' } });
   shopifyCost = '3';
 
   const check = () => checkBusinessHealthAlerts(now, [client.id]);
   const open = () => prisma.notification.findMany({ where: { clientId: client.id, resolvedAt: null }, orderBy: { metricKey: 'asc' } });
   await Promise.all([check(), check()]);
+  const snapshot = await readClientBusinessHealth(client, range, now);
+  assert.ok(snapshot.computedAt);
+  assert.equal(snapshot.breakEvenRoas, '2');
+  assert.deepEqual(snapshot.profitPerOrder?.daily.slice(-2).map(({ amounts }) => [amounts.netSales, amounts.cogs]), [
+    ['250.00', '120.00'], ['-50.00', '-30.00'],
+  ]);
   const initial = await open();
   assert.deepEqual(initial.map(row => row.metricKey), ['break_even_roas', 'stock_runway']);
   assert.equal((await check()).opened, 0);
@@ -567,7 +587,7 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
   assert.equal((await open()).length, 2);
   shopifyUnavailable = false;
 
-  quantity = 9;
+  quantity = 12;
   await prisma.metric.update({ where: { id: 'health-revenue' }, data: { valueScaled: 5000n } });
   assert.equal((await check()).resolved, 2);
   assert.deepEqual(await open(), []);
@@ -611,15 +631,240 @@ test('live reads and scheduled alerts share reporting days, thresholds and recov
       const fortnight = { from: addDays(range.to, -13), to: range.to };
       const [first, , retry] = await Promise.all([week, fortnight, week].map(selected => readClientBusinessHealth(client, selected, now)));
       assert.deepEqual(first, retry);
-      assert.equal(calls, 4);
+      assert.equal(calls, 2);
       assert.equal(peak, 1);
       await readClientBusinessHealth(client, fortnight, now);
-      assert.equal(calls, 4);
+      assert.equal(calls, 2);
       cacheNow += 3 * 60_000;
       await readClientBusinessHealth(client, fortnight, now);
-      assert.equal(calls, 6);
+      assert.equal(calls, 3);
     } finally {
       globalThis.fetch = providerFetch;
     }
   });
+});
+
+const detailedHealthQuery = `query($clientId: ID!, $from: String!, $to: String!) {
+  clientBusinessHealth(clientId: $clientId, from: $from, to: $to) {
+    marginStatus costCoverage isEstimate breakEvenRoas actualMetaRoas
+    profitPerOrder {
+      orderCount
+      totals { netSales cogs shippingAndFulfilment paymentFees contributionBeforeAds adSpend contributionAfterAds }
+      perOrder { netSales cogs fixedCosts netProfit }
+      daily { day orderCount amounts { netSales cogs } }
+      products { productId units netSales cogs contributionBeforeAds costCoverage }
+      unallocated { netSales contributionBeforeAds }
+    }
+    cac { newCustomers guestOrdersExcluded actualNewCustomerCac maxAffordableCac cohortSize isFirstOrderFloor reason }
+  }
+}`;
+
+async function addHealthStore(id: string, reportingTimezone = 'UTC') {
+  await prisma.client.create({ data: { id, organizationId: 'org-a', name: id, reportingTimezone } });
+  await prisma.clientMembership.create({ data: { userId: 'analyst-a', clientId: id } });
+  await prisma.integration.create({ data: {
+    id, clientId: id, platform: 'shopify', sourceAccountId: id + '.myshopify.com', sourceTimezone: reportingTimezone, currency: 'USD',
+    shopifyCredential: { create: { encryptedAccessToken: 'test-only', grantedScopes: 'read_all_orders' } },
+    shopifyOrderSync: { create: {
+      backfillComplete: true, readAllOrdersGranted: true, historyComplete: true,
+      lastSyncCursor: new Date(), oldestOrderAt: new Date('2025-01-01T12:00:00Z'),
+    } },
+  } });
+}
+
+function addHealthOrder(integrationId: string, id: string, instant: string, customerId: string | null,
+  lines: { product: string; subtotal: string; cost: string | null; quantity?: number; giftCard?: boolean }[],
+  flags: { test?: boolean; cancelled?: boolean } = {},
+) {
+  const at = new Date(instant);
+  return prisma.shopifyOrder.create({ data: {
+    id, integrationId, shopifyId: id, customerId, currency: 'USD',
+    createdAt: at, processedAt: at, shopifyUpdatedAt: at,
+    test: flags.test ?? false, cancelledAt: flags.cancelled ? at : null,
+    lines: { create: lines.map(({ product, subtotal, cost, quantity, giftCard }) => ({
+      id: id + '-' + product, shopifyId: id + '-' + product, productId: product, variantId: product + '-variant',
+      discountedSubtotal: subtotal, unitCost: cost, quantity: quantity ?? 1, isGiftCard: giftCard ?? false,
+      costSource: cost === null ? 'none' : 'shopify_at_sync',
+    })) },
+  } });
+}
+
+test('profit and CAC respect client access and book a DST-boundary refund in its later reporting period', async t => {
+  const clientId = 'denver-profit';
+  await addHealthStore(clientId, 'America/Denver');
+  // March 8 in Denver is only 23 hours long. These two events are one second into consecutive local days.
+  await addHealthOrder(clientId, 'dst-sale', '2026-03-08T07:00:01Z', 'dst-customer', [
+    { product: 'mug', subtotal: '80', quantity: 2, cost: '20' },
+    { product: 'pouch', subtotal: '20', cost: null },
+    { product: 'gift-card', subtotal: '150', cost: null, giftCard: true },
+  ]);
+  const prior = [{ product: 'mug', subtotal: '75', cost: '20' }];
+  await addHealthOrder(clientId, 'dst-prior-day', '2026-03-08T06:59:59Z', null, prior);
+  await addHealthOrder(clientId, 'dst-test', '2026-03-08T07:01:00Z', 'dst-customer', prior, { test: true });
+  await addHealthOrder(clientId, 'dst-cancelled', '2026-03-08T07:02:00Z', 'dst-customer', prior, { cancelled: true });
+  await prisma.shopifyRefund.create({ data: {
+    shopifyId: 'dst-refund', orderId: 'dst-sale', processedAt: new Date('2026-03-09T06:00:01Z'),
+    standaloneAmount: '10', shippingAmount: '3', taxAmount: '5',
+    lines: { create: { sourceKey: 'mug', orderLineId: 'dst-sale-mug', quantity: 1, subtotal: '40' } },
+  } });
+  for (const [type, category, amount] of [
+    ['PER_ORDER_FLAT', 'SHIPPING_AND_FULFILMENT', '5'], ['PER_ORDER_PERCENT', 'PAYMENT_FEES', '10'],
+  ] as const) {
+    const result = await request(`mutation($clientId: ID!, $input: ClientExpenseInput!) {
+      addClientExpense(clientId: $clientId, input: $input) { category }
+    }`, 'owner-a', { clientId, input: { type, category, amount, name: category, startDate: '2026-03-08' } });
+    allowed(result);
+    assert.deepEqual(result.data?.addClientExpense, { category });
+  }
+  const integrationId = clientId + '-meta';
+  await prisma.integration.create({ data: {
+    id: integrationId, clientId, platform: 'meta_ads', sourceAccountId: 'act_456', currency: 'USD', sourceTimezone: 'America/Denver',
+  } });
+  const { ATTRIBUTION_KEY } = await import('../src/services/meta-metric-mapping.js');
+  for (const [day, spend] of [['2026-03-08', 1500n], ['2026-03-09', 500n]] as const) {
+    const metric = { integrationId, sourceKey: 'day:' + day, periodStart: new Date(day), currency: 'USD',
+      granularity: 'day', scale: 2, unit: 'money', isMock: false };
+    await prisma.metric.createMany({ data: [
+      { ...metric, metricKey: 'ad_spend', attributionKey: 'none', valueScaled: spend },
+      { ...metric, metricKey: 'conversion_value', attributionKey: ATTRIBUTION_KEY, valueScaled: spend * 2n },
+    ] });
+  }
+
+  const provider = globalThis.fetch;
+  t.after(() => { globalThis.fetch = provider; });
+  let inventoryCalls = 0;
+  globalThis.fetch = async (_input, init) => {
+    assert.match(String(init?.body), /BusinessHealthInventory/);
+    inventoryCalls++;
+    return Response.json({ data: { productVariants: { pageInfo: { hasNextPage: false }, nodes: [] } } });
+  };
+  // The tests use stored money, so stub the inventory credential independently of order history.
+  const { encryptSecret } = await import('../src/services/secret-box.js');
+  await prisma.shopifyCredential.update({ where: { integrationId: clientId }, data: { encryptedAccessToken: encryptSecret('test-token') } });
+
+  const args = { clientId, from: '2026-03-08', to: '2026-03-09' };
+  denied(await request(detailedHealthQuery, 'outsider', args));
+  assert.equal(inventoryCalls, 0);
+  const result = await request(detailedHealthQuery, 'analyst-a', args);
+  allowed(result);
+  const health = result.data!.clientBusinessHealth as Record<string, unknown>;
+  assert.equal(health.marginStatus, 'READY');
+  assert.equal(health.costCoverage, '80');
+  assert.equal(health.isEstimate, true);
+  assert.equal(health.breakEvenRoas, '2.5');
+  assert.equal(health.actualMetaRoas, '2');
+  assert.deepEqual(health.profitPerOrder, {
+    orderCount: 1,
+    totals: { netSales: '50.00', cogs: '20.00', shippingAndFulfilment: '5.00', paymentFees: '5.00',
+      contributionBeforeAds: '20.00', adSpend: '20.00', contributionAfterAds: '0.00' },
+    perOrder: { netSales: '50.00', cogs: '20.00', fixedCosts: null, netProfit: null },
+    daily: [
+      { day: '2026-03-08', orderCount: 1, amounts: { netSales: '100.00', cogs: '40.00' } },
+      { day: '2026-03-09', orderCount: 0, amounts: { netSales: '-50.00', cogs: '-20.00' } },
+    ],
+    products: [
+      { productId: 'mug', units: 2, netSales: '40.00', cogs: '20.00', contributionBeforeAds: '12.00', costCoverage: '100' },
+      { productId: 'pouch', units: 1, netSales: '20.00', cogs: '0.00', contributionBeforeAds: '17.00', costCoverage: '0' },
+    ],
+    unallocated: { netSales: '-10.00', contributionBeforeAds: '-9.00' },
+  });
+  assert.deepEqual(health.cac, {
+    newCustomers: 1, guestOrdersExcluded: 0, actualNewCustomerCac: '20.00', maxAffordableCac: '20.00',
+    cohortSize: 1, isFirstOrderFloor: true, reason: null,
+  });
+
+  const refundOnly = await request(detailedHealthQuery, 'analyst-a', { ...args, from: args.to });
+  allowed(refundOnly);
+  const refund = refundOnly.data!.clientBusinessHealth as typeof health;
+  assert.equal(refund.breakEvenRoas, null);
+  assert.equal(refund.costCoverage, null);
+  assert.deepEqual((refund.profitPerOrder as Record<string, unknown>).perOrder, {
+    netSales: null, cogs: null, fixedCosts: null, netProfit: null,
+  });
+  assert.deepEqual((refund.profitPerOrder as Record<string, unknown>).totals, {
+    netSales: '-50.00', cogs: '-20.00', shippingAndFulfilment: '0.00', paymentFees: '-5.00',
+    contributionBeforeAds: '-25.00', adSpend: '5.00', contributionAfterAds: '-30.00',
+  });
+  await prisma.metric.deleteMany({ where: { integrationId, sourceKey: 'day:2026-03-08', metricKey: 'conversion_value' } });
+  const saleOnly = await request(detailedHealthQuery, 'analyst-a', { ...args, to: args.from });
+  allowed(saleOnly);
+  const sale = saleOnly.data!.clientBusinessHealth as {
+    actualMetaRoas: string | null;
+    profitPerOrder: { totals: { adSpend: string } };
+    cac: { actualNewCustomerCac: string; maxAffordableCac: string };
+  };
+  assert.equal(sale.actualMetaRoas, null);
+  assert.equal(sale.profitPerOrder.totals.adSpend, '15.00');
+  assert.equal(sale.cac.actualNewCustomerCac, '15.00');
+  assert.equal(sale.cac.maxAffordableCac, '45.00');
+
+  await prisma.integration.update({ where: { id: integrationId }, data: { currency: 'CAD' } });
+  const mixed = await request(detailedHealthQuery, 'analyst-a', { ...args, from: '2026-03-07' });
+  allowed(mixed);
+  const crossCurrency = mixed.data!.clientBusinessHealth as typeof sale;
+  assert.equal(crossCurrency.profitPerOrder.totals.adSpend, null);
+  assert.equal(crossCurrency.cac.actualNewCustomerCac, null);
+  assert.equal(crossCurrency.cac.maxAffordableCac, '20.00');
+  assert.equal(await prisma.businessHealthSnapshot.count({ where: { clientId } }), 0);
+});
+
+test('GraphQL payback aliases use their own windows and default to 90 days', async () => {
+  const clientId = 'payback-health';
+  await addHealthStore(clientId);
+  for (let i = 0; i < 30; i++) {
+    await addHealthOrder(clientId, 'first-' + i, '2026-01-01T12:00:00Z', 'customer-' + i,
+      [{ product: 'mug', subtotal: '60', cost: '20' }]);
+    await addHealthOrder(clientId, 'repeat-' + i, '2026-02-01T12:00:00Z', 'customer-' + i,
+      [{ product: 'mug', subtotal: '50', cost: '20' }]);
+  }
+  // A first day earlier than the bounded activity query must disqualify a later order.
+  await addHealthOrder(clientId, 'long-ago', '2025-01-01T12:00:00Z', 'returning', [{ product: 'mug', subtotal: '60', cost: '20' }]);
+  await addHealthOrder(clientId, 'still-returning', '2026-04-01T12:00:00Z', 'returning', [{ product: 'mug', subtotal: '60', cost: '20' }]);
+  const args = { clientId, from: '2026-04-01', to: '2026-04-01' };
+  const fields = 'newCustomers maxAffordableCac isFirstOrderFloor cohortSize';
+  const query = `query($clientId: ID!, $from: String!, $to: String!, $payback: Int!){
+    clientBusinessHealth(clientId: $clientId, from: $from, to: $to) {
+      standard: cac { ${fields} }
+      selected: cac(paybackDays: $payback) { ${fields} }
+    }
+  }`;
+  const result = await request(query, 'analyst-a', { ...args, payback: 30 });
+  allowed(result);
+  assert.deepEqual(result.data?.clientBusinessHealth, {
+    standard: { newCustomers: 0, maxAffordableCac: '70.00', cohortSize: 30, isFirstOrderFloor: false },
+    selected: { newCustomers: 0, maxAffordableCac: '40.00', cohortSize: 30, isFirstOrderFloor: false },
+  });
+  denied(await request(query, 'analyst-a', { ...args, payback: 31 }), 'BAD_USER_INPUT');
+});
+
+test('GraphQL reports unavailable CAC separately from recent margin and requires completed backfill', async () => {
+  const clientId = 'incomplete-health';
+  await addHealthStore(clientId);
+  await prisma.shopifyCredential.update({ where: { integrationId: clientId }, data: { grantedScopes: 'read_orders' } });
+  const state = { where: { integrationId: clientId } };
+  await prisma.shopifyOrderSync.update({ ...state, data: { readAllOrdersGranted: false, historyComplete: false } });
+  const { addDays, storeDate } = await import('../src/services/shopify-daily.js');
+  const recent = addDays(storeDate(Date.now(), 'UTC'), -2);
+  await addHealthOrder(clientId, 'recent-guest', recent + 'T12:00:00Z', null, [{ product: 'mug', subtotal: '60', cost: '20' }]);
+  const result = await request(detailedHealthQuery, 'analyst-a', { clientId, from: recent, to: recent });
+  allowed(result);
+  const health = result.data!.clientBusinessHealth as Record<string, unknown>;
+  assert.equal(health.marginStatus, 'READY');
+  assert.equal(health.breakEvenRoas, '1.5');
+  assert.deepEqual(health.cac, {
+    newCustomers: null, guestOrdersExcluded: 1, actualNewCustomerCac: null, maxAffordableCac: null,
+    cohortSize: null, isFirstOrderFloor: null, reason: 'history_unavailable',
+  });
+
+  const old = addDays(recent, -90);
+  const outOfScope = await request(detailedHealthQuery, 'analyst-a', { clientId, from: old, to: old });
+  allowed(outOfScope);
+  const unavailable = outOfScope.data!.clientBusinessHealth as Record<string, unknown>;
+  assert.equal(unavailable.marginStatus, 'HISTORY_UNAVAILABLE');
+  assert.equal(unavailable.profitPerOrder, null);
+
+  await prisma.shopifyOrderSync.update({ ...state, data: { backfillComplete: false } });
+  const noBackfill = await request(detailedHealthQuery, 'analyst-a', { clientId, from: addDays(recent, -1), to: recent });
+  allowed(noBackfill);
+  assert.equal((noBackfill.data!.clientBusinessHealth as Record<string, unknown>).marginStatus, 'HISTORY_UNAVAILABLE');
 });

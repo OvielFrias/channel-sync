@@ -1,3 +1,4 @@
+import type { ExpenseCategory } from '../generated/client.js';
 import type { Context } from './context.js';
 import {
   actor,
@@ -10,7 +11,8 @@ import {
 } from './access.js';
 import { prisma } from './prisma.js';
 import { businessHealthRuleTypes } from './services/business-health-alerts.js';
-import { invalidateBusinessHealthReads, readClientBusinessHealth } from './services/client-business-health.js';
+import { invalidateBusinessHealthReads, readBusinessHealthCac, readClientBusinessHealth } from './services/client-business-health.js';
+import { paybackWindows } from './services/business-health-profit.js';
 import { validateOverviewDates } from './services/client-overview.js';
 
 const expenseTypes = ['FIXED_MONTHLY', 'PER_ORDER_FLAT', 'PER_ORDER_PERCENT'] as const;
@@ -98,7 +100,7 @@ export const businessHealthQueries = {
   clientBusinessHealth: async (_: unknown, args: { clientId: string; from: string; to: string }, ctx: Context) => {
     const client = await readableClient(ctx, args.clientId);
     validateOverviewDates(args.from, args.to);
-    return readClientBusinessHealth(client, args);
+    return { ...await readClientBusinessHealth(client, args), reportingTimezone: client.reportingTimezone };
   },
   clientBusinessHealthAlertRules: async (_: unknown, args: { clientId: string }, ctx: Context) => {
     await readableClient(ctx, args.clientId);
@@ -138,7 +140,15 @@ export const businessHealthQueries = {
   },
 };
 
-type ExpenseInput = { name: string; type: string; amount: string; startDate: string; endDate?: string | null };
+type HealthParent = Awaited<ReturnType<typeof businessHealthQueries.clientBusinessHealth>>;
+export const businessHealthFields = {
+  cac: (health: HealthParent, { paybackDays }: { paybackDays: number }) => {
+    if (!paybackWindows.some(days => days === paybackDays)) return badInput('paybackDays must be 30, 60, 90, 180, or 365');
+    return readBusinessHealthCac({ id: health.clientId, reportingTimezone: health.reportingTimezone }, health, paybackDays);
+  },
+};
+
+type ExpenseInput = { name: string; type: string; amount: string; startDate: string; endDate?: string | null; category?: ExpenseCategory | null };
 type ProductSettingInput = { productKey: string; leadTimeDays?: number | null; fallbackUnitCost?: string | null };
 type BusinessDefaultsInput = {
   defaultLeadTimeDays?: number | null;
@@ -146,11 +156,12 @@ type BusinessDefaultsInput = {
   currency?: string | null;
 };
 
-function expenseData(input: ExpenseInput) {
+function expenseData(input: ExpenseInput, category = input.category ?? 'OTHER') {
   const type = expenseType(input.type);
   return {
     name: boundedText(input.name, 'name'),
     type,
+    category,
     amount: expenseAmount(input.amount, type),
     ...expenseDates(input.startDate, input.endDate),
   };
@@ -208,8 +219,9 @@ export const businessHealthMutations = {
         where: { id: args.id, client: managedClientScope(user) },
       });
       if (!previous) return forbidden();
-      const data = expenseData(args.input);
+      const data = expenseData(args.input, args.input.category ?? previous.category);
       const terms = [data.name, data.type, data.amount, data.startDate, data.endDate];
+      if (data.category !== 'OTHER') terms.push(data.category);
       const replacement = await db.clientExpenseReplacement.findUnique({
         where: { originalId: previous.id }, include: { successor: true },
       });

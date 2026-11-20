@@ -529,12 +529,19 @@ enum ExpenseType {
   PER_ORDER_PERCENT
 }
 
+enum ExpenseCategory {
+  SHIPPING_AND_FULFILMENT
+  PAYMENT_FEES
+  OTHER
+}
+
 // Dated expense rows; replacing a row closes it rather than deleting history.
 model ClientExpense {
   id        String      @id @default(cuid())
   clientId  String
   name      String
   type      ExpenseType
+  category  ExpenseCategory @default(OTHER)
   // Decimal text, e.g. "12.50". PER_ORDER_PERCENT stores a percent 0..100.
   amount    String
   // YYYY-MM-DD day strings; endDate is inclusive.
@@ -571,6 +578,7 @@ model BusinessHealthSnapshot {
   lowRunwayCount    Int
   belowBreakEven    Boolean
   isEstimate        Boolean
+  formulaVersion    Int      @default(1)
   // Latest computed reads and per-variant units sold. No order rows are stored.
   read              Json
   breakEvenInputs   Json?

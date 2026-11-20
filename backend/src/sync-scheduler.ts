@@ -92,8 +92,10 @@ async function runSync(only?: string[]) {
     await attempt(`shopify ${integration.sourceAccountId} orders`, () => syncShopifyOrdersFor(integration, SYNC_DAYS));
     await attempt(`shopify ${integration.sourceAccountId} daily`, () => syncShopifyDailyMetricsFor(integration, SYNC_DAYS));
   }
+  const failedShopifyOrders = new Set<string>();
   for (const integration of shopify) {
-    await attempt(`shopify ${integration.sourceAccountId} order history`, () => syncShopifyOrderHistory(integration.id));
+    const synced = await attempt(`shopify ${integration.sourceAccountId} order history`, () => syncShopifyOrderHistory(integration.id, reportingNow));
+    if (!synced) failedShopifyOrders.add(integration.id);
   }
   // End the comparison at the earliest last closed day across the client and
   // its accounts. A lagging reporting window becomes eligible when its last
@@ -122,7 +124,7 @@ async function runSync(only?: string[]) {
     const inventoryReads: StoreInventoryReads = new Map();
     await attempt('stock alerts', () => checkStockAlerts(reportingNow, { clientIds, inventoryReads }));
     await attempt('business health alerts', () =>
-      checkBusinessHealthAlerts(reportingNow, clientIds, { inventoryReads, syncedMeta, comparisonRanges }));
+      checkBusinessHealthAlerts(reportingNow, clientIds, { inventoryReads, failedShopifyOrders, syncedMeta, comparisonRanges }));
   }
   console.log(`${only ? 'First sync' : 'Sync'} finished: ${shopify.length} Shopify, ${meta.length} Meta, ${email.length} email integrations, ${failed} failed, ${Date.now() - started}ms`);
 }

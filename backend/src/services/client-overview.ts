@@ -3,7 +3,7 @@ import { prisma } from '../prisma.js';
 import { decimalText } from '../shopify-resolvers.js';
 import { addDays, localMidnightInstant, storeDate } from './shopify-daily.js';
 
-import { isBusinessHealthSnapshotStale } from './client-business-health.js';
+import { BUSINESS_HEALTH_FORMULA_VERSION, isBusinessHealthSnapshotStale } from './client-business-health.js';
 import { emailPlatforms } from './email-platforms.js';
 import { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
 export { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
@@ -917,13 +917,13 @@ export async function fetchBusinessHealthSignals(
     where: { clientId: { in: clients.map(client => client.id) } },
     select: {
       clientId: true, reportingTimezone: true, computedAt: true, runwayAvailable: true,
-      comparisonAvailable: true, lowRunwayCount: true, belowBreakEven: true, isEstimate: true,
+      comparisonAvailable: true, formulaVersion: true, lowRunwayCount: true, belowBreakEven: true, isEstimate: true,
     },
   });
   const byClient = new Map(snapshots.map(snapshot => [snapshot.clientId, snapshot]));
   return clients.map(client => {
     const snapshot = byClient.get(client.id);
-    const stale = snapshot && (snapshot.reportingTimezone !== client.reportingTimezone
+    const stale = snapshot && (snapshot.formulaVersion !== BUSINESS_HEALTH_FORMULA_VERSION || snapshot.reportingTimezone !== client.reportingTimezone
       || isBusinessHealthSnapshotStale(snapshot.computedAt, now));
     const status = (available?: boolean) => stale ? 'STALE' : available ? 'OK' : 'UNAVAILABLE';
     return {
