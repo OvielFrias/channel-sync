@@ -10,6 +10,7 @@ import type {
 } from '@/types';
 
 import type { ClientBusinessHealth, Expense } from './business-health';
+import { reportingToday } from './date-range';
 import {
   BRANDS, CURRENCY, DAY_MS, addDays, brandFor, brandId, cents, dayMs, daysBetween, demoDay, isoDay, metaId, productGid,
   rangeDays, ratio, seededRandom, shopDomain, shopifyId, variantGid, type Brand,
@@ -508,6 +509,7 @@ const LEAD_TIMES: Record<string, number> = { 'Botanical Gift Set': 30, 'Pour-Ove
 
 export function demoBusinessHealth(clientId: string, from: string, to: string, now = Date.now()): ClientBusinessHealth {
   const brand = brandFor(clientId);
+  const today = reportingToday(brand?.timezone ?? 'UTC', new Date(now));
   const actual = brand ? demoClientOverview(clientId, from, to, now)?.totals.metaRoas ?? null : null;
   const breakEven = brand?.breakEven ?? null;
   const prices = new Map(brand?.products.map((product, p) => [productGid(brand, p), product.price]));
@@ -524,7 +526,7 @@ export function demoBusinessHealth(clientId: string, from: string, to: string, n
       ...item, unitCost: index === 1 || index === 2 ? null : (price * (0.24 + random() * 0.08)).toFixed(2),
       fallbackUnitCost: index === 2 ? (price * 0.3).toFixed(2) : null,
       variantLeadTimeDays, velocity30, velocity7: cents(velocity30 * (0.75 + random() * 0.55)), daysLeft,
-      stockOutDate: daysLeft === null ? null : isoDay(now + Math.floor(daysLeft) * DAY_MS),
+      stockOutDate: daysLeft === null ? null : addDays(today, Math.floor(daysLeft)),
       leadTimeDays, belowLeadTime: daysLeft !== null && daysLeft < leadTimeDays,
     };
   }).sort((a, b) => (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity));
