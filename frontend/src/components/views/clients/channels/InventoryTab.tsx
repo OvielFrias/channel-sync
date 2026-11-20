@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { NetworkStatus } from '@apollo/client';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import { useQuery } from '@apollo/client/react';
 import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react';
 import { GET_SHOPIFY_INVENTORY } from '@/lib/graphql';
-import type { StockRunway } from '@/lib/business-health';
 import { cn } from '@/lib/utils';
 import type { Integration, ShopifyInventoryItem, ShopifyInventoryPage } from '@/types';
 import { Badge } from '@/components/ui/badge';
@@ -13,9 +14,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { LOW_STOCK_THRESHOLD, formatConnectionLabel } from './channel-utils';
 import {
-  defaultInventorySort, filterInventory, formatStockDate, hasInventoryFilters, joinInventoryRunway, NO_INVENTORY_FILTERS,
-  sortInventory, summarizeStockPlans,
-  type InventoryFilters, type InventoryRow, type InventorySort, type InventorySortKey,
+  formatStockDate, hasInventoryFilters, NO_INVENTORY_FILTERS,
+  type InventoryFilters, type InventorySort, type InventorySortKey,
 } from './inventory-table';
 import { AccountSelector, ChannelStatusCard, EmptyPlatformPrompt } from './shared';
 
@@ -56,12 +56,6 @@ interface VariantLinks {
 }
 
 interface StockPlanning {
-  today: string;
-  runway: readonly StockRunway[];
-  runwayAvailable: boolean;
-  computedAt?: string | null;
-  loading: boolean;
-  error?: Error;
   reorderOnly: boolean;
   setReorderOnly: (reorderOnly: boolean) => void;
 }
@@ -70,7 +64,7 @@ const formatRate = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const formatUnits = new Intl.NumberFormat('en-US');
 
 function InventoryFilterBar({ filters, onChange, shown, total, hasStockPlanning }: {
-  filters: InventoryFilters; onChange: (filters: InventoryFilters) => void; shown: number | null; total: number; hasStockPlanning: boolean;
+  filters: InventoryFilters; onChange: (filters: InventoryFilters) => void; shown: number | null; total: number | null; hasStockPlanning: boolean;
 }) {
   const set = (patch: Partial<InventoryFilters>) => onChange({ ...filters, ...patch });
   return (
@@ -131,78 +125,80 @@ function InventoryStoreView({
 
   const [filters, setFilters] = useState(NO_INVENTORY_FILTERS);
   const [selectedSort, setSort] = useState<InventorySort>(null);
-  const [extraItems, setExtraItems] = useState<ShopifyInventoryItem[]>([]);
-  const [currentCursor, setCurrentCursor] = useState<string | null | undefined>(undefined);
-  const [moreLoading, setMoreLoading] = useState(false);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [moreError, setMoreError] = useState<string | null>(null);
+  const search = filters.search.trim();
 
-  const { data, loading, error, fetchMore } = useQuery<{
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const activeFilters = stockPlanning?.reorderOnly ? { ...filters, stock: 'reorder' as const } : filters;
+  const variables = {
+    integrationId: integration.id,
+    first: 25,
+    search: focusVariant ? '' : search && debouncedSearch,
+    stock: focusVariant ? 'ALL' : activeFilters.stock.toUpperCase(),
+    tracking: focusVariant ? 'ALL' : activeFilters.tracking.toUpperCase(),
+    sort: selectedSort ?? (stockPlanning ? null : { key: 'default', dir: 'asc' }),
+    variantId: focusVariant ?? null,
+  };
+  const { data, loading, error, fetchMore, networkStatus, observable, refetch } = useQuery<{
     shopifyInventory: ShopifyInventoryPage;
-  }>(GET_SHOPIFY_INVENTORY, {
-    variables: { integrationId: integration.id, first: 25 },
-    skip: !connected,
-  });
+  }>(GET_SHOPIFY_INVENTORY, { variables, skip: !connected, fetchPolicy: 'network-only', refetchWritePolicy: 'overwrite' });
+
+  const page = networkStatus === NetworkStatus.refetch ? undefined : data?.shopifyInventory;
+  const items = page?.items ?? [];
+  const nextCursor = page?.nextCursor;
+  const moreLoading = networkStatus === NetworkStatus.fetchMore;
+  const forecastStatus = !stockPlanning ? null
+    : loading && !page ? 'Loading sales forecast…'
+    : error || (page && !page.runwayAvailable) ? 'Sales forecast unavailable.'
+    : null;
+  const reorderUnavailable = !!forecastStatus && activeFilters.stock === 'reorder' && !focusVariant;
+  const needsReorderCount = page?.needsReorderCount ?? null;
+  const sort = selectedSort ?? (stockPlanning && needsReorderCount !== null ? { key: 'reorderBy', dir: 'asc' } as const : null);
+  const paginationKey = JSON.stringify(variables);
 
   const handleLoadMore = async () => {
-    const cursor =
-      currentCursor !== undefined
-        ? currentCursor
-        : (data?.shopifyInventory?.nextCursor ?? null);
-    if (!cursor) return;
-
-    setMoreLoading(true);
+    if (!nextCursor) return;
+    setMoreError(null);
     try {
-      if (fetchMore) {
-        const res = await fetchMore({
-          variables: {
-            integrationId: integration.id,
-            first: 25,
-            after: cursor,
-          },
-        });
-        if (res.data?.shopifyInventory) {
-          setExtraItems((prev) => [...prev, ...res.data.shopifyInventory.items]);
-          setCurrentCursor(res.data.shopifyInventory.nextCursor);
-        }
+      await fetchMore({
+        variables: { ...variables, after: nextCursor },
+        updateQuery: (previous, { fetchMoreResult }) => {
+          if (JSON.stringify(observable.variables) !== paginationKey || previous?.shopifyInventory?.nextCursor !== nextCursor) {
+            return previous;
+          }
+          const next = fetchMoreResult.shopifyInventory;
+          const byVariant = new Map([...previous.shopifyInventory.items, ...next.items].map(item => [item.variantId, item]));
+          return { shopifyInventory: { ...next, items: [...byVariant.values()] } };
+        },
+      });
+    } catch (error) {
+      if (JSON.stringify(observable.variables) !== paginationKey) return;
+      if (CombinedGraphQLErrors.is(error) && error.errors.some(item => item.extensions?.code === 'INVENTORY_CURSOR_EXPIRED')) {
+        // The live catalogue changed. Start again with its current first page.
+        void refetch().catch(() => {});
+      } else {
+        setMoreError(paginationKey);
       }
-    } catch {
-      // Error in load more
-    } finally {
-      setMoreLoading(false);
     }
   };
 
-  const nextCursor =
-    currentCursor !== undefined
-      ? currentCursor
-      : (data?.shopifyInventory?.nextCursor ?? null);
-
-  const baseItems = data?.shopifyInventory?.items ?? [];
-  const rawItems = [...baseItems, ...extraItems];
-  const forecastStatus = !stockPlanning ? null
-    : stockPlanning.loading && !stockPlanning.error ? 'Loading sales forecast…'
-    : stockPlanning.error || !stockPlanning.runwayAvailable ? 'Sales forecast unavailable.'
-    : null;
-  const rows: InventoryRow[] = stockPlanning && !forecastStatus
-    ? joinInventoryRunway(rawItems, stockPlanning.runway, stockPlanning.today) : rawItems;
-  const defaultSort = defaultInventorySort(rows);
-  const sort = selectedSort ?? defaultSort;
-  const activeFilters = stockPlanning?.reorderOnly ? { ...filters, stock: 'reorder' as const } : filters;
-  const reorderUnavailable = !!forecastStatus && activeFilters.stock === 'reorder' && !focusVariant;
-  const summary = stockPlanning && !error && defaultSort && summarizeStockPlans(
-    rows.map((row) => row.stockPlan), stockPlanning.today,
-  );
-
-  // A variant opened from Product settings replaces the filters; changing a filter shows the full list again.
-  const items = focusVariant
-    ? rows.filter((item) => item.variantId === focusVariant)
-    : sortInventory(filterInventory(rows, activeFilters), sort);
   const changeFilters = (next: InventoryFilters) => {
     const reorderOnly = next.stock === 'reorder';
+    setMoreError(null);
+    if (!next.search.trim()) setDebouncedSearch('');
     setFilters(reorderOnly ? { ...next, stock: 'all' } : next);
     if (stockPlanning && stockPlanning.reorderOnly !== reorderOnly) stockPlanning.setReorderOnly(reorderOnly);
     else if (focusVariant) clearFocus?.();
   };
-  const head = { sort, onSort: setSort };
+  const head = { sort, onSort: (next: InventorySort) => {
+    setMoreError(null);
+    setSort(next);
+  } };
   const columns = 4 + (stockPlanning ? 6 : 0) + (openProductSettings ? 1 : 0);
 
   const loadMoreButton = (
@@ -219,8 +215,9 @@ function InventoryStoreView({
           <div className="flex flex-wrap items-center gap-2">{accountSelector}</div>
 
           {connected && (
-            <InventoryFilterBar filters={activeFilters} onChange={changeFilters} shown={reorderUnavailable ? null : items.length} total={rawItems.length}
-              hasStockPlanning={!!stockPlanning} />
+            <InventoryFilterBar filters={activeFilters} onChange={changeFilters}
+              shown={reorderUnavailable ? null : page?.filteredCount ?? null}
+              total={page?.totalCount ?? null} hasStockPlanning={!!stockPlanning} />
           )}
         </div>
       )}
@@ -228,30 +225,32 @@ function InventoryStoreView({
       {connected && stockPlanning && (
         <div className="space-y-1 text-xs text-muted-foreground">
           {forecastStatus ? <p role="status">{forecastStatus}</p>
-            : summary ? <p>
-              <span className={cn('font-medium text-foreground', summary.needsReorder > 0 && 'text-warning')}>
-                {summary.needsReorder} {summary.needsReorder === 1 ? 'variant needs' : 'variants need'} reordering
+            : needsReorderCount !== null ? <p>
+              <span className={cn('font-medium text-foreground', needsReorderCount > 0 && 'text-warning')}>
+                {needsReorderCount} {needsReorderCount === 1 ? 'variant needs' : 'variants need'} reordering
               </span>
-              {' in this store'}
-              {nextCursor && ' (loaded variants)'}
-              {summary.nextStockOut && ` · next stock-out ${formatStockDate(summary.nextStockOut)}`}
-            </p> : rawItems.length > 0 && <p>Stock runway unavailable for these variants.</p>}
-          {!forecastStatus && stockPlanning.computedAt && (
-            <p>Sales rates as of <time dateTime={stockPlanning.computedAt}>{new Date(stockPlanning.computedAt).toLocaleString()}</time></p>
+              {page?.truncated ? ' in the scanned inventory' : ' in this store'}
+              {page?.nextStockOut && ` · next stock-out ${formatStockDate(page.nextStockOut)}`}
+            </p> : !!page?.totalCount && <p>Stock runway unavailable for these variants.</p>}
+          {!forecastStatus && page?.computedAt && (
+            <p>Sales rates as of <time dateTime={page.computedAt}>{new Date(page.computedAt).toLocaleString()}</time></p>
           )}
         </div>
       )}
 
-      {focusVariant && connected && rawItems.length > 0 && (
+      {connected && page?.truncated && (
+        <p role="status" className="text-sm text-muted-foreground">
+          This store exceeds the inventory scan limit. Counts, search, filters, and sorting cover the first {page.totalCount} variants.
+        </p>
+      )}
+
+      {focusVariant && connected && page && (
         <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
           <span>
             {items.length > 0
               ? 'Showing 1 variant from Product settings.'
-              : nextCursor
-                ? 'That variant is not in the products loaded so far.'
-                : `That variant was not found in this store.${otherStores ? ' It may belong to another store.' : ''}`}
+              : `That variant was not found in ${page.truncated ? 'the scanned inventory' : 'this store'}.${otherStores ? ' It may belong to another store.' : ''}`}
           </span>
-          {items.length === 0 && nextCursor && loadMoreButton}
           <Button variant="ghost" size="sm" onClick={() => clearFocus?.()}>Show all</Button>
         </div>
       )}
@@ -270,13 +269,13 @@ function InventoryStoreView({
         />
       ) : error ? (
         <p className="text-sm text-destructive">{error.message}</p>
-      ) : reorderUnavailable ? null : loading && rawItems.length === 0 ? (
+      ) : reorderUnavailable ? null : loading && !page ? (
         <div className="space-y-2">
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
         </div>
-      ) : rawItems.length === 0 ? (
+      ) : focusVariant && items.length === 0 ? null : page?.totalCount === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
           No products found for this store.
         </p>
@@ -305,7 +304,7 @@ function InventoryStoreView({
                 {items.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={columns} className="py-6 text-center text-sm text-muted-foreground">
-                      {focusVariant ? 'That variant is not loaded.' : 'No matching products found.'}
+                      No matching products found.
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -368,9 +367,7 @@ function InventoryStoreView({
           {nextCursor && (
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
               {loadMoreButton}
-              <span className="text-xs text-muted-foreground">
-                More products are not loaded yet. Sorting and filters cover only the {rawItems.length} loaded variants.
-              </span>
+              {moreError === paginationKey && <span role="alert" className="text-sm text-destructive">Could not load more variants.</span>}
             </div>
           )}
         </div>

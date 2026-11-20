@@ -258,6 +258,18 @@ export interface ShopifyOrder {
   currency: string;
 }
 
+export interface ShopifyInventoryStockPlan {
+  velocity30: number | null;
+  daysLeft: number | null;
+  stockOutDate: string | null;
+  leadTimeDays: number;
+  belowLeadTime: boolean;
+  reorderBy: string | null;
+  reorderNow: boolean;
+  needsReorder: boolean;
+  suggestedOrder: number | null;
+}
+
 export interface ShopifyInventoryItem {
   productId: string;
   productTitle: string;
@@ -266,11 +278,19 @@ export interface ShopifyInventoryItem {
   sku: string | null;
   tracked: boolean;
   quantity: number | null;
+  stockPlan?: ShopifyInventoryStockPlan | null;
 }
 
 export interface ShopifyInventoryPage {
   items: ShopifyInventoryItem[];
   nextCursor: string | null;
+  totalCount: number | null;
+  filteredCount: number | null;
+  needsReorderCount: number | null;
+  nextStockOut: string | null;
+  truncated: boolean | null;
+  runwayAvailable: boolean | null;
+  computedAt: string | null;
 }
 
 export interface ShopifyOrderSync {

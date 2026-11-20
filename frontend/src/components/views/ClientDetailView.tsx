@@ -212,11 +212,9 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   const today = client ? reportingToday(client.reportingTimezone) : to;
   // Presets read closed reporting days (the 30-day one is the nightly snapshot); custom ranges are used as picked.
   const healthRange = range.preset ? closedDateRange(range.preset, today) : { from, to };
-  const inventoryActive = activeTab === 'inventory';
   const businessHealthQuery = useQuery<{ clientBusinessHealth: ClientBusinessHealth }>(GET_CLIENT_BUSINESS_HEALTH, {
-    variables: { clientId, ...(inventoryActive ? closedDateRange('30d', today) : healthRange) },
-    skip: !client || (inventoryActive ? shopifyIntegrations.length === 0
-      : activeTab !== 'business-health' && activeTab !== 'business-settings'),
+    variables: { clientId, ...healthRange },
+    skip: !client || (activeTab !== 'business-health' && activeTab !== 'business-settings'),
     fetchPolicy: 'cache-and-network',
   });
   const businessHealth = businessHealthQuery.data?.clientBusinessHealth;
@@ -392,12 +390,6 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         <TabsContent value="inventory" className="mt-0 flex min-h-0 flex-1 flex-col">
           <InventoryTab integrations={shopifyIntegrations} focusVariant={searchParams.get('variant')}
             stockPlanning={{
-              today,
-              runway: businessHealth?.stockRunway ?? [],
-              runwayAvailable: businessHealth?.runwayAvailable ?? false,
-              computedAt: businessHealth?.computedAt,
-              loading: businessHealthQuery.loading,
-              error: businessHealthQuery.error,
               reorderOnly: searchParams.get('reorder') === '1',
               setReorderOnly: (reorderOnly) => updateSearch({ reorderOnly, variant: null }),
             }}

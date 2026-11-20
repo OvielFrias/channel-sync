@@ -1,5 +1,5 @@
 import { formatConversions } from '@/lib/utils';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -20,6 +20,7 @@ import {
   OrdersTab,
   formatConnectionLabel,
 } from './index';
+import { filterInventory, sortInventory, type InventoryFilters, type InventorySortKey } from './inventory-table';
 
 const mockUseAuth = vi.fn();
 const mockUseQuery = vi.fn();
@@ -28,7 +29,11 @@ const mockNavigate = vi.fn();
 
 interface QueryOptions {
   skip?: boolean;
-  variables?: { integrationId?: string; first?: number; after?: string | null };
+  variables?: {
+    integrationId?: string; first?: number; after?: string | null; search?: string; variantId?: string;
+    stock?: Uppercase<InventoryFilters['stock']>; tracking?: Uppercase<InventoryFilters['tracking']>;
+    sort?: { key: InventorySortKey | 'default'; dir: 'asc' | 'desc' };
+  };
 }
 
 const ordersCalls: QueryOptions[] = [];
@@ -37,8 +42,6 @@ const insightsCalls: QueryOptions[] = [];
 
 let mockOrdersByIntegration: Record<string, ShopifyOrder[]> = {};
 let mockInventoryByIntegration: Record<string, ShopifyInventoryItem[]> = {};
-/** Items returned by "Load more"; when set, the first page reports a next cursor. */
-let mockInventoryNextPage: ShopifyInventoryItem[] | null = null;
 let mockInsightsByIntegration: Record<string, MetaAdsInsight[]> = {};
 
 vi.mock('@/context/AuthContext', () => ({
@@ -98,7 +101,6 @@ beforeEach(() => {
   insightsCalls.length = 0;
   mockOrdersByIntegration = {};
   mockInventoryByIntegration = {};
-  mockInventoryNextPage = null;
   mockInsightsByIntegration = {};
 
   mockUseAuth.mockReturnValue({ isAdmin: true, user: { role: 'ADMIN' } });
@@ -116,16 +118,27 @@ beforeEach(() => {
 
     if (query === GET_SHOPIFY_INVENTORY) {
       inventoryCalls.push(options ?? {});
-      if (options?.skip) {
-        return { data: undefined, loading: false, error: undefined };
-      }
-      const intId = options?.variables?.integrationId ?? '';
-      const items = mockInventoryByIntegration[intId] ?? [];
+      const variables = options?.variables ?? {};
+      const allItems = mockInventoryByIntegration[variables.integrationId ?? ''] ?? [];
+      const filters = {
+        search: variables.search ?? '',
+        stock: (variables.stock?.toLowerCase() ?? 'all') as InventoryFilters['stock'],
+        tracking: (variables.tracking?.toLowerCase() ?? 'all') as InventoryFilters['tracking'],
+      };
+      const matches = variables.variantId
+        ? allItems.filter(item => item.variantId === variables.variantId)
+        : filterInventory(allItems, filters);
+      const sort = variables.sort && variables.sort.key !== 'default'
+        ? { key: variables.sort.key as InventorySortKey, dir: variables.sort.dir } : null;
+      const sorted = sortInventory(matches, sort);
+      const first = variables.first ?? 25;
       return {
-        data: { shopifyInventory: { items, nextCursor: mockInventoryNextPage ? 'cursor-2' : null } },
+        data: options?.skip ? undefined : { shopifyInventory: {
+          items: sorted.slice(0, first), nextCursor: first < sorted.length ? `offset:${first}` : null,
+          totalCount: allItems.length, filteredCount: sorted.length, needsReorderCount: null,
+        } },
         loading: false,
         error: undefined,
-        fetchMore: async () => ({ data: { shopifyInventory: { items: mockInventoryNextPage ?? [], nextCursor: null } } }),
       };
     }
 
@@ -494,6 +507,8 @@ describe('InventoryTab', () => {
     const searchInput = screen.getByRole('searchbox', { name: 'Search product or SKU' });
     await userEvent.type(searchInput, 'SKU-HOODIE');
 
+    expect(inventoryCalls.some(call => call.variables?.search === 'SKU-HOODIE')).toBe(false);
+    await waitFor(() => expect(inventoryCalls.at(-1)?.variables).toMatchObject({ search: 'SKU-HOODIE', stock: 'ALL', tracking: 'ALL' }));
     expect(screen.getByText('Normal Stock Hoodie')).toBeInTheDocument();
     expect(screen.queryByText('Low Stock Cap')).not.toBeInTheDocument();
   });
@@ -539,18 +554,6 @@ describe('InventoryTab', () => {
     expect(productNames().at(-1)).toBe('Sticker');
   });
 
-  it('says that sorting and filters cover only loaded rows while more products remain', async () => {
-    mockInventoryByIntegration['int-shop'] = [stockItem('Cap', 2, 'C-1')];
-    mockInventoryNextPage = [stockItem('Belt', 40, 'B-1')];
-    render(<InventoryTab integrations={[makeIntegration({ id: 'int-shop' })]} />);
-
-    expect(screen.getByText(/Sorting and filters cover only the 1 loaded variants/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
-    expect(await screen.findByText('Belt')).toBeInTheDocument();
-    expect(screen.queryByText(/Sorting and filters cover only/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
-  });
-
   it('links each row to its cost and lead time settings by variant GID', async () => {
     const openProductSettings = vi.fn();
     mockInventoryByIntegration['int-shop'] = [stockItem('Cap', 2, 'C-1')];
@@ -576,16 +579,17 @@ describe('InventoryTab', () => {
     expect(clearFocus).toHaveBeenCalledTimes(2);
   });
 
-  it('offers Load more when the opened variant is not loaded yet, then shows it', async () => {
-    mockInventoryByIntegration['int-shop'] = [stockItem('Cap', 2, 'C-1')];
-    mockInventoryNextPage = [stockItem('Belt', 40, 'B-1')];
-    render(<InventoryTab integrations={[makeIntegration({ id: 'int-shop' })]} focusVariant="gid://shopify/ProductVariant/Belt" />);
+  it('finds a focused variant beyond the first page by its variant ID', () => {
+    mockInventoryByIntegration['int-shop'] = [
+      ...Array.from({ length: 25 }, (_, i) => stockItem(`Cap ${i}`, 2, 'C-1')), stockItem('Belt', 40, 'B-1'),
+    ];
+    const variantId = 'gid://shopify/ProductVariant/Belt';
+    render(<InventoryTab integrations={[makeIntegration({ id: 'int-shop' })]} focusVariant={variantId} />);
 
-    const status = screen.getByRole('status');
-    expect(status).toHaveTextContent('That variant is not in the products loaded so far.');
-    await userEvent.click(within(status).getByRole('button', { name: 'Load more' }));
-    expect(await screen.findByText('Showing 1 variant from Product settings.')).toBeInTheDocument();
+    expect(inventoryCalls.at(-1)?.variables).toMatchObject({ variantId, first: 25 });
+    expect(screen.getByRole('status')).toHaveTextContent('Showing 1 variant from Product settings.');
     expect(screen.getByRole('row', { name: /Belt/ })).toHaveAttribute('aria-current', 'true');
+    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
   });
 
   it('says when the opened variant is not in this store', () => {

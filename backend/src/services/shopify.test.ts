@@ -27,7 +27,9 @@ const { resolvers } = await import('../resolvers.js');
 const { signAccessToken } = await import('../auth.js');
 const { userIdFromAuthHeader } = await import('../context.js');
 const { encryptSecret, decryptSecret } = await import('./secret-box.js');
-const { SHOPIFY_SCOPES, buildAuthorizeUrl, completeInstall, isValidShopifyHmac, registerShopifyApp } = await import('./shopify-oauth.js');
+const { SHOPIFY_SCOPES, applyShopifyWebhook, buildAuthorizeUrl, completeInstall, isValidShopifyHmac, registerShopifyApp } = await import('./shopify-oauth.js');
+const { invalidateInventoryScans, readInventoryScan } = await import('./shopify-inventory-scans.js');
+const { inventoryConnectionVersion } = await import('./shopify-orders.js');
 const { addDays, closedDayRange, localMidnightInstant, storeDate } = await import('./shopify-daily.js');
 const { scaledDecimal } = await import('./metric-import.js');
 const { createShopifyOAuthServer } = await import('../shopify-oauth-server.js');
@@ -320,6 +322,368 @@ test('shopifyInventory fails loudly when a product has more variants than one pa
   (inventoryProducts[0] as { variants: { pageInfo: { hasNextPage: boolean } } }).variants.pageInfo.hasNextPage = true;
   const result = await request(INVENTORY_QUERY, 'member', { id: integrationId });
   assert.match(result.errors[0].message, /more than 100 variants/);
+});
+
+const INVENTORY_VIEW_QUERY = `query (
+  $id: ID!, $first: Int, $after: String, $search: String, $stock: InventoryStockFilter,
+  $tracking: InventoryTrackingFilter, $sort: InventorySort, $variantId: ID
+) {
+  shopifyInventory(integrationId: $id, first: $first, after: $after, search: $search,
+    stock: $stock, tracking: $tracking, sort: $sort, variantId: $variantId) {
+    nextCursor totalCount filteredCount needsReorderCount nextStockOut truncated runwayAvailable computedAt
+    items { variantId quantity stockPlan { daysLeft stockOutDate reorderBy reorderNow suggestedOrder } }
+  }
+}`;
+
+function variantPage(nodes: unknown[], next: string | null = null) {
+  return Response.json({ data: { productVariants: { nodes, pageInfo: { hasNextPage: next !== null, endCursor: next } } } });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+const inventoryRequest = (id: string, options: Record<string, unknown> = {}) =>
+  request(INVENTORY_VIEW_QUERY, 'member', { id, first: 25, stock: 'ALL', ...options });
+
+async function registerInventoryStore(shop: string) {
+  return registerShopifyApp({
+    clientId: 'client-a', shop, sourceTimezone: 'UTC', appClientId: 'store-app', appClientSecret: APP_SECRET,
+  });
+}
+
+test('the inventory view caches live variants and applies every filter, sort and cursor before returning store totals', async (t) => {
+  const id = (n: number) => variant(String(n), null).id;
+  const nodes = Array.from({ length: 30 }, (_, i) => ({
+    ...variant(String(100 + i), i === 27 ? 5 : i === 28 ? -2 : i === 29 ? 12 : 80, i !== 26),
+    product: { id: 'product-' + i, title: `Tee ${i.toString().padStart(2, '0')}` },
+  }));
+  const computedAt = new Date(Date.now() - 1_000);
+  const { BUSINESS_HEALTH_FORMULA_VERSION } = await import('./client-business-health.js');
+  await prisma.businessHealthSnapshot.create({ data: {
+    clientId: 'client-a', reportingTimezone: 'UTC', computedAt, formulaVersion: BUSINESS_HEALTH_FORMULA_VERSION,
+    runwayAvailable: true, comparisonAvailable: false,
+    lowRunwayCount: 0, belowBreakEven: false, isEstimate: false,
+    read: { runwayAvailable: true, stockRunway: [
+      { variantId: id(128), velocity30: 1, units30: 30, leadTimeDays: 0, quantity: 500 },
+      { variantId: id(129), velocity30: 2, units30: 60, leadTimeDays: 14, quantity: 500 },
+    ] },
+  } });
+  t.after(() => prisma.businessHealthSnapshot.delete({ where: { clientId: 'client-a' } }));
+
+  let scans = 0;
+  globalThis.fetch = async (_input, init) => {
+    const { query, variables } = JSON.parse(String(init?.body));
+    assert.match(query, /query InventoryVariants/);
+    assert.doesNotMatch(query, /unitCost/);
+    scans++;
+    return variables.after ? variantPage(nodes.slice(20)) : variantPage(nodes.slice(0, 20), '1');
+  };
+  const get = async (options: Record<string, unknown> = {}) => {
+    const result = await request(INVENTORY_VIEW_QUERY, 'member', { id: integrationId, first: 25, stock: 'ALL', ...options });
+    assert.equal(result.errors, undefined, JSON.stringify(result.errors));
+    return result.data.shopifyInventory;
+  };
+
+  for (const options of [{ first: 0 }, { first: 51 }, { after: 'offset:25001:' + 'a'.repeat(43) }]) {
+    assert.equal((await inventoryRequest(integrationId, options)).errors[0].extensions.code, 'BAD_USER_INPUT');
+  }
+  assert.equal(scans, 0);
+  const [first, productPage] = await Promise.all([get(), get({ sort: { key: 'product', dir: 'asc' } })]);
+  assert.deepEqual([first.totalCount, first.filteredCount, first.needsReorderCount, first.nextStockOut], [30, 30, 2, today]);
+  assert.match(first.nextCursor, /^offset:25:/);
+  assert.equal(first.truncated, false);
+  assert.equal(first.computedAt, computedAt.toISOString());
+  assert.equal(first.runwayAvailable, true);
+  assert.equal(productPage.items[0].variantId, id(100));
+  assert.equal(productPage.items.some((item: { variantId: string }) => item.variantId === id(129)), false);
+  assert.deepEqual(first.items.slice(0, 2).map((item: { variantId: string }) => item.variantId), [id(129), id(128)]);
+  assert.deepEqual(first.items[0].stockPlan, {
+    daysLeft: 6, stockOutDate: dayOffset(6), reorderBy: dayOffset(-8), reorderNow: true, suggestedOrder: 76,
+  });
+
+  const second = await get({ after: first.nextCursor });
+  assert.equal(second.items.length, 5);
+  assert.equal(second.nextCursor, null);
+  assert.equal(second.needsReorderCount, 2);
+  assert.equal(new Set([...first.items, ...second.items].map(item => item.variantId)).size, 30);
+  const reorder = await get({ stock: 'REORDER', search: '  sku-129  ', tracking: 'TRACKED' });
+  assert.deepEqual([reorder.totalCount, reorder.filteredCount, reorder.needsReorderCount], [30, 1, 2]);
+  assert.equal(reorder.items[0].variantId, id(129));
+  assert.equal((await get({ tracking: 'UNTRACKED', search: 'v126' })).items[0].quantity, null);
+  assert.equal((await get({ stock: 'LOW' })).items[0].variantId, id(127));
+  assert.equal((await get({ stock: 'OUT' })).items[0].variantId, id(128));
+  assert.equal((await get({ stock: 'IN' })).filteredCount, 27);
+  const quantitySort = { key: 'quantity', dir: 'desc' };
+  const byQuantity = await get({ sort: quantitySort });
+  assert.equal((await get({ sort: quantitySort, after: byQuantity.nextCursor })).items.at(-1).variantId, id(126));
+  assert.equal((await get({ variantId: id(129), search: 'no match' })).items[0].variantId, id(129));
+  assert.equal((await request(INVENTORY_VIEW_QUERY, 'outsider', { id: integrationId, stock: 'ALL' })).errors[0].extensions.code, 'FORBIDDEN');
+  assert.equal((await request(INVENTORY_VIEW_QUERY, 'member', { id: integrationId, stock: 'ALL', after: 'cursor-1' })).errors[0].extensions.code, 'BAD_USER_INPUT');
+  assert.equal(scans, 2);
+
+  const byProduct = { sort: { key: 'product', dir: 'asc' } };
+  await prisma.businessHealthSnapshot.update({
+    where: { clientId: 'client-a' }, data: { computedAt: new Date(computedAt.getTime() + 1_000) },
+  });
+  const snapshotChange = await inventoryRequest(integrationId, { ...byProduct, after: productPage.nextCursor });
+  assert.equal(snapshotChange.errors[0].extensions.code, 'INVENTORY_CURSOR_EXPIRED');
+  assert.equal(scans, 2);
+
+  const beforeRefresh = await get(byProduct);
+  nodes[0].inventoryQuantity = 81; // Same variant order across scan generations.
+  invalidateInventoryScans(integrationId);
+  const refreshed = await get(byProduct);
+  assert.equal(refreshed.items[0].quantity, 81);
+  assert.equal((await inventoryRequest(integrationId, { ...byProduct, after: beforeRefresh.nextCursor })).errors[0].extensions.code, 'INVENTORY_CURSOR_EXPIRED');
+  assert.equal(scans, 4);
+
+  const newShop = 'inventory-after-snapshot.myshopify.com';
+  const newStore = await registerInventoryStore(newShop);
+  t.after(() => prisma.integration.delete({ where: { id: newStore } }));
+  const fetchInventory = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith('/access_token')) return Response.json({ access_token: 'new-store-token', scope: SHOPIFY_SCOPES });
+    assert.equal(new URL(String(input)).hostname, newShop);
+    return variantPage([{ ...nodes[0], id: id(130) }]);
+  };
+  await completeInstall(signedCallback({ shop: newShop, code: 'abc', timestamp: '1' }));
+  const uncovered = await inventoryRequest(newStore, { stock: 'REORDER' });
+  assert.equal(uncovered.errors, undefined);
+  assert.deepEqual(uncovered.data.shopifyInventory, {
+    totalCount: 1, filteredCount: 0, runwayAvailable: false, needsReorderCount: null, nextStockOut: null,
+    truncated: false, computedAt: new Date(computedAt.getTime() + 1_000).toISOString(), items: [], nextCursor: null,
+  });
+  globalThis.fetch = fetchInventory;
+
+  await prisma.businessHealthSnapshot.update({
+    where: { clientId: 'client-a' }, data: { computedAt: new Date(computedAt.getTime() - 48 * 60 * 60_000) },
+  });
+  const stale = await get({ stock: 'REORDER' });
+  assert.deepEqual([stale.totalCount, stale.filteredCount, stale.needsReorderCount, stale.runwayAvailable], [30, 0, null, false]);
+  const expired = await request(INVENTORY_VIEW_QUERY, 'member', { id: integrationId, stock: 'ALL', after: first.nextCursor });
+  assert.equal(expired.errors[0].extensions.code, 'INVENTORY_CURSOR_EXPIRED');
+  assert.equal(scans, 4);
+});
+
+test('an inventory scan reports truncation only if Shopify has more than 25,000 variants', async () => {
+  for (const total of [25_000, 25_001]) {
+    invalidateInventoryScans(integrationId);
+    let pages = 0;
+    globalThis.fetch = async (_input, init) => {
+      const { variables: { after } } = JSON.parse(String(init?.body));
+      assert.equal(Number(after), pages * 100);
+      const offset = pages++ * 100;
+      const end = Math.min(offset + 100, total);
+      const rows = Array.from({ length: end - offset }, (_, index) => ({
+        ...variant(String(end - index).padStart(5, '0'), 1),
+        product: { id: 'product', title: 'Tee' },
+      }));
+      return variantPage(rows, end < total ? String(end) : null);
+    };
+    const result = await inventoryRequest(integrationId, { sort: { key: 'quantity', dir: 'desc' } });
+    assert.equal(result.errors, undefined, JSON.stringify(result.errors));
+    const page = result.data.shopifyInventory;
+    assert.equal(page.truncated, total > 25_000);
+    assert.equal(page.totalCount, 25_000);
+    assert.equal(page.items[0].variantId, variant('00001', 1).id);
+    assert.equal(pages, 250);
+  }
+});
+
+test('inventory scans share in-flight work despite cache eviction and limit concurrent stores', { timeout: 15_000 }, async t => {
+  const ids = Array.from({ length: 66 }, (_, index) => `inventory-bulk-${index}`);
+  await prisma.integration.createMany({ data: ids.map(id => ({
+    id, clientId: 'client-a', platform: 'shopify', sourceAccountId: id + '.myshopify.com', sourceTimezone: 'UTC',
+  })) });
+  t.after(() => prisma.integration.deleteMany({ where: { id: { in: ids } } }));
+  const encryptedAccessToken = encryptSecret('inventory-bulk-token');
+  await prisma.shopifyCredential.createMany({ data: ids.map(id => ({ integrationId: id, encryptedAccessToken })) });
+  const stores = await prisma.integration.findMany({ where: { id: { in: ids } }, include: { shopifyCredential: true } });
+  const versions = new Map(stores.map(store => [store.id, inventoryConnectionVersion(store)]));
+  const read = (id: string) => readInventoryScan(id, versions.get(id)!);
+  const blocked = deferred<void>();
+  const release = deferred<void>();
+  const first = ids[0];
+  const second = ids.at(-1)!;
+  const calls: string[] = [];
+  globalThis.fetch = async input => {
+    const id = new URL(String(input)).hostname.split('.')[0];
+    calls.push(id);
+    if (id === first) {
+      blocked.resolve();
+      await release.promise;
+    }
+    return variantPage([]);
+  };
+  const pending = read(first);
+  try {
+    await blocked.promise;
+    for (const id of ids.slice(1, -1)) await read(id);
+    // The final distinct completed scan overflows the 64-entry cache while the first is active.
+    await read(second);
+    const shared = read(first);
+    await read(ids[1]); // The first completed result was evicted and may use the spare slot.
+    assert.equal(calls.filter(id => id === ids[1]).length, 2);
+    release.resolve();
+    assert.equal((await pending).generation, (await shared).generation);
+    assert.equal(calls.filter(id => id === first).length, 1);
+  } finally {
+    release.resolve();
+    await pending;
+  }
+
+  const active = deferred<void>();
+  const resume = deferred<void>();
+  calls.length = 0;
+  ids.forEach(invalidateInventoryScans);
+  globalThis.fetch = async input => {
+    calls.push(new URL(String(input)).hostname);
+    if (calls.length === 2) active.resolve();
+    await resume.promise;
+    return variantPage([]);
+  };
+  const batch = ids.slice(0, 10).map(read);
+  try {
+    await active.promise;
+    await assert.rejects(read(ids[10]), /inventory scans are busy/);
+    assert.equal(calls.length, 2);
+  } finally {
+    resume.resolve();
+    await Promise.all(batch);
+  }
+  assert.equal(calls.length, 10);
+});
+
+test('the inventory deadline aborts the active Shopify request and permits a fresh scan', { timeout: 5_000 }, async t => {
+  invalidateInventoryScans(integrationId);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = deferred<AbortSignal>();
+  globalThis.fetch = async (_input, init) => new Promise((_resolve, reject) => {
+    const signal = init!.signal!;
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    started.resolve(signal);
+  });
+  const pending = inventoryRequest(integrationId);
+  const signal = await started.promise;
+  t.mock.timers.tick(60_000);
+  assert.equal(signal.aborted, true);
+  assert.match((await pending).errors[0].message, /inventory scan timed out after 60 seconds/);
+  t.mock.timers.reset();
+  globalThis.fetch = async () => variantPage([]);
+  assert.equal((await inventoryRequest(integrationId)).errors, undefined);
+});
+
+test('an inventory scan retries throttling and cancels the retry when Shopify uninstalls the app', async t => {
+  const shop = 'inventory-throttle.myshopify.com';
+  const id = await registerInventoryStore(shop);
+  t.after(() => prisma.integration.delete({ where: { id } }));
+  const callback = signedCallback({ shop, code: 'abc', timestamp: '1' });
+  await completeInstall(callback);
+  const throttled = (requestedQueryCost: number) => Response.json({
+    errors: [{ message: 'Throttled', extensions: { code: 'THROTTLED' } }],
+    extensions: { cost: { requestedQueryCost, throttleStatus: { maximumAvailable: 1000, currentlyAvailable: 1, restoreRate: 1 } } },
+  });
+  let calls = 0;
+  globalThis.fetch = async () => ++calls === 1 ? throttled(1) : variantPage([]);
+  assert.equal((await inventoryRequest(id)).errors, undefined);
+  assert.equal(calls, 2);
+
+  invalidateInventoryScans(id);
+  const responseRead = deferred<AbortSignal>();
+  globalThis.fetch = async (_input, init) => {
+    calls++;
+    const response = throttled(1000);
+    const json = await response.json();
+    response.json = async () => {
+      responseRead.resolve(init!.signal!);
+      return json;
+    };
+    return response;
+  };
+  const pending = inventoryRequest(id);
+  const signal = await responseRead.promise;
+  await applyShopifyWebhook(shop, 'app/uninstalled');
+  assert.equal(signal.aborted, true);
+  assert.match((await pending).errors[0].message, /connection changed during the inventory scan/);
+  assert.match((await inventoryRequest(id)).errors[0].message, /store is not connected/);
+  assert.equal(calls, 3);
+});
+
+test('disabling aborts an active scan and re-enabling drops completed results', async t => {
+  const shop = 'inventory-toggle.myshopify.com';
+  const id = await registerInventoryStore(shop);
+  t.after(() => prisma.integration.delete({ where: { id } }));
+  await completeInstall(signedCallback({ shop, code: 'abc', timestamp: '1' }));
+  const setEnabled = async (enabled: boolean) => {
+    const result = await request('mutation ($id: ID!, $enabled: Boolean!) { setIntegrationEnabled(id: $id, enabled: $enabled) { enabled } }',
+      'admin', { id, enabled });
+    assert.equal(result.errors, undefined, JSON.stringify(result.errors));
+    assert.equal(result.data.setIntegrationEnabled.enabled, enabled);
+  };
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return variantPage([]); };
+  assert.equal((await inventoryRequest(id)).errors, undefined);
+  await setEnabled(false);
+  await setEnabled(true);
+  assert.equal((await inventoryRequest(id)).errors, undefined);
+  assert.equal(calls, 2);
+
+  invalidateInventoryScans(id);
+  const started = deferred<AbortSignal>();
+  globalThis.fetch = async (_input, init) => new Promise((_resolve, reject) => {
+    const signal = init!.signal!;
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    started.resolve(signal);
+  });
+  const pending = inventoryRequest(id);
+  const signal = await started.promise;
+  await setEnabled(false);
+  assert.equal(signal.aborted, true);
+  assert.match((await pending).errors[0].message, /connection changed during the inventory scan/);
+  assert.equal((await inventoryRequest(id)).errors[0].extensions.code, 'FORBIDDEN');
+});
+
+test('each inventory page checks the connection even when the change bypasses local invalidation', async t => {
+  for (const change of ['disabled', 'disconnected', 'reconnected']) {
+    await t.test(change, async t => {
+      const shop = `inventory-page-${change}.myshopify.com`;
+      const id = await registerInventoryStore(shop);
+      t.after(() => prisma.integration.delete({ where: { id } }));
+      globalThis.fetch = async () => Response.json({ access_token: 'live-token', scope: SHOPIFY_SCOPES });
+      await completeInstall(signedCallback({ shop, code: 'abc', timestamp: '1' }));
+      let calls = 0;
+      globalThis.fetch = async () => {
+        assert.equal(++calls, 1);
+        if (change === 'disabled') await prisma.integration.update({ where: { id }, data: { enabled: false } });
+        else await prisma.shopifyCredential.update({ where: { integrationId: id }, data: {
+          encryptedAccessToken: change === 'disconnected' ? null : encryptSecret('replacement-token'),
+        } });
+        return variantPage([], 'next-page');
+      };
+      assert.match((await inventoryRequest(id)).errors[0].message, /connection changed during the inventory scan/);
+      assert.equal(calls, 1);
+    });
+  }
+});
+
+test('inventory stock plans match Business Health runway math for current quantities', async () => {
+  const { inventoryStockPlan } = await import('./shopify-inventory-view.js');
+  const { stockRunway } = await import('./business-health.js');
+  for (const units30 of [0, 1, 31, 60]) {
+    for (const quantity of [null, -3, 0, 5, 31, 2_147_483_647]) {
+      const expected = stockRunway(today, quantity, units30, 0, 30, null);
+      for (const snapshotUnits of [units30, undefined]) {
+        const { daysLeft, stockOutDate, belowLeadTime } = inventoryStockPlan(
+          { velocity30: expected.velocity30, units30: snapshotUnits, leadTimeDays: 30 }, quantity, today,
+        );
+        assert.deepEqual([daysLeft, stockOutDate, belowLeadTime], [expected.daysLeft, expected.stockOutDate, expected.belowLeadTime]);
+      }
+    }
+  }
+  assert.equal(inventoryStockPlan({ velocity30: 31 / 30, leadTimeDays: 0 }, 0, today).suggestedOrder, 31);
 });
 
 test('syncShopifyOrders imports order metrics that the metrics query reads back', async () => {

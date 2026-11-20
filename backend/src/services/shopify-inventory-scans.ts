@@ -1,0 +1,77 @@
+import { randomUUID } from 'node:crypto';
+import { scanStoreVariants } from './shopify-inventory.js';
+
+const CACHE_TTL_MS = 60_000;
+const CACHE_LIMIT = 64;
+const SCAN_DEADLINE_MS = 60_000;
+const MAX_ACTIVE_SCANS = 2;
+const MAX_QUEUED_SCANS = 8;
+
+type ScanResult = Awaited<ReturnType<typeof scanStoreVariants>> & { generation: string };
+type CompletedScan = { connection: string; expiresAt: number; result: ScanResult; timer: NodeJS.Timeout };
+const completed = new Map<string, CompletedScan>();
+const inFlight = new Map<string, { integrationId: string; controller: AbortController; read: Promise<ScanResult> }>();
+const queue: Array<() => void> = [];
+let active = 0;
+
+function removeCompletedScan(integrationId: string) {
+  clearTimeout(completed.get(integrationId)?.timer);
+  completed.delete(integrationId);
+}
+
+export function invalidateInventoryScans(integrationId: string) {
+  removeCompletedScan(integrationId);
+  for (const scan of inFlight.values()) {
+    if (scan.integrationId === integrationId) {
+      scan.controller.abort(new Error('Shopify connection changed during the inventory scan. Reload inventory to try again.'));
+    }
+  }
+}
+
+function scheduleScan(integrationId: string, connection: string, controller: AbortController) {
+  const { signal } = controller;
+  // The deadline covers queue wait, Shopify requests, retries, and their backoff.
+  const timer = setTimeout(() => controller.abort(new Error('Shopify inventory scan timed out after 60 seconds.')), SCAN_DEADLINE_MS);
+  return new Promise<Awaited<ReturnType<typeof scanStoreVariants>>>((resolve, reject) => {
+    const start = () => {
+      active++;
+      void scanStoreVariants(integrationId, false, { connection, signal }).then(resolve, reject).finally(() => {
+        // Keep the slot until the underlying scan stops, even after callers receive an abort.
+        active--;
+        queue.shift()?.();
+      });
+    };
+    signal.addEventListener('abort', () => {
+      const index = queue.indexOf(start);
+      if (index !== -1) queue.splice(index, 1);
+      reject(signal.reason);
+    }, { once: true });
+    if (active < MAX_ACTIVE_SCANS) start();
+    else queue.push(start);
+  }).finally(() => clearTimeout(timer));
+}
+
+export async function readInventoryScan(integrationId: string, connection: string): Promise<ScanResult> {
+  const cached = completed.get(integrationId);
+  if (cached?.connection === connection && cached.expiresAt > Date.now()) return cached.result;
+
+  const key = JSON.stringify([integrationId, connection]);
+  const existing = inFlight.get(key);
+  if (existing && !existing.controller.signal.aborted) return existing.read;
+  if (queue.length >= MAX_QUEUED_SCANS) throw new Error('Shopify inventory scans are busy. Try again shortly.');
+
+  const controller = new AbortController();
+  const read = scheduleScan(integrationId, connection, controller).then(inventory => {
+    controller.signal.throwIfAborted();
+    const result = { ...inventory, generation: randomUUID() };
+    removeCompletedScan(integrationId);
+    const timer = setTimeout(() => completed.delete(integrationId), CACHE_TTL_MS).unref();
+    completed.set(integrationId, { connection, expiresAt: Date.now() + CACHE_TTL_MS, result, timer });
+    if (completed.size > CACHE_LIMIT) removeCompletedScan(completed.keys().next().value!);
+    return result;
+  }).finally(() => {
+    if (inFlight.get(key)?.controller === controller) inFlight.delete(key);
+  });
+  inFlight.set(key, { integrationId, controller, read });
+  return read;
+}

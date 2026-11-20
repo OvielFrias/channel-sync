@@ -691,9 +691,22 @@ export const GET_SHOPIFY_ORDERS = gql`
 `;
 
 export const GET_SHOPIFY_INVENTORY = gql`
-  query GetShopifyInventory($integrationId: ID!, $first: Int, $after: String) {
-    shopifyInventory(integrationId: $integrationId, first: $first, after: $after) {
+  query GetShopifyInventory(
+    $integrationId: ID!, $first: Int, $after: String, $search: String, $stock: InventoryStockFilter,
+    $tracking: InventoryTrackingFilter, $sort: InventorySort, $variantId: ID
+  ) {
+    shopifyInventory(
+      integrationId: $integrationId, first: $first, after: $after, search: $search,
+      stock: $stock, tracking: $tracking, sort: $sort, variantId: $variantId
+    ) {
       nextCursor
+      totalCount
+      filteredCount
+      needsReorderCount
+      nextStockOut
+      truncated
+      runwayAvailable
+      computedAt
       items {
         productId
         productTitle
@@ -702,6 +715,10 @@ export const GET_SHOPIFY_INVENTORY = gql`
         sku
         tracked
         quantity
+        stockPlan {
+          velocity30 daysLeft stockOutDate leadTimeDays belowLeadTime
+          reorderBy reorderNow needsReorder suggestedOrder
+        }
       }
     }
   }

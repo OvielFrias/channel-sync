@@ -5,6 +5,7 @@ import { timezone } from '../access.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 import { apiPublicUrl } from './public-url.js';
 import { startFirstSync } from '../sync-scheduler.js';
+import { invalidateInventoryScans } from './shopify-inventory-scans.js';
 
 // Read-only access: orders, products and inventory, and ShopifyQL reports (daily totals and sessions).
 export const SHOPIFY_SCOPES = 'read_orders,read_products,read_inventory,read_reports';
@@ -227,7 +228,10 @@ export async function registerShopifyApp(input: {
     return integration.id;
   };
 
-  return db ? register(db) : prisma.$transaction(register);
+  if (db) return register(db);
+  const integrationId = await prisma.$transaction(register);
+  invalidateInventoryScans(integrationId);
+  return integrationId;
 }
 
 /** `query` is the install request: just `shop` from our own link, or Shopify's signed launch parameters. */
@@ -284,6 +288,7 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
     data: { encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope },
   });
   if (!saved.count) throw new ShopifyInstallError('failed', 'Store registration changed during installation. Restart the connection.');
+  invalidateInventoryScans(registration.integrationId);
   void startFirstSync([registration.integrationId]);
   return shop;
 }
@@ -319,6 +324,7 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       });
       return count;
     });
+    invalidateInventoryScans(integration.id);
     return deleted;
   }
 
@@ -339,6 +345,7 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       where: { integrationId: integration.id },
       data: { encryptedAccessToken: null, grantedScopes: null },
     });
+    invalidateInventoryScans(integration.id);
   }
   return 0;
 }

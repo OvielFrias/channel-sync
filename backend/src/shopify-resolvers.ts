@@ -6,8 +6,10 @@ import { stripInvisible } from './services/email-text.js';
 import {
   isValidShopDomain, normalizeShopDomain, platformAppConfigured, registerShopifyApp, shopifySetupInfo,
 } from './services/shopify-oauth.js';
-import { fetchOrdersPage } from './services/shopify-orders.js';
+import { fetchOrdersPage, inventoryConnectionVersion } from './services/shopify-orders.js';
 import { fetchInventoryPage, fetchProducts } from './services/shopify-inventory.js';
+import { inventoryCursor, readInventoryView, usesInventoryScan, type InventoryViewOptions } from './services/shopify-inventory-view.js';
+import { invalidateInventoryScans } from './services/shopify-inventory-scans.js';
 import { shopifyOrderBatch } from './services/shopify-metric-mapping.js';
 import { importMetrics } from './services/metric-import.js';
 import { closedDayRange, fetchClosedDays, fetchRefundsPage, localMidnightInstant, shopifyDailyBatch, shopifyRefundBatches } from './services/shopify-daily.js';
@@ -49,14 +51,28 @@ export const shopifyQueries = {
     return orders;
   },
   // Live stock per variant straight from Shopify, never stored. Same access rule as shopifyOrders.
-  shopifyInventory: async (_: unknown, args: { integrationId: string; first?: number; after?: string }, ctx: Context) => {
+  shopifyInventory: async (_: unknown, args: InventoryViewOptions & { integrationId: string; first?: number; after?: string }, ctx: Context) => {
     const user = await actor(ctx);
     const integration = await prisma.integration.findFirst({
       where: { id: args.integrationId, platform: 'shopify', enabled: true, client: clientScope(user) },
-      select: { id: true },
+      select: {
+        id: true, clientId: true, sourceAccountId: true, updatedAt: true,
+        client: { select: { id: true, reportingTimezone: true } },
+        shopifyCredential: { select: { id: true, updatedAt: true, encryptedAccessToken: true } },
+      },
     });
     if (!integration) return forbidden();
-    const page = await fetchInventoryPage(integration.id, { first: boundedInt(args.first ?? 50, 'first', 50), after: args.after });
+    const first = boundedInt(args.first ?? 50, 'first', 50);
+    const wholeStore = usesInventoryScan(args);
+    if (wholeStore && !integration.shopifyCredential?.encryptedAccessToken) {
+      throw new Error('Shopify store is not connected yet: finish the app install first');
+    }
+    const page = wholeStore
+      ? await readInventoryView(
+        integration.id, inventoryConnectionVersion(integration),
+        integration.client, args, first, inventoryCursor(args.after),
+      )
+      : await fetchInventoryPage(integration.id, { first, after: args.after });
     if (!ctx.mcp) return page;
     return { ...page, items: page.items.map(item => ({
       ...item, productTitle: stripInvisible(item.productTitle), variantTitle: stripInvisible(item.variantTitle),
@@ -174,7 +190,7 @@ export const shopifyMutations = {
     if (!appClientId && !platformAppConfigured()) {
       return badInput('No platform Shopify app is configured. Enter the store\'s custom app client ID and secret.');
     }
-    return prisma.$transaction(async db => {
+    const integration = await prisma.$transaction(async db => {
       await managedClient(ctx, args.clientId, db);
       const existing = await db.integration.findUnique({
         where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
@@ -188,6 +204,8 @@ export const shopifyMutations = {
       }, db);
       return db.integration.findUniqueOrThrow({ where: { id: integrationId }, select: safeIntegration });
     });
+    invalidateInventoryScans(integration.id);
+    return integration;
   },
 
   syncShopifyOrders: async (_: unknown, args: { integrationId: string; days?: number }, ctx: Context) => {
