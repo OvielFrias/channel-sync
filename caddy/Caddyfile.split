@@ -1,7 +1,13 @@
 # Split mode: the API and the SPA on their own domains, both from this server.
 # CHANNELSYNC_DOMAIN is the API (e.g. api.example.com); CHANNELSYNC_APP_DOMAIN is the web app.
 {$CHANNELSYNC_DOMAIN} {
-	header Strict-Transport-Security "max-age=31536000"
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
 
 	@graphql path /graphql
 	handle @graphql {
@@ -50,7 +56,11 @@
 
 # The frontend image proxies /graphql, /shopify and /meta to the backend itself.
 {$CHANNELSYNC_APP_DOMAIN} {
-	header Strict-Transport-Security "max-age=31536000"
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		# The frontend container sets the browser protections for the web app.
+		-Server
+	}
 
 	reverse_proxy frontend:80 {
 		transport http {

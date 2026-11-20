@@ -182,9 +182,13 @@ async function storeOrder(
       where, include: { lines: { select: { shopifyId: true, variantId: true, productId: true, unitCost: true } } },
     });
     if (existing && existing.shopifyUpdatedAt > shopifyUpdatedAt) return;
-    const customerId = existing?.customerRedacted ? null : order.customer?.id ?? null;
+    const customerId = order.customer?.id ?? null;
+    const customerRedacted = existing?.customerRedacted || (customerId !== null && !!await db.shopifyRedactedCustomer.findUnique({
+      where: { integrationId_customerId: { integrationId, customerId } },
+    }));
+    const data = { ...orderData, customerId: customerRedacted ? null : customerId, customerRedacted };
     const saved = await db.shopifyOrder.upsert({
-      where, create: { integrationId, shopifyId: order.id, ...orderData, customerId }, update: { ...orderData, customerId },
+      where, create: { integrationId, shopifyId: order.id, ...data }, update: data,
     });
     const orderId = saved.id;
     const previousLines = new Map(existing?.lines.map(line => [line.shopifyId, line]));

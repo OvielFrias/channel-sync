@@ -4,11 +4,12 @@ import { typeDefs } from './schema.js';
 import { resolvers } from './resolvers.js';
 import type { Context } from './context.js';
 import { startGraphQLServer } from './graphql-server.js';
+import { queryParseOptions } from './query-limits.js';
 import { createShopifyOAuthServer } from './shopify-oauth-server.js';
 import { startSyncScheduler } from './sync-scheduler.js';
 import { apiPublicUrl } from './services/public-url.js';
 
-const server = new ApolloServer<Context>({ typeDefs, resolvers });
+const server = new ApolloServer<Context>({ typeDefs, resolvers, parseOptions: queryParseOptions });
 
 const { url } = await startGraphQLServer(server, Number(process.env.PORT ?? 4000));
 

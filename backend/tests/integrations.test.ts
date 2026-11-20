@@ -541,6 +541,11 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
 
       const unknown = await webhook(base, 'unknown-hook.myshopify.com', 'app/uninstalled', '{}', 'platform-client-secret', 'bad-signature');
       assert.equal(unknown.status, 200);
+      // Privacy webhooks for stores never connected here are still verified with the platform secret.
+      const forged = await webhook(base, 'unknown-hook.myshopify.com', 'shop/redact', '{}', 'platform-client-secret', 'bad-signature');
+      assert.equal(forged.status, 401);
+      const genuine = await webhook(base, 'unknown-hook.myshopify.com', 'shop/redact', '{}', 'platform-client-secret');
+      assert.equal(genuine.status, 200);
 
       await setToken();
       assert.equal((await webhook(base, shop, 'customers/data_request', '{"customer":{}}')).status, 200);
@@ -553,19 +558,32 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
         attributionKey: 'none', periodStart: new Date('2026-10-01T00:00:00Z'), periodEnd: new Date('2026-10-02T00:00:00Z'),
         valueScaled: 3n, scale: 0, unit: 'count', isMock: false, currency: '',
       } });
-      assert.equal((await webhook(base, shop, 'shop/redact', '{"shop_id":1}')).status, 200);
+      await prisma.integration.update({ where: { id: integration.id }, data: { enabled: false } });
+      const customerPayload = (domain: string) => JSON.stringify({ shop_domain: domain, customer: { id: 456 } });
+      const wrongShop = 'other-store.myshopify.com';
+      assert.equal((await webhook(base, shop, 'customers/redact', customerPayload(wrongShop))).status, 200);
+      assert.equal((await webhook(base, shop, 'customers/redact', customerPayload(shop), 'platform-client-secret', 'bad-signature')).status, 401);
+      assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId: integration.id } }), 0);
+      assert.equal((await webhook(base, shop, 'customers/redact', customerPayload(shop))).status, 200);
+      assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId: integration.id } }), 1);
+
+      assert.equal((await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: wrongShop }))).status, 200);
+      assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
+      assert.equal((await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: shop }))).status, 200);
       credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } });
       assert.equal(credential.encryptedAccessToken, null);
       assert.equal(credential.grantedScopes, null);
       assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 0);
+      assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId: integration.id } }), 0);
 
+      await prisma.integration.update({ where: { id: integration.id }, data: { enabled: true } });
       await setToken();
+      assert.equal((await webhook(base, shop, 'some/unknown-topic', 'not JSON')).status, 200);
+      assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } })).encryptedAccessToken);
       assert.equal((await webhook(base, shop, 'app/uninstalled', '{}')).status, 200);
       credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } });
       assert.equal(credential.encryptedAccessToken, null);
       assert.equal(credential.grantedScopes, null);
-
-      assert.equal((await webhook(base, shop, 'some/unknown-topic', '{}')).status, 200);
 
       const tooLarge = await webhook(base, shop, 'app/uninstalled', 'x'.repeat(1024 * 1024 + 1));
       assert.equal(tooLarge.status, 413);

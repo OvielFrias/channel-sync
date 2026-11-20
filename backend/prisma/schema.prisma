@@ -258,6 +258,7 @@ model Integration {
   metrics           Metric[]
   shopifyCredential ShopifyCredential?
   shopifyOrders     ShopifyOrder[]
+  shopifyRedactedCustomers ShopifyRedactedCustomer[]
   shopifyOrderSync  ShopifyOrderSync?
   businessHealthMetaSync BusinessHealthMetaSync?
   emailCredential   EmailCredential?
@@ -307,6 +308,16 @@ model ShopifyCredential {
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
   integration           Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+}
+
+// Customers redacted by a customers/redact webhook. Order syncs store their orders without the customer.
+model ShopifyRedactedCustomer {
+  integrationId String
+  customerId    String
+  createdAt     DateTime    @default(now())
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@id([integrationId, customerId])
 }
 
 // The store owns the order through Integration -> Client. Money is decimal text

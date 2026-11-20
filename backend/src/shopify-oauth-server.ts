@@ -71,7 +71,8 @@ async function handleWebhook(req: http.IncomingMessage, res: http.ServerResponse
   }
   const shop = header(req, 'x-shopify-shop-domain') ?? '';
   if (!isValidShopDomain(shop)) return send(res, 200, 'ok');
-  const secret = await shopifyWebhookSecret(shop);
+  const topic = header(req, 'x-shopify-topic') ?? '';
+  const secret = await shopifyWebhookSecret(shop, topic);
   // Unknown stores (and stores without any configured app) get a 200 without
   // revealing whether we know them.
   if (!secret) {
@@ -80,17 +81,16 @@ async function handleWebhook(req: http.IncomingMessage, res: http.ServerResponse
   }
   let rawBody: Buffer;
   try {
-  rawBody = await readRawBody(req);
-} catch (error) {
-  if (error instanceof WebhookTooLargeError) return send(res, 413, 'Webhook body too large');
-  throw error;
-}
-if (!isValidShopifyWebhookHmac(rawBody, header(req, 'x-shopify-hmac-sha256'), secret)) {
-  return send(res, 401, 'Invalid webhook signature');
-}
-const topic = header(req, 'x-shopify-topic') ?? '';
-await applyShopifyWebhook(shop, topic, rawBody);
-send(res, 200, 'ok');
+    rawBody = await readRawBody(req);
+  } catch (error) {
+    if (error instanceof WebhookTooLargeError) return send(res, 413, 'Webhook body too large');
+    throw error;
+  }
+  if (!isValidShopifyWebhookHmac(rawBody, header(req, 'x-shopify-hmac-sha256'), secret)) {
+    return send(res, 401, 'Invalid webhook signature');
+  }
+  await applyShopifyWebhook(shop, topic, rawBody);
+  send(res, 200, 'ok');
 }
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse) {

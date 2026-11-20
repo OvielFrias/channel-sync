@@ -1030,12 +1030,22 @@ test('Shopify redaction removes stored customer IDs and cascades stored shop his
   await cleanHistory();
   const date = '2026-11-19T03:00:00Z';
   const order = historyOrder(1, date, connection([historyLine(1, '20', '5')]));
-  mockHistory(t, () => ({ orders: connection([order]) }));
+  const orders = [order];
+  mockHistory(t, () => ({ orders: connection(orders) }));
   await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
   await applyShopifyWebhook(SHOP, 'customers/redact', Buffer.from('{"customer":{"id":456}}'));
+  assert.equal((await storedHistory())[0].customerId, null);
+  await applyShopifyWebhook(SHOP, 'customers/redact', Buffer.from('{"customer":{"id":"456"}}'));
+  assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId } }), 1);
+  orders.push(historyOrder(2, date, connection([])));
+  const otherCustomer = historyOrder(3, date, connection([]));
+  otherCustomer.customer.id = 'gid://shopify/Customer/789';
+  orders.push(otherCustomer);
   await syncShopifyOrderHistory(integrationId, new Date('2026-11-21T02:00:00Z'));
-  const [redacted] = await storedHistory();
-  assert.equal(redacted.customerId, null);
+  const [redacted, newOrder, otherOrder] = await storedHistory();
+  assert.deepEqual([redacted, newOrder, otherOrder].map(row => [row.customerId, row.customerRedacted]), [
+    [null, true], [null, true], [otherCustomer.customer.id, false],
+  ]);
   assert.equal(redacted.lines.length, 1);
 
   await applyShopifyWebhook(SHOP, 'shop/redact');

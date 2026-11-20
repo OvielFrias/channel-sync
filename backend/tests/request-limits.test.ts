@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { createClient } from '@libsql/client';
+import { ApolloServer } from '@apollo/server';
+import type { Context } from '../src/context.js';
+
+// Limits every caller meets before and during execution: body size, parser tokens, query depth,
+// and the Math Lab's input caps, rate limit and stored-row bounds.
+const folder = process.env.CHANNELSYNC_TEST_DIR;
+if (!folder) throw new Error('Use npm test for an isolated database');
+process.env.DATABASE_URL = 'file:' + path.join(folder, 'request-limits.db').replaceAll('\\', '/');
+const sql = createClient({ url: process.env.DATABASE_URL, intMode: 'bigint' });
+for (const migration of (await readdir('prisma/migrations')).filter(name => /^\d/.test(name)).sort()) {
+  await sql.executeMultiple(await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8'));
+}
+sql.close();
+
+const { prisma } = await import('../src/prisma.js');
+const { typeDefs } = await import('../src/schema.js');
+const { resolvers } = await import('../src/resolvers.js');
+const { signAccessToken } = await import('../src/auth.js');
+const { startGraphQLServer, MAX_BODY_BYTES } = await import('../src/graphql-server.js');
+const { queryParseOptions, MAX_QUERY_DEPTH, MAX_QUERY_TOKENS } = await import('../src/query-limits.js');
+const { MAX_MARKOV_STATES, MAX_MATH_VALUES, MAX_DATASET_JSON_BYTES } = await import('../src/services/math.js');
+
+const server = new ApolloServer<Context>({ typeDefs, resolvers, parseOptions: queryParseOptions });
+const { url, httpServer } = await startGraphQLServer(server, 0, '127.0.0.1');
+after(async () => { await server.stop(); httpServer.close(); await prisma.$disconnect(); });
+
+await prisma.user.createMany({ data: ['math-a', 'math-b', 'math-c'].map(id => ({ id, email: id + '@example.test', passwordHash: 'x' })) });
+
+async function post(body: string, user?: string) {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (user) headers.authorization = 'Bearer ' + signAccessToken(user);
+  return fetch(url, { method: 'POST', headers, body });
+}
+
+async function gql(query: string, variables: Record<string, unknown> = {}, user?: string) {
+  const res = await post(JSON.stringify({ query, variables }), user);
+  return { status: res.status, body: await res.json() as { data?: Record<string, unknown>; errors?: { message: string; extensions?: { code?: string } }[] } };
+}
+
+// __type { fields { type { ofType { ... } } } } goes one level deeper per ofType.
+const nested = (depth: number) => '{ __type(name: "Query") { fields { type { ' + 'ofType { '.repeat(depth - 4) + 'name' + ' }'.repeat(depth);
+
+test('a body over the limit is refused before it is parsed', async () => {
+  const res = await post(JSON.stringify({ query: '{ __typename }', padding: 'x'.repeat(MAX_BODY_BYTES) }));
+  assert.equal(res.status, 413);
+  res.body?.cancel();
+});
+
+test('a document over the token limit is refused by the parser', async () => {
+  const { body } = await gql('{ ' + '__typename '.repeat(MAX_QUERY_TOKENS) + '}');
+  // graphql-js words it "more that 5000 tokens".
+  assert.match(body.errors?.[0]?.message ?? '', /more th[ae]t? \d+ tokens/i);
+  assert.equal(body.data, undefined);
+});
+
+test('queries deeper than the limit are refused, the limit itself runs', async () => {
+  const allowed = await gql(nested(MAX_QUERY_DEPTH));
+  assert.equal(allowed.body.errors, undefined);
+  const refused = await gql(nested(MAX_QUERY_DEPTH + 1));
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+});
+
+test('Math Lab input is bounded', async () => {
+  const states = Array.from({ length: MAX_MARKOV_STATES + 1 }, (_, i) => 's' + i);
+  const markov = await gql('mutation($s: [String!]!) { runMarkov(sequence: $s) { states } }', { s: states }, 'math-a');
+  assert.equal(markov.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const longState = await gql('mutation($s: [String!]!) { runMarkov(sequence: $s) { states } }', { s: ['a', 'x'.repeat(101)] }, 'math-a');
+  assert.equal(longState.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const values = Array.from({ length: MAX_MATH_VALUES + 1 }, (_, i) => i);
+  const stats = await gql('mutation($v: [Float!]!) { runStats(values: $v) { n } }', { v: values }, 'math-a');
+  assert.equal(stats.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const big = await gql('mutation($d: String!) { createDataset(name: "big", dataJson: $d) { id } }',
+    { d: JSON.stringify('x'.repeat(MAX_DATASET_JSON_BYTES)) }, 'math-a');
+  assert.equal(big.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const notJson = await gql('mutation { createDataset(name: "bad", dataJson: "{") { id } }', {}, 'math-a');
+  assert.equal(notJson.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  assert.equal(await prisma.analysisJob.count({ where: { userId: 'math-a' } }), 0);
+  assert.equal(await prisma.dataset.count({ where: { userId: 'math-a' } }), 0);
+
+  const ok = await gql('mutation($s: [String!]!) { runMarkov(sequence: $s) { states } }', { s: ['a', 'b', 'a'] }, 'math-a');
+  assert.deepEqual(ok.body.data?.runMarkov, { states: ['a', 'b'] });
+});
+
+test('Math Lab runs are rate limited per user', async () => {
+  const run = (user: string) => gql('mutation { runStats(values: [1, 2, 3]) { n } }', {}, user);
+  for (let i = 0; i < 30; i++) assert.equal((await run('math-b')).body.errors, undefined);
+  const limited = await run('math-b');
+  assert.equal(limited.body.errors?.[0]?.extensions?.code, 'TOO_MANY_REQUESTS');
+  // Another user's runs are counted apart.
+  assert.equal((await run('math-c')).body.errors, undefined);
+});
+
+test('stored Math Lab rows are pruned to the newest per user', async () => {
+  const old = new Date('2026-01-01T00:00:00Z');
+  await prisma.analysisJob.createMany({ data: Array.from({ length: 205 }, (_, i) => ({
+    userId: 'math-c', type: 'STATS', inputJson: '{}', outputJson: '{}', createdAt: new Date(old.getTime() + i * 1000),
+  })) });
+  await prisma.dataset.createMany({ data: Array.from({ length: 105 }, (_, i) => ({
+    userId: 'math-c', name: 'old ' + i, dataJson: '[]', createdAt: new Date(old.getTime() + i * 1000),
+  })) });
+  assert.equal((await gql('mutation { runStats(values: [4, 5]) { n } }', {}, 'math-c')).body.errors, undefined);
+  assert.equal((await gql('mutation { createDataset(name: "newest", dataJson: "[1]") { id } }', {}, 'math-c')).body.errors, undefined);
+  assert.equal(await prisma.analysisJob.count({ where: { userId: 'math-c' } }), 200);
+  assert.equal(await prisma.dataset.count({ where: { userId: 'math-c' } }), 100);
+  assert.ok(await prisma.dataset.findFirst({ where: { userId: 'math-c', name: 'newest' } }));
+  assert.equal(await prisma.dataset.findFirst({ where: { userId: 'math-c', name: 'old 0' } }), null);
+});

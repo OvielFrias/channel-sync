@@ -53,13 +53,13 @@ function rootFields(selectionSet: SelectionSetNode, fragments: Fragments, spread
 }
 
 // How many fields deep the selection goes. A fragment's depth is worked out once, however often it is spread.
-function depth(selectionSet: SelectionSetNode | undefined, fragments: Fragments, known = new Map<string, number>()): number {
+export function selectionDepth(selectionSet: SelectionSetNode | undefined, fragments: Fragments, known = new Map<string, number>()): number {
   if (!selectionSet) return 0;
   return selectionSet.selections.reduce((deepest, selection) => {
-    if (selection.kind === Kind.FIELD) return Math.max(deepest, 1 + depth(selection.selectionSet, fragments, known));
-    if (selection.kind === Kind.INLINE_FRAGMENT) return Math.max(deepest, depth(selection.selectionSet, fragments, known));
+    if (selection.kind === Kind.FIELD) return Math.max(deepest, 1 + selectionDepth(selection.selectionSet, fragments, known));
+    if (selection.kind === Kind.INLINE_FRAGMENT) return Math.max(deepest, selectionDepth(selection.selectionSet, fragments, known));
     const name = selection.name.value;
-    if (!known.has(name)) known.set(name, depth(fragments.get(name)!.selectionSet, fragments, known));
+    if (!known.has(name)) known.set(name, selectionDepth(fragments.get(name)!.selectionSet, fragments, known));
     return Math.max(deepest, known.get(name)!);
   }, 0);
 }
@@ -102,7 +102,7 @@ export const mcpAllowlist: ApolloServerPlugin<Context> = {
         if (items > MAX_TAG_ITEMS) {
           throw refusal(`Claude can tag at most ${MAX_TAG_ITEMS} emails in one request, aliases included.`, 'BAD_USER_INPUT', 400);
         }
-        if (depth(operation.selectionSet, fragments) > MAX_DEPTH) {
+        if (selectionDepth(operation.selectionSet, fragments) > MAX_DEPTH) {
           throw refusal(`Claude can ask for fields at most ${MAX_DEPTH} levels deep.`, 'BAD_USER_INPUT', 400);
         }
       },

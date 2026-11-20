@@ -85,12 +85,12 @@ type StoredCredential = { id: string; integrationId: string; clientId: string | 
 
 // Per-store custom app when present, otherwise the platform app. A credential row
 // with both app fields null means the store uses the platform app.
-async function findStoreApp(shop: string): Promise<StoreApp> {
+async function findStoreApp(shop: string, includeDisabled = false): Promise<StoreApp> {
   const integration = await prisma.integration.findUnique({
     where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
     include: { shopifyCredential: true },
   });
-  if (!integration?.enabled || !integration.shopifyCredential) {
+  if (!integration?.shopifyCredential || (!includeDisabled && !integration.enabled)) {
     throw new StoreNotRegisteredError('No enabled Shopify app is registered for ' + shop);
   }
   return storeApp(integration.shopifyCredential, shop);
@@ -164,12 +164,19 @@ function storeApp(credential: StoredCredential, shop: string): StoreApp {
   };
 }
 
+const privacyTopics = new Set(['shop/redact', 'customers/redact', 'customers/data_request']);
+
 /** The app secret used to verify this store's webhooks, or null for an unknown store. */
-export async function shopifyWebhookSecret(shop: string): Promise<string | null> {
+export async function shopifyWebhookSecret(shop: string, topic: string): Promise<string | null> {
+  const privacy = privacyTopics.has(topic);
+  if (!privacy && topic !== 'app/uninstalled') return null;
   try {
-    return (await findStoreApp(shop)).clientSecret;
+    return (await findStoreApp(shop, privacy)).clientSecret;
   } catch (error) {
-    if (error instanceof StoreNotRegisteredError) return null;
+    // Shopify sends privacy webhooks for every store that installed the platform app, including
+    // stores never connected here. They are still checked with the platform secret, so a forged
+    // one gets a 401 and a genuine one is acknowledged with nothing to apply.
+    if (error instanceof StoreNotRegisteredError) return privacy && platformAppConfigured() ? process.env.SHOPIFY_APP_CLIENT_SECRET!.trim() : null;
     throw error;
   }
 }
@@ -302,6 +309,17 @@ export function isValidShopifyWebhookHmac(rawBody: Buffer, hmac: string | undefi
  * data and token while keeping app configuration available for reconnection.
  */
 export async function applyShopifyWebhook(shop: string, topic: string, rawBody?: Buffer): Promise<number> {
+  const privacy = privacyTopics.has(topic);
+  if (!privacy && topic !== 'app/uninstalled') return 0;
+  const payload = privacy && rawBody
+    ? JSON.parse(rawBody.toString()) as { shop_domain?: unknown; customer?: { id?: number | string } } | null
+    : null;
+  if (payload?.shop_domain !== undefined && payload.shop_domain !== shop) {
+    console.warn('Ignoring Shopify privacy webhook with mismatched shop domain');
+    return 0;
+  }
+  if (topic === 'customers/data_request') return 0;
+
   const integration = await prisma.integration.findUnique({
     where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
     select: { id: true },
@@ -313,6 +331,7 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       const { count } = await db.metric.deleteMany({ where: { integrationId: integration.id } });
       await db.shopifyOrder.deleteMany({ where: { integrationId: integration.id } });
       await db.shopifyOrderSync.deleteMany({ where: { integrationId: integration.id } });
+      await db.shopifyRedactedCustomer.deleteMany({ where: { integrationId: integration.id } });
       await db.shopifyCredential.updateMany({
         where: { integrationId: integration.id },
         data: { encryptedAccessToken: null, grantedScopes: null },
@@ -322,14 +341,19 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     return deleted;
   }
 
-  if (topic === 'customers/redact' && rawBody) {
-    const payload = JSON.parse(rawBody.toString()) as { customer?: { id?: number | string } };
-    const id = payload.customer?.id;
+  if (topic === 'customers/redact') {
+    const id = payload?.customer?.id;
     if ((typeof id === 'number' && Number.isSafeInteger(id)) || (typeof id === 'string' && /^\d+$/.test(id))) {
-      const { count } = await prisma.shopifyOrder.updateMany({
-        where: { integrationId: integration.id, customerId: `gid://shopify/Customer/${id}` },
-        data: { customerId: null, customerRedacted: true },
-      });
+      const customerId = `gid://shopify/Customer/${id}`;
+      const key = { integrationId: integration.id, customerId };
+      const [, { count }] = await prisma.$transaction([
+        prisma.shopifyRedactedCustomer.upsert({
+          where: { integrationId_customerId: key }, create: key, update: {},
+        }),
+        prisma.shopifyOrder.updateMany({
+          where: key, data: { customerId: null, customerRedacted: true },
+        }),
+      ]);
       return count;
     }
   }

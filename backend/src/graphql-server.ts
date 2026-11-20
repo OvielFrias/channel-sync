@@ -6,11 +6,14 @@ import { frontendOrigin } from './services/public-url.js';
 import { contextFromAuthHeader, type Context } from './context.js';
 import { mcpAllowlist } from './mcp-allowlist.js';
 import { handleOAuthRequest } from './oauth-server.js';
+import { queryLimits } from './query-limits.js';
 import { clientIp } from './rate-limit.js';
 
 // Apollo's standalone server allows every origin and cannot be configured, so this
 // serves GraphQL itself to let FRONTEND_ORIGIN restrict browser access.
-const MAX_BODY_BYTES = 50 * 1024 * 1024;
+// No operation takes more than a few hundred KB (Math Lab input and datasets are the largest), and
+// the body is buffered and parsed before anyone is signed in.
+export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 /** CORS response headers for a request from `origin`. Empty when that origin may not call the API. */
 export function corsHeaders(origin: string | undefined): Record<string, string> {
@@ -83,6 +86,7 @@ export async function startGraphQLServer(server: ApolloServer<Context>, port: nu
     res.end();
   }));
   server.addPlugin(ApolloServerPluginDrainHttpServer({ httpServer }));
+  server.addPlugin(queryLimits);
   server.addPlugin(mcpAllowlist);
   await server.start();
   await new Promise<void>(resolve => httpServer.listen({ port, host }, resolve));
