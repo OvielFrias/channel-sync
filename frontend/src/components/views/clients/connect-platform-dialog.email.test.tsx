@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONNECT_EMAIL_PLATFORM } from '@/lib/graphql';
-import type { Client } from '@/types';
+import type { Client, Integration } from '@/types';
 import { ConnectPlatformDialog } from './connect-platform-dialog';
 
 const connectEmailPlatform = vi.fn();
@@ -69,5 +69,47 @@ describe('ConnectPlatformDialog email platforms', () => {
 
     expect(await screen.findByText(/Klaviyo rejected this API key/)).toBeInTheDocument();
     expect(screen.getByLabelText(/klaviyo api key/i)).toHaveValue('');
+  });
+});
+
+describe('ConnectPlatformDialog with existing connections', () => {
+  const connection = (platform: string, clientId = 'client-1'): Integration => ({
+    id: `int-${platform}-${clientId}`,
+    clientId,
+    platform,
+    sourceAccountId: `${platform}-account`,
+    sourceTimezone: 'UTC',
+    enabled: true,
+    connectionStatus: 'connected',
+    installUrl: null,
+  });
+  const optionValues = () =>
+    Array.from(screen.getByLabelText<HTMLSelectElement>(/^platform$/i).options).map((o) => o.value);
+
+  it('hides both email platforms once one is connected, and says what is already there', () => {
+    render(
+      <ConnectPlatformDialog
+        client={client}
+        integrations={[connection('omnisend'), connection('klaviyo', 'other-client')]}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(optionValues()).toEqual(['meta_ads']);
+    expect(screen.getByText(/Already connected: Omnisend\./)).toBeInTheDocument();
+  });
+
+  it('offers nothing when the client has every platform it may connect', () => {
+    render(
+      <ConnectPlatformDialog
+        client={client}
+        integrations={[connection('meta_ads'), connection('klaviyo')]}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(optionValues()).toEqual([]);
+    expect(screen.getByText('Acme has every platform connected.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^connect$/i })).toBeDisabled();
   });
 });

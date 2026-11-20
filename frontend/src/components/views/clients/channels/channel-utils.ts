@@ -16,6 +16,22 @@ export function formatMoney(amount: string, currency: string) {
 // account the same way. Re-exported here because the channel tabs import them together.
 export { channelLabel, formatConnectionLabel, platformLabel, shortId } from '@/lib/connection-label';
 
+export type ConnectablePlatform = 'shopify' | 'meta_ads' | 'klaviyo' | 'omnisend';
+
+const EMAIL_PLATFORMS: readonly string[] = ['klaviyo', 'omnisend'];
+
+/**
+ * Platforms a client can still connect. A client has at most one Shopify store, one Meta ad account and one email
+ * platform, so a connected Klaviyo hides Omnisend too until it is removed. Pending connections count as taken.
+ */
+export function connectablePlatforms(integrations: Pick<Integration, 'platform'>[]): ConnectablePlatform[] {
+  const taken = new Set(integrations.map((integration) => integration.platform));
+  const hasEmail = EMAIL_PLATFORMS.some((platform) => taken.has(platform));
+  return (['shopify', 'meta_ads', 'klaviyo', 'omnisend'] as const).filter((platform) =>
+    EMAIL_PLATFORMS.includes(platform) ? !hasEmail : !taken.has(platform),
+  );
+}
+
 export function isLowStock(item: Pick<ShopifyInventoryItem, 'tracked' | 'quantity'>): boolean {
   return item.tracked && item.quantity !== null && item.quantity <= LOW_STOCK_THRESHOLD;
 }

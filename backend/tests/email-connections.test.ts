@@ -47,13 +47,14 @@ await prisma.organizationMembership.createMany({ data: [
 await prisma.client.createMany({ data: [
   { id: 'client-a', organizationId: 'org-a', name: 'A', reportingTimezone: 'UTC' },
   { id: 'client-a2', organizationId: 'org-a', name: 'A2', reportingTimezone: 'UTC' },
+  { id: 'client-a3', organizationId: 'org-a', name: 'A3', reportingTimezone: 'UTC' },
   { id: 'client-b', organizationId: 'org-b', name: 'B', reportingTimezone: 'UTC' },
 ] });
 await prisma.clientMembership.create({ data: { userId: 'analyst-a', clientId: 'client-a' } });
 
 // Each key maps to one provider account; anything else is rejected the way the provider would.
 const KLAVIYO_KEYS: Record<string, string> = { pk_test_alpha: 'KLV_A', pk_test_alpha_rotated: 'KLV_A', pk_test_beta: 'KLV_B' };
-const OMNISEND_KEYS: Record<string, string> = { 'omni-test-key': 'brand-1' };
+const OMNISEND_KEYS: Record<string, string> = { 'omni-test-key': 'brand-1', 'omni-test-key-2': 'brand-2' };
 let requests: { url: string; headers: Headers }[] = [];
 let klaviyoDown = false;
 beforeEach(() => {
@@ -129,7 +130,7 @@ test('an owner connects Klaviyo: the key is checked, stored encrypted, and never
 });
 
 test('an admin connects Omnisend with X-API-KEY; an unknown provider timezone falls back to UTC', async () => {
-  const result = await connect('client-a', 'omnisend', 'omni-test-key', 'admin-a');
+  const result = await connect('client-a2', 'omnisend', 'omni-test-key', 'admin-a');
   assert.equal(result.errors, undefined);
   assert.equal(result.data.connectEmailPlatform.sourceAccountId, 'brand-1');
   assert.equal(result.data.connectEmailPlatform.sourceTimezone, 'UTC');
@@ -171,7 +172,7 @@ test('rejected keys, wrong key formats and unknown platforms leave nothing behin
 
 test('an account bound to one client cannot be taken over; the same client can rotate its key', async () => {
   // Same Klaviyo account, another client in the same organization, then another organization.
-  assert.equal(code(await connect('client-a2', 'klaviyo', 'pk_test_alpha', 'owner-a')), 'FORBIDDEN');
+  assert.equal(code(await connect('client-a3', 'klaviyo', 'pk_test_alpha', 'owner-a')), 'FORBIDDEN');
   assert.equal(code(await connect('client-b', 'klaviyo', 'pk_test_alpha', 'owner-b')), 'FORBIDDEN');
   assert.equal((await prisma.integration.findFirstOrThrow({ where: { sourceAccountId: 'KLV_A' } })).clientId, 'client-a');
 
@@ -181,13 +182,25 @@ test('an account bound to one client cannot be taken over; the same client can r
   assert.equal(await prisma.integration.count({ where: { platform: 'klaviyo', sourceAccountId: 'KLV_A' } }), 1);
 });
 
+test('a client has one email platform: a second account or the other platform is refused until removed', async () => {
+  const before = await prisma.integration.count();
+  const omnisend = await connect('client-a', 'omnisend', 'omni-test-key-2', 'owner-a');
+  assert.equal(code(omnisend), 'BAD_USER_INPUT');
+  assert.match(omnisend.errors[0].message, /Klaviyo is already connected for this client/);
+  const secondKlaviyo = await connect('client-a', 'klaviyo', 'pk_test_beta', 'owner-a');
+  assert.equal(code(secondKlaviyo), 'BAD_USER_INPUT');
+  assert.equal(await prisma.integration.count(), before);
+  assert.equal(await prisma.integration.count({ where: { sourceAccountId: { in: ['brand-2', 'KLV_B'] } } }), 0);
+  // The existing connection keeps its key.
+  assert.equal(decryptSecret((await storedKey('klaviyo', 'KLV_A'))!.encryptedApiKey), 'pk_test_alpha_rotated');
+});
+
 test('readers see the connection status and account name; deleting removes the stored key', async () => {
   const listed = await request('{ integrations(clientId:"client-a") { platform connectionStatus accountName } }', 'analyst-a');
   assert.deepEqual(
     listed.data.integrations.sort((x: { platform: string }, y: { platform: string }) => x.platform.localeCompare(y.platform)),
     [
       { platform: 'klaviyo', connectionStatus: 'connected', accountName: 'Brand KLV_A' },
-      { platform: 'omnisend', connectionStatus: 'connected', accountName: 'Omni Brand' },
     ],
   );
 
@@ -196,4 +209,9 @@ test('readers see the connection status and account name; deleting removes the s
   assert.equal(removed.errors, undefined);
   assert.equal(await prisma.emailCredential.count({ where: { integrationId: klaviyo.id } }), 0);
   assert.equal(await prisma.integration.count({ where: { id: klaviyo.id } }), 0);
+
+  // With Klaviyo removed, the client can connect Omnisend.
+  const omnisend = await connect('client-a', 'omnisend', 'omni-test-key-2', 'owner-a');
+  assert.equal(omnisend.errors, undefined);
+  assert.equal(omnisend.data.connectEmailPlatform.sourceAccountId, 'brand-2');
 });

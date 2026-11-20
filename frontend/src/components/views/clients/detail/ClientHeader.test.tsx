@@ -100,4 +100,28 @@ describe('ClientHeader status and connections', () => {
 
     expect(screen.getByRole('button', { name: 'Date range: Oct 1 – Oct 31, 2026' })).toBeInTheDocument();
   });
+
+  it('hides Connect once the client has Shopify, Meta and an email platform', () => {
+    const connected = (platform: string): Integration => ({
+      ...metaIntegration,
+      id: `int-${platform}`,
+      platform,
+      sourceAccountId: `${platform}-account`,
+      connectionStatus: 'connected',
+    });
+    const { rerender } = render(
+      <ClientHeader {...props({ isAdmin: true, integrations: [connected('shopify'), connected('meta_ads')] })} />,
+    );
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument();
+
+    rerender(
+      <ClientHeader
+        {...props({
+          isAdmin: true,
+          integrations: [connected('shopify'), connected('meta_ads'), connected('klaviyo')],
+        })}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
+  });
 });

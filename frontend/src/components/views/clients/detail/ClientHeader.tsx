@@ -10,6 +10,7 @@ import { Link } from '@/components/ui/link';
 import { StatusDot } from '@/components/ui/status-dot';
 import {
   channelLabel,
+  connectablePlatforms,
   connectionLabel,
   formatConnectionLabel,
 } from '@/components/views/clients/channels';
@@ -119,7 +120,7 @@ export function ClientHeader({
             );
           })}
 
-          {isAdmin && (
+          {isAdmin && connectablePlatforms(integrations).length > 0 && (
             <button
               type="button"
               onClick={onConnectPlatform}
