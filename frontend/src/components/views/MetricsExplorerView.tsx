@@ -5,6 +5,7 @@ import { GET_CLIENTS, GET_INTEGRATIONS, GET_METRICS } from '../../lib/graphql';
 import { useOrganization } from '../../context/OrganizationContext';
 import type { Client, Integration, Metric } from '../../types';
 import { METRIC_OPTIONS, type MetricOption } from '@/lib/metric-options';
+import { formatConnectionLabel } from '@/lib/connection-label';
 import { cn, formatCurrency } from '@/lib/utils';
 import { PageBody } from '@/components/ui/page-layout';
 import { Section } from '@/components/ui/section';
@@ -178,7 +179,8 @@ export function MetricsExplorerView() {
               >
                 {integrations.map((i) => (
                   <option key={i.id} value={i.id}>
-                    {i.platform} ({i.sourceAccountId})
+                    {/* Developer screen: the readable name plus the raw id used by the API. */}
+                    {formatConnectionLabel(i)} ({i.platform}, {i.sourceAccountId})
                   </option>
                 ))}
               </Select>

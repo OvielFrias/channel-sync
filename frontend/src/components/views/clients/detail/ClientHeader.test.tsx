@@ -86,38 +86,29 @@ describe('ClientHeader status and connections', () => {
       />,
     );
 
-    const chip = screen.getByRole('button', { name: 'Meta: Not registered' });
-    expect(chip).toHaveTextContent('Meta');
-    expect(chip).toHaveAttribute('title', 'Meta · act_1092837465 · Not registered');
+    // The chip reads as a short account label; the raw id stays in the tooltip for support.
+    const chip = screen.getByRole('button', { name: /act_…7465.*Not registered/i });
+    expect(chip).toHaveTextContent('act_…7465');
+    expect(chip).toHaveAttribute('title', 'act_1092837465 · Not registered');
 
     await user.click(chip);
     expect(onSelectTab).toHaveBeenCalledWith('ads');
   });
 
-  const connected = (platform: string): Integration => ({
-    ...metaIntegration,
-    id: `int-${platform}`,
-    platform,
-    sourceAccountId: `${platform}-account`,
-    connectionStatus: 'connected',
-  });
+  it('shows the selected range on the range picker', () => {
+    render(<ClientHeader {...props({ range: { from: '2026-10-01', to: '2026-10-31', preset: null } })} />);
 
-  it('shows one platform name per connection, not account ids, and opens its tab', async () => {
-    const user = userEvent.setup();
-    const onSelectTab = vi.fn();
-    render(
-      <ClientHeader
-        {...props({ integrations: [connected('shopify'), connected('omnisend')], onSelectTab })}
-      />,
-    );
-
-    expect(screen.getByRole('button', { name: 'Shopify: Connected' })).toHaveTextContent(/^Shopify$/);
-    expect(screen.queryByText('shopify-account')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Omnisend: Connected' }));
-    expect(onSelectTab).toHaveBeenCalledWith('email');
+    expect(screen.getByRole('button', { name: 'Date range: Oct 1 – Oct 31, 2026' })).toBeInTheDocument();
   });
 
   it('hides Connect once the client has Shopify, Meta and an email platform', () => {
+    const connected = (platform: string): Integration => ({
+      ...metaIntegration,
+      id: `int-${platform}`,
+      platform,
+      sourceAccountId: `${platform}-account`,
+      connectionStatus: 'connected',
+    });
     const { rerender } = render(
       <ClientHeader {...props({ isAdmin: true, integrations: [connected('shopify'), connected('meta_ads')] })} />,
     );
@@ -132,11 +123,5 @@ describe('ClientHeader status and connections', () => {
       />,
     );
     expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
-  });
-
-  it('shows the selected range on the range picker', () => {
-    render(<ClientHeader {...props({ range: { from: '2026-10-01', to: '2026-10-31', preset: null } })} />);
-
-    expect(screen.getByRole('button', { name: 'Date range: Oct 1 – Oct 31, 2026' })).toBeInTheDocument();
   });
 });

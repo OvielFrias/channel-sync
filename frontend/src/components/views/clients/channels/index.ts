@@ -3,10 +3,11 @@ export { InventoryTab } from './InventoryTab';
 export { AdsTab } from './AdsTab';
 export { EmailTab } from './EmailTab';
 export {
-  shortAccountLabel,
   channelLabel,
+  formatConnectionLabel,
   formatMoney,
   platformLabel,
+  shortId,
   isLowStock,
   needsConnectionSetup,
   LOW_STOCK_THRESHOLD,

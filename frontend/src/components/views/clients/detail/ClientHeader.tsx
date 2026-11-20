@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { AlertTriangle, Check, ChevronLeft, MoreHorizontal, Plus } from 'lucide-react';
+import { ChevronLeft, MoreHorizontal, Plus, ShoppingBag, Megaphone } from 'lucide-react';
 import { navigate } from '@/lib/router';
 import { cn } from '@/lib/utils';
 import { healthLabel } from '@/lib/client-health';
@@ -9,9 +9,10 @@ import { Button } from '@/components/ui/button';
 import { Link } from '@/components/ui/link';
 import { StatusDot } from '@/components/ui/status-dot';
 import {
+  channelLabel,
   connectablePlatforms,
   connectionLabel,
-  platformLabel,
+  formatConnectionLabel,
 } from '@/components/views/clients/channels';
 import type { DateRangeValue } from '@/lib/date-range';
 import { DateRangePicker, type DateRangeSelection } from './DateRangePicker';
@@ -36,12 +37,10 @@ export interface ClientHeaderProps {
   onDeleteClient: () => void;
 }
 
-/** The tab that shows a channel's data. */
-function channelTab(platform: string) {
-  if (platform === 'shopify') return 'inventory';
-  if (platform === 'meta_ads') return 'ads';
-  if (platform === 'klaviyo' || platform === 'omnisend') return 'email';
-  return 'overview';
+function statusDotClass(status: string) {
+  if (status === 'connected') return 'bg-success';
+  if (status === 'awaiting_install' || status === 'not_registered') return 'bg-warning';
+  return 'bg-muted-foreground';
 }
 
 export function ClientHeader({
@@ -88,33 +87,35 @@ export function ClientHeader({
           )}
         </div>
 
-        {/* Channel chips: one per connected platform, with a check when it is working. */}
+        {/* Channel chips */}
         <div className="flex flex-wrap items-center gap-1.5 sm:ml-2">
           {integrations.map((intg) => {
-            const connected = intg.connectionStatus === 'connected';
+            const isShopify = intg.platform === 'shopify';
+            const isMeta = intg.platform === 'meta_ads';
+            const label = formatConnectionLabel(intg);
             const state = connectionLabel(intg.connectionStatus);
-            const name = platformLabel(intg.platform);
+            const targetTab = isShopify ? 'inventory' : isMeta ? 'ads' : 'overview';
 
             return (
               <button
                 key={intg.id}
                 type="button"
-                aria-label={`${name}: ${state}`}
-                title={`${name} · ${intg.sourceAccountId} · ${state}`}
-                onClick={() => onSelectTab(channelTab(intg.platform))}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors',
-                  connected
-                    ? 'bg-muted/40 text-foreground hover:bg-muted'
-                    : 'border-warning/40 bg-warning/10 text-warning hover:bg-warning/15',
-                )}
+                aria-label={`${channelLabel(intg)} — ${state}`}
+                // The full provider id stays reachable for support without taking up the chip.
+                title={`${intg.sourceAccountId} · ${state}`}
+                onClick={() => onSelectTab(targetTab)}
+                className="inline-flex max-w-[12rem] items-center gap-1.5 rounded-full border bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
               >
-                {connected ? (
-                  <Check aria-hidden className="size-3 text-success" />
-                ) : (
-                  <AlertTriangle aria-hidden className="size-3" />
-                )}
-                {name}
+                {isShopify ? (
+                  <ShoppingBag className="size-3 shrink-0 text-muted-foreground" />
+                ) : isMeta ? (
+                  <Megaphone className="size-3 shrink-0 text-muted-foreground" />
+                ) : null}
+                <span className="truncate">{label}</span>
+                <span
+                  aria-hidden
+                  className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(intg.connectionStatus))}
+                />
               </button>
             );
           })}

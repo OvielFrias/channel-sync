@@ -12,7 +12,7 @@ import { StatStrip } from '@/components/ui/stat-strip';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TrendOverlayChart, type DailyPoint } from '@/components/TrendOverlayChart';
 import {
-  shortAccountLabel,
+  formatConnectionLabel,
 } from './channel-utils';
 import {
   AccountSelector,
@@ -333,7 +333,7 @@ function AllMetaView({
 
       {unavailable.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          Not showing {unavailable.map((intg) => shortAccountLabel(intg)).join(', ')} — the
+          Not showing {unavailable.map((intg) => formatConnectionLabel(intg)).join(', ')} — the
           connection needs setup.
         </p>
       )}
@@ -393,7 +393,7 @@ export function AdsTab({
     { id: 'all', label: 'All' },
     ...metaIntegrations.map((i) => ({
       id: i.id,
-      label: shortAccountLabel(i),
+      label: formatConnectionLabel(i),
     })),
   ];
 

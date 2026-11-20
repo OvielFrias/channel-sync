@@ -122,3 +122,23 @@ Limits and open checks:
   The two agreed on the day checked (10 ÷ 10), which cannot tell them apart.
 - Refunds were not exercised against a live store, because the dev store had none in the window.
 - Daily boundaries use the integration's `sourceTimezone`. It must be the store's own timezone.
+
+## Stored order history
+
+The scheduled sync imports Shopify orders, merchandise lines, and dated refunds after
+daily totals. It stores the shop-currency amounts as decimal text. It starts with
+the history Shopify exposes and then refreshes orders updated since the last
+successful sync, with two days of overlap.
+
+Shopify's current inventory unit cost is a snapshot. Costs on orders stored within
+two days of processing approximate the cost at sale (`shopify_at_sync`).
+Costs captured on older orders use the cost available during the import
+(`shopify_backfill`) and are an approximation for historical reporting. Once
+captured, a cost stays frozen. Missing cost is stored as null (`none`) and can
+be filled on a later sync only while the order is within two days of processing.
+
+When the app has Shopify approval for `read_all_orders`, set
+`SHOPIFY_REQUEST_ALL_ORDERS=true` and have the merchant reopen the install link.
+The next sync backfills the full history after Shopify grants the scope.
+`Integration.shopifyOrderSync` reports scope, re-approval, and backfill status
+to users with access to the client.

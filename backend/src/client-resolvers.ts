@@ -2,7 +2,7 @@ import { prisma } from './prisma.js';
 import { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
 import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, organizationClientScope, platform, timezone } from './access.js';
-import { installUrl as shopifyInstallUrl } from './services/shopify-oauth.js';
+import { hasShopifyAllOrders, installUrl as shopifyInstallUrl, requestsShopifyAllOrders } from './services/shopify-oauth.js';
 import { fetchBusinessHealthSignals, fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
 import { deleteIntegrations, revokeShopifyTokens } from './services/integration-removal.js';
 
@@ -36,6 +36,30 @@ function viewerIsAdmin(ctx: Context) {
 }
 
 export const integrationResolvers = {
+  shopifyOrderSync: async (parent: { id: string; platform: string }, _: unknown, ctx: Context) => {
+    if (parent.platform !== 'shopify') return null;
+    const user = await actor(ctx);
+    const integration = await prisma.integration.findFirst({
+      where: { id: parent.id, platform: 'shopify', client: clientScope(user) },
+      select: {
+        shopifyOrderSync: true,
+        shopifyCredential: { select: { grantedScopes: true, encryptedAccessToken: true } },
+      },
+    });
+    if (!integration) return forbidden();
+    const { shopifyCredential: credential, shopifyOrderSync: state } = integration;
+    const connected = !!credential?.encryptedAccessToken;
+    const readAllOrdersGranted = connected && hasShopifyAllOrders(credential.grantedScopes);
+    const backfillComplete = state?.readAllOrdersGranted === readAllOrdersGranted && state.backfillComplete;
+    return {
+      readAllOrdersGranted,
+      // Re-approving only helps once the app actually requests the scope.
+      needsReapproval: connected && !readAllOrdersGranted && requestsShopifyAllOrders(),
+      backfillComplete,
+      historyComplete: backfillComplete && !!state?.historyComplete,
+      oldestOrderAt: state?.oldestOrderAt?.toISOString() ?? null,
+    };
+  },
   connectionStatus: async (parent: IntegrationRow, _: unknown, ctx: Context) => {
     if (!parent.enabled) return 'disabled';
     if (parent.platform === 'shopify') {

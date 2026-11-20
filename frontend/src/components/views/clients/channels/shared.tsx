@@ -9,7 +9,7 @@ import {
   CONNECTION_COPY,
   connectionBadgeVariant,
   connectionLabel,
-  shortAccountLabel,
+  formatConnectionLabel,
 } from './channel-utils';
 
 /** Inline result of a sync or other action: a dot plus one line, red only for errors. */
@@ -43,8 +43,9 @@ export function ChannelStatusCard({
       <div className="min-w-0 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={connectionBadgeVariant(status)}>{connectionLabel(status)}</Badge>
-          <span className="truncate font-mono text-xs text-muted-foreground" title={integration.sourceAccountId}>
-            {integration.sourceAccountId}
+          {/* The readable name, with the raw provider id kept in the tooltip for support. */}
+          <span className="truncate text-xs text-muted-foreground" title={integration.sourceAccountId}>
+            {formatConnectionLabel(integration)}
           </span>
         </div>
         <p className="max-w-prose text-sm text-muted-foreground">
@@ -86,8 +87,8 @@ export function StoredDataNotice({
               <Badge variant={connectionBadgeVariant(integration.connectionStatus)}>
                 {connectionLabel(integration.connectionStatus)}
               </Badge>
-              <span className="truncate font-mono text-xs text-muted-foreground">
-                {shortAccountLabel(integration)}
+              <span className="truncate text-xs text-muted-foreground" title={integration.sourceAccountId}>
+                {formatConnectionLabel(integration)}
               </span>
             </span>
           ))}

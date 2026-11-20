@@ -117,6 +117,11 @@ beforeEach(() => {
           sales: { tableData: { rows: salesRows }, parseErrors: [] }, traffic: { tableData: { rows: trafficRows }, parseErrors: [] } } });
       }
       const pageInfo = { hasNextPage: false, endCursor: null };
+      if (query.includes('OrderSyncInstallation')) {
+        return Response.json({ data: { shop: { createdAt: '2020-01-01T00:00:00Z' },
+          currentAppInstallation: { accessScopes: scopeGranted.split(',').map(handle => ({ handle })) } } });
+      }
+      if (query.includes('OrderSyncOrders')) return Response.json({ data: { orders: { pageInfo, nodes: [] } } });
       if (query.includes('BusinessHealthInventory')) {
         return Response.json({ data: { productVariants: { pageInfo, nodes: [{
           ...variant('1', 3), product: { id: 'gid://shopify/Product/1', title: 'Tee' },
@@ -744,17 +749,266 @@ test('scheduled Meta sync imports an account day that closes while the run is in
   assert.deepEqual(untils, [expected.until]);
 });
 
-test('a completed install starts the store\'s first sync', async () => {
+test('a completed install starts the store\'s first sync and a history failure preserves daily totals', async () => {
   const { syncQueueIdle } = await import('../sync-scheduler.js');
   await prisma.metric.deleteMany({ where: { integrationId } });
   const previous = process.env.SYNC_SCHEDULE;
+  const shopFetch = globalThis.fetch;
+  let dailyCountAtHistoryStart: number | undefined;
+  globalThis.fetch = async (input, init) => {
+    if (String(init?.body).includes('OrderSyncInstallation')) {
+      dailyCountAtHistoryStart = (await dailyRows('net_sales')).length;
+      return new Response(null, { status: 503 });
+    }
+    return shopFetch(input, init);
+  };
   process.env.SYNC_SCHEDULE = '';
   try {
     assert.equal(await completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' })), SHOP);
     await syncQueueIdle();
   } finally {
     process.env.SYNC_SCHEDULE = previous;
+    globalThis.fetch = shopFetch;
   }
+  assert.equal(dailyCountAtHistoryStart, 2, 'daily totals are already stored');
   assert.equal(await prisma.metric.count({ where: { integrationId, metricKey: 'order_revenue' } }), 2);
   assert.deepEqual((await dailyRows('net_sales')).map(row => row.sourceKey), ['day:' + dayOffset(-2), 'day:' + dayOffset(-1)]);
+});
+
+const money = (amount: string) => ({ shopMoney: { amount } });
+const connection = <T>(nodes: T[], endCursor: string | null = null) => ({
+  nodes, pageInfo: { hasNextPage: endCursor !== null, endCursor },
+});
+function historyLine(id: number, amount: string, cost: string | null, currentQuantity = 1) {
+  return {
+    id: `gid://shopify/LineItem/${id}`, currentQuantity, isGiftCard: id === 5, product: { id: 'gid://shopify/Product/1' },
+    priceAfterAllDiscountsBeforeTaxesSet: money(amount),
+    variant: { id: `gid://shopify/ProductVariant/${id}`, inventoryItem: { unitCost: cost === null ? null : { amount: cost } } },
+  };
+}
+function historyOrder(id: number, processedAt: string, lineItems: ReturnType<typeof connection<ReturnType<typeof historyLine>>>) {
+  return {
+    id: `gid://shopify/Order/${id}`, createdAt: processedAt, processedAt, updatedAt: processedAt,
+    cancelledAt: null, test: false, currencyCode: 'USD', customer: { id: 'gid://shopify/Customer/456' },
+    lineItems, refunds: [] as Array<{ id: string; processedAt: string; totalRefundedSet: ReturnType<typeof money>; duties: [] }>,
+  };
+}
+
+function mockHistory(t: TestContext, respond: (operation: string, variables: Record<string, unknown>) => object | Response) {
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    if (!String(input).includes('/graphql.json')) return original(input, init);
+    assert.match(String(input), /\/admin\/api\/2026-10\/graphql\.json$/);
+    const { query, variables } = JSON.parse(String(init?.body));
+    const operation = /query (\w+)/.exec(query)?.[1];
+    if (operation === 'OrderSyncInstallation') {
+      return Response.json({ data: { shop: { createdAt: '2022-01-01T00:00:00Z' },
+        currentAppInstallation: { accessScopes: scopeGranted.split(',').map(handle => ({ handle })) } } });
+    }
+    assert.ok(operation);
+    const result = respond(operation, variables);
+    return result instanceof Response ? result : Response.json({ data: result });
+  });
+}
+
+async function cleanHistory() {
+  await prisma.shopifyOrder.deleteMany({ where: { integrationId } });
+  await prisma.shopifyOrderSync.deleteMany({ where: { integrationId } });
+  await completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' }));
+}
+
+function storedHistory() {
+  return prisma.shopifyOrder.findMany({
+    where: { integrationId }, orderBy: { shopifyId: 'asc' },
+    include: {
+      lines: { orderBy: { shopifyId: 'asc' } },
+      refunds: { orderBy: { shopifyId: 'asc' }, include: { lines: { orderBy: { sourceKey: 'asc' } } } },
+    },
+  });
+}
+
+test('order history paginates orders and lines, preserves null and frozen cost, and replays idempotently', async t => {
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  await cleanHistory();
+  const now = new Date('2026-11-20T02:00:00Z');
+  const paged = historyOrder(1, '2026-11-19T03:00:00Z', connection([historyLine(1, '10.25', '2.35')], 'lines-2'));
+  const second = historyOrder(2, '2026-11-19T04:00:00Z', connection([historyLine(3, '5', null)]));
+  let changed = false;
+  const cursors: unknown[] = [];
+  mockHistory(t, (operation, variables) => {
+    if (operation === 'OrderSyncLines') {
+      assert.deepEqual(variables, { id: paged.id, after: 'lines-2' });
+      return { order: { lineItems: connection([historyLine(5, '2', null)]) } };
+    }
+    assert.equal(operation, 'OrderSyncOrders');
+    cursors.push(variables.after);
+    if (!changed) {
+      assert.equal(variables.sort, 'CREATED_AT');
+      assert.equal(variables.search, "created_at:>='2026-09-21T02:00:00.000Z' created_at:<'2026-11-20T02:00:00.000Z'");
+    } else {
+      assert.equal(variables.sort, 'UPDATED_AT');
+      assert.equal(variables.search, "updated_at:>='2026-11-18T02:00:00.000Z' updated_at:<'2026-11-21T02:00:00.000Z'");
+    }
+    if (variables.after === 'orders-2') return { orders: connection([second]) };
+    const firstLine = changed ? historyLine(1, '10.25', '7.50') : paged.lineItems.nodes[0];
+    return { orders: connection([{ ...paged, lineItems: connection([firstLine], 'lines-2') }], 'orders-2') };
+  });
+
+  await syncShopifyOrderHistory(integrationId, now);
+  const initial = await storedHistory();
+  assert.deepEqual(initial.flatMap(order => order.lines.map(line => [line.unitCost, line.costSource, line.isGiftCard])), [
+    ['2.35', 'shopify_at_sync', false], [null, 'none', true], [null, 'none', false],
+  ]);
+  assert.equal(initial[0].customerId, 'gid://shopify/Customer/456');
+  assert.equal(initial[0].lines[0].discountedSubtotal, '10.25');
+
+  changed = true;
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-21T02:00:00Z'));
+  assert.deepEqual(await storedHistory(), initial);
+  assert.deepEqual(cursors, [null, 'orders-2', null, 'orders-2']);
+});
+
+test('updated orders store late line and standalone refunds on their processed dates', async t => {
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  await cleanHistory();
+  const line = historyLine(1, '24.60', '4', 2);
+  const order = historyOrder(1, '2026-11-01T02:00:00Z', connection([line]));
+  const lineRefund = 'gid://shopify/Refund/40', standalone = 'gid://shopify/Refund/41';
+  const refundAt = '2026-11-20T04:00:00Z', standaloneAt = '2026-11-21T04:00:00Z';
+  const retainedLine = historyLine(1, '12.30', '9');
+  let refunded = false;
+  mockHistory(t, (operation, variables) => {
+    if (operation === 'OrderSyncOrders') {
+      if (!refunded) return { orders: connection([order]) };
+      assert.equal(variables.sort, 'UPDATED_AT');
+      return { orders: connection([{
+        ...order, updatedAt: standaloneAt, lineItems: connection([retainedLine]),
+        refunds: [
+          { id: lineRefund, processedAt: refundAt, totalRefundedSet: money('18.20'), duties: [{ amountSet: money('0.70') }] },
+          { id: standalone, processedAt: standaloneAt, totalRefundedSet: money('3.14'), duties: [] },
+        ],
+      }]) };
+    }
+    assert.equal(operation, 'OrderSyncRefund');
+    if (variables.shippingAfter === 'shipping-2') {
+      assert.equal(variables.id, lineRefund);
+      assert.equal(variables.lines, false);
+      return { node: { refundShippingLines: connection([{ subtotalAmountSet: money('1.25'), taxAmountSet: money('0.25') }]) } };
+    }
+    const hasLine = variables.id === lineRefund;
+    return { node: {
+      refundLineItems: connection(hasLine ? [{
+        id: 'gid://shopify/RefundLineItem/50', quantity: 1, subtotalSet: money('12.30'),
+        totalTaxSet: money('1.10'), lineItem: retainedLine,
+      }] : []),
+      refundShippingLines: hasLine
+        ? connection([{ subtotalAmountSet: money('2'), taxAmountSet: money('0.40') }], 'shipping-2') : connection([]),
+      orderAdjustments: connection(hasLine ? [{ taxAmountSet: money('-0.20') }] : []),
+    } };
+  });
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
+  assert.equal((await storedHistory())[0].refunds.length, 0);
+  refunded = true;
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-22T02:00:00Z'));
+
+  const [stored] = await storedHistory();
+  assert.deepEqual([stored.lines[0].quantity, stored.lines[0].discountedSubtotal, stored.lines[0].unitCost], [2, '24.6', '4']);
+  assert.deepEqual(stored.refunds.map(refund => [
+    refund.processedAt.toISOString(), refund.standaloneAmount, refund.shippingAmount, refund.taxAmount,
+  ]), [
+    ['2026-11-20T04:00:00.000Z', '0', '3.25', '1.95'],
+    ['2026-11-21T04:00:00.000Z', '3.14', '0', '0'],
+  ]);
+  assert.deepEqual(stored.refunds[0].lines.map(line => [line.orderLineId, line.quantity, line.subtotal]), [[stored.lines[0].id, 1, '12.30']]);
+  assert.equal(stored.refunds[1].lines.length, 0);
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-23T02:00:00Z'));
+  assert.deepEqual(await storedHistory(), [stored]);
+});
+
+test('order history works without optional access and backfills older orders after re-approval', async t => {
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  const previous = process.env.SHOPIFY_REQUEST_ALL_ORDERS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SHOPIFY_REQUEST_ALL_ORDERS;
+    else process.env.SHOPIFY_REQUEST_ALL_ORDERS = previous;
+  });
+  process.env.SHOPIFY_REQUEST_ALL_ORDERS = 'false';
+  const query = new URLSearchParams({ shop: SHOP });
+  const initial = await buildAuthorizeUrl(query, 's');
+  assert.equal(new URL(initial).searchParams.get('scope'), SHOPIFY_SCOPES);
+  process.env.SHOPIFY_REQUEST_ALL_ORDERS = 'true';
+  const expanded = new URL(await buildAuthorizeUrl(query, 's'));
+  assert.equal(expanded.searchParams.get('scope'), SHOPIFY_SCOPES + ',read_all_orders');
+  expanded.searchParams.set('scope', SHOPIFY_SCOPES);
+  assert.equal(expanded.toString(), initial);
+  // Shopify returns only the required scopes even though the optional one was requested.
+  await cleanHistory();
+  const recent = historyOrder(2, '2026-11-19T03:00:00Z', connection([historyLine(2, '10', null)]));
+  const historical = historyOrder(1, '2024-01-01T02:00:00Z', connection([historyLine(1, '20', '5')]));
+  let fail = false;
+  mockHistory(t, (operation, variables) => {
+    assert.equal(operation, 'OrderSyncOrders');
+    const full = scopeGranted.includes('read_all_orders');
+    assert.equal(String(variables.search).includes("created_at:>='1970-01-01"), full);
+    if (fail) return new Response(null, { status: 503 });
+    return { orders: connection(full ? [historical, recent] : [recent]) };
+  });
+  const statusQuery = '{ integrations(clientId: "client-a") { platform shopifyOrderSync { readAllOrdersGranted needsReapproval backfillComplete historyComplete oldestOrderAt } } }';
+  const status = async () => (await request(statusQuery, 'member')).data.integrations
+    .find((integration: { platform: string }) => integration.platform === 'shopify').shopifyOrderSync;
+
+  const now = new Date('2026-11-20T02:00:00Z');
+  await syncShopifyOrderHistory(integrationId, now);
+  assert.deepEqual(await status(), {
+    readAllOrdersGranted: false, needsReapproval: true, backfillComplete: true, historyComplete: false,
+    oldestOrderAt: '2026-11-19T03:00:00.000Z',
+  });
+  assert.ok((await request(statusQuery, 'outsider')).errors?.length);
+  // With the flag off, re-approving cannot add the scope, so no prompt is shown.
+  process.env.SHOPIFY_REQUEST_ALL_ORDERS = 'false';
+  assert.equal((await status()).needsReapproval, false);
+  process.env.SHOPIFY_REQUEST_ALL_ORDERS = 'true';
+
+  scopeGranted += ',read_all_orders';
+  await completeInstall(signedCallback({ code: 'abc', shop: SHOP, timestamp: '1' }));
+  const next = new Date('2026-11-21T02:00:00Z');
+  fail = true;
+  await assert.rejects(syncShopifyOrderHistory(integrationId, next), /503/);
+  assert.deepEqual(await status(), {
+    readAllOrdersGranted: true, needsReapproval: false, backfillComplete: false, historyComplete: false,
+    oldestOrderAt: '2026-11-19T03:00:00.000Z',
+  });
+  const checkpoint = await prisma.shopifyOrderSync.findUniqueOrThrow({ where: { integrationId } });
+  assert.equal(checkpoint.lastSyncCursor.toISOString(), now.toISOString());
+
+  fail = false;
+  recent.lineItems.nodes[0] = historyLine(2, '10', '3.50');
+  await syncShopifyOrderHistory(integrationId, next);
+  assert.deepEqual(await status(), {
+    readAllOrdersGranted: true, needsReapproval: false, backfillComplete: true, historyComplete: true,
+    oldestOrderAt: '2024-01-01T02:00:00.000Z',
+  });
+  assert.deepEqual((await storedHistory()).map(order => [order.lines[0].unitCost, order.lines[0].costSource]), [
+    ['5', 'shopify_backfill'], ['3.50', 'shopify_at_sync'],
+  ]);
+});
+
+test('Shopify redaction removes stored customer IDs and cascades stored shop history', async t => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  await cleanHistory();
+  const date = '2026-11-19T03:00:00Z';
+  const order = historyOrder(1, date, connection([historyLine(1, '20', '5')]));
+  mockHistory(t, () => ({ orders: connection([order]) }));
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
+  await applyShopifyWebhook(SHOP, 'customers/redact', Buffer.from('{"customer":{"id":456}}'));
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-21T02:00:00Z'));
+  const [redacted] = await storedHistory();
+  assert.equal(redacted.customerId, null);
+  assert.equal(redacted.lines.length, 1);
+
+  await applyShopifyWebhook(SHOP, 'shop/redact');
+  assert.equal((await storedHistory()).length, 0);
+  assert.equal(await prisma.shopifyOrderLine.count({ where: { orderId: redacted.id } }), 0);
+  assert.equal(await prisma.shopifyOrderSync.findUnique({ where: { integrationId } }), null);
 });

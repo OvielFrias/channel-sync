@@ -4,6 +4,7 @@ import { Section } from '@/components/ui/section';
 import { StatStrip } from '@/components/ui/stat-strip';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { variantName, type ClientBusinessHealth, type MarginStatus } from '@/lib/business-health';
+import { formatStockDate, reorderDeadline } from '../channels/inventory-table';
 
 const marginHints: Record<Exclude<MarginStatus, 'READY'>, string> = {
   NO_SHOPIFY: 'Connect Shopify to calculate break-even ROAS.',
@@ -15,11 +16,18 @@ const marginHints: Record<Exclude<MarginStatus, 'READY'>, string> = {
 const number = (value: number | null) => value == null ? '—' : value.toLocaleString('en-US', { maximumFractionDigits: 2 });
 const ratio = (value: string | null) => value == null ? '—' : `${number(Number(value))}×`;
 
-export function BusinessHealthTab({ health, openSettings }: {
+export function BusinessHealthTab({ health, today, openInventory, openSettings }: {
   health: ClientBusinessHealth;
+  today: string;
+  openInventory: () => void;
   openSettings: (missingCost: boolean) => void;
 }) {
   const coverage = health.costCoverage == null ? null : number(Number(health.costCoverage));
+  const plans = health.runwayAvailable ? health.stockRunway.map((row) => ({ row, plan: reorderDeadline(row, today) })) : [];
+  const atRisk = plans.filter(({ plan }) => plan.needsReorder).length;
+  const urgent = plans.filter(({ plan }) => plan.reorderNow || plan.reorderBy !== null)
+    .sort((a, b) => (a.plan.reorderBy ?? today).localeCompare(b.plan.reorderBy ?? today))
+    .slice(0, 5);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-4 py-3 text-sm">
@@ -60,32 +68,31 @@ export function BusinessHealthTab({ health, openSettings }: {
         ]} />
       </Section>
 
-      <Section title="Stock runway" description="Current Shopify stock and average units sold per day over the last 30 and 7 complete reporting days.">
+      <Section title="Stock runway" action={health.hasShopify && (
+        <Button variant="outline" size="sm" onClick={openInventory}>Open in Inventory</Button>
+      )}>
         {!health.hasShopify ? <p className="text-sm text-muted-foreground">Connect Shopify to see stock runway.</p>
           : !health.inventoryAvailable ? <p role="status" className="text-sm">Shopify inventory could not be loaded.</p>
+          : !health.runwayAvailable ? <p role="status" className="text-sm text-muted-foreground">Sales forecast unavailable.</p>
           : health.stockRunway.length === 0 ? <p className="text-sm text-muted-foreground">No product variants found.</p>
           : <>
-            {!health.runwayAvailable && <p role="status" className="mb-2 text-sm">Some sales data could not be loaded.</p>}
-            <Table>
+            <p className="text-sm font-medium">{atRisk} {atRisk === 1 ? 'variant' : 'variants'} at risk</p>
+            {urgent.length > 0 && <Table className="mt-2 [&_td]:py-2">
               <TableHeader><TableRow>
-                <TableHead>Variant</TableHead><TableHead>Available</TableHead>
-                <TableHead>30-day rate</TableHead><TableHead>7-day rate</TableHead>
-                <TableHead>Days left</TableHead><TableHead>Stock-out date</TableHead><TableHead>Lead time</TableHead>
+                <TableHead>Variant</TableHead><TableHead>Reorder by</TableHead><TableHead>Stock-out date</TableHead>
               </TableRow></TableHeader>
               <TableBody>
-                {health.stockRunway.map(row => (
+                {urgent.map(({ row, plan }) => (
                   <TableRow key={row.variantId}>
-                    <TableCell className="font-medium">{variantName(row)}
-                      {row.belowLeadTime && <Badge variant="outline" className="ml-2 text-warning">Runs out before reorder</Badge>}
+                    <TableCell className="font-medium">{variantName(row)}</TableCell>
+                    <TableCell className={plan.reorderNow ? 'font-semibold text-destructive' : undefined}>
+                      {plan.reorderNow ? 'Now' : formatStockDate(plan.reorderBy)}
                     </TableCell>
-                    <TableCell>{row.quantity ?? 'Untracked'}</TableCell>
-                    <TableCell>{number(row.velocity30)}</TableCell><TableCell>{number(row.velocity7)}</TableCell>
-                    <TableCell>{number(row.daysLeft)}</TableCell><TableCell>{row.stockOutDate ?? '—'}</TableCell>
-                    <TableCell>{row.leadTimeDays} days</TableCell>
+                    <TableCell>{formatStockDate(row.stockOutDate)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
-            </Table>
+            </Table>}
           </>}
       </Section>
     </div>
