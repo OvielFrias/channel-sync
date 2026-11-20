@@ -58,6 +58,26 @@ describe('KpiStrip', () => {
     expect(screen.queryByRole('group', { name: 'Summary' })).not.toBeInTheDocument();
   });
 
+  it('offers email tiles only for clients with an email account', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<KpiStrip overview={overview} />);
+    expect(screen.queryByText('Email revenue')).not.toBeInTheDocument();
+    unmount();
+
+    render(<KpiStrip overview={{
+      ...overview, hasEmail: true,
+      totals: { ...totals, emailRevenue: 1200, emailOrders: null },
+      previousTotals: { ...totals, emailRevenue: 1000, emailOrders: null },
+    }} />);
+    expect(screen.getByText('$1,200')).toBeInTheDocument();
+    expect(screen.getByText('Email revenue').parentElement).toHaveTextContent('20.0%');
+    // Orders the provider has not reported read "—", not 0.
+    const orders = screen.getByText('Email orders').parentElement!;
+    expect(within(orders).getByText('—')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Choose summary metrics' }));
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Email revenue' })).toBeInTheDocument();
+  });
+
   it('stays expanded and shows a hidden tile while investigating it', () => {
     localStorage.setItem('channelsync:kpi-collapsed', 'true');
     localStorage.setItem('channelsync:kpi-tiles', JSON.stringify(['Revenue']));

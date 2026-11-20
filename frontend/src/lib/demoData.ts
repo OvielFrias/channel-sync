@@ -1,86 +1,27 @@
 // Sample data for presentation mode: three fictional brands with seeded, repeatable numbers.
 // Kept free of React and Apollo so it can be tested on its own. Every value for a given
 // calendar day comes from a seed of (brand, day), so the same day always shows the same numbers.
+// The brands and their daily numbers live in demoBrands; their email accounts in demoEmail.
 
 import type {
   AnalysisJob, AppSettings, Client, ClientNote, ClientOverview, ClientOverviewDay, ClientOverviewSummary,
-  ClientOverviewTotals, Dataset, Integration, MetaAdAccount, MetaAdsInsight, MetaConnection, Metric, Notification, Organization,
-  ShopifyInventoryPage, ShopifyOrder, ShopifySetup, StockAlertRule, ThresholdRules,
+  ClientOverviewTotals, ConnectedApp, Dataset, Integration, MetaAdAccount, MetaAdsInsight, MetaConnection, Metric, Notification,
+  Organization, OrganizationInvite, ShopifyInventoryPage, ShopifyOrder, ShopifySetup, StockAlertRule, ThresholdRules,
 } from '@/types';
 
-import type { ClientBusinessHealth } from './business-health';
+import type { ClientBusinessHealth, Expense } from './business-health';
+import {
+  BRANDS, CURRENCY, DAY_MS, addDays, brandFor, brandId, cents, dayMs, daysBetween, demoDay, isoDay, metaId, productGid,
+  rangeDays, ratio, seededRandom, shopDomain, shopifyId, variantGid, type Brand,
+} from './demoBrands';
+import { demoEmailAccount, demoEmailIntegration, lastCalendarDay } from './demoEmail';
+
+export { seededRandom } from './demoBrands';
 
 const ORG_ID = 'demo-org';
-const DAY_MS = 86_400_000;
-const CURRENCY = 'USD';
-
-interface Brand {
-  slug: string;
-  name: string;
-  timezone: string;
-  spend: number; // typical daily Meta spend
-  roas: number; // typical Meta-attributed ROAS
-  aov: number; // average order value
-  cpc: number; // cost per link click
-  /** Meta ROAS multiplier over the last 30 days, so one brand shows a recent MER drop. */
-  slump: number;
-  products: [string, number][]; // title, price
-}
-
-// One healthy brand, one whose MER dropped this month, one below the MER floor.
-const BRANDS: Brand[] = [
-  { slug: 'northwind-botanicals', name: 'Northwind Botanicals', timezone: 'America/Denver', spend: 1850, roas: 3.2, aov: 68, cpc: 1.35, slump: 1,
-    products: [['Rosehip Face Oil', 42], ['Calendula Cleansing Balm', 34], ['Night Repair Serum', 58], ['Botanical Gift Set', 96]] },
-  { slug: 'copperleaf-coffee', name: 'Copperleaf Coffee Co.', timezone: 'America/New_York', spend: 940, roas: 2.7, aov: 41, cpc: 0.95, slump: 0.7,
-    products: [['House Blend 12oz', 18], ['Single Origin Ethiopia', 22], ['Cold Brew Pack', 29], ['Pour-Over Starter Kit', 64]] },
-  { slug: 'tidewater-swim', name: 'Tidewater Swim', timezone: 'America/Los_Angeles', spend: 2450, roas: 1.25, aov: 112, cpc: 1.6, slump: 1,
-    products: [['Classic One-Piece', 98], ['Ribbed Bikini Top', 62], ['High-Rise Bottom', 54], ['Linen Cover-Up', 88]] },
-];
-
-// Busier weekends, a Monday catch-up, a mid-week dip. Index 0 is Sunday.
-const WEEKDAY_SPEND = [1.12, 1.04, 0.97, 0.94, 0.99, 1.06, 1.16];
-const WEEKDAY_ROAS = [1.08, 0.98, 0.95, 0.96, 1.0, 1.03, 1.1];
-
-/** 32-bit string hash (FNV-1a) used to seed the generator. */
-function hash(text: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
-  return h >>> 0;
-}
-
-/** Mulberry32: a small seeded generator returning numbers in [0, 1). */
-export function seededRandom(seed: string): () => number {
-  let a = hash(seed);
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const cents = (value: number) => Math.round(value * 100) / 100;
-const ratio = (a: number, b: number, times = 1) => (b > 0 ? cents((a / b) * times) : null);
-const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-const dayMs = (day: string) => Date.parse(String(day).slice(0, 10) + 'T00:00:00Z');
-const brandId = (brand: Brand) => `demo-client-${brand.slug}`;
-const metaId = (brand: Brand) => `demo-meta-${brand.slug}`;
-const shopifyId = (brand: Brand) => `demo-shopify-${brand.slug}`;
-const brandFor = (clientId: unknown) => BRANDS.find(brand => brandId(brand) === clientId);
 const brandForIntegration = (integrationId: unknown) =>
   BRANDS.find(brand => integrationId === metaId(brand) || integrationId === shopifyId(brand));
-const shopDomain = (brand: Brand) => `${brand.slug}-demo.myshopify.com`;
 const metaAccountId = (index: number) => `act_9000000000${index + 1}`;
-
-function daysBetween(from: string, to: string): string[] {
-  const days: string[] = [];
-  for (let ms = dayMs(from); ms <= dayMs(to) && days.length < 400; ms += DAY_MS) days.push(isoDay(ms));
-  return days;
-}
-
-/** `to` capped at today, so sample data never shows the future. */
-const rangeDays = (from: string, to: string, now: number) =>
-  daysBetween(from, isoDay(Math.min(dayMs(to), dayMs(isoDay(now)))));
 
 /** The demo brand with a product below its stock threshold, and the sample default threshold. */
 const LOW_STOCK_BRAND = 'copperleaf-coffee';
@@ -109,7 +50,7 @@ export function demoStockAlertRules(clientId?: unknown): StockAlertRule[] {
   });
   return [
     rule('default', '', DEMO_STOCK_THRESHOLD),
-    rule('product', `demo-product-${brand.slug}-0`, DEMO_PRODUCT_THRESHOLD),
+    rule('product', productGid(brand, 0), DEMO_PRODUCT_THRESHOLD),
   ];
 }
 
@@ -158,8 +99,9 @@ export function demoNotifications(filter?: Record<string, unknown> | null, now =
 function brandIntegrations(brand: Brand, index: number): Integration[] {
   const shared = { clientId: brandId(brand), sourceTimezone: brand.timezone, enabled: true, connectionStatus: 'connected' as const, installUrl: null };
   return [
-    { ...shared, id: metaId(brand), platform: 'meta_ads', sourceAccountId: metaAccountId(index) },
-    { ...shared, id: shopifyId(brand), platform: 'shopify', sourceAccountId: shopDomain(brand) },
+    { ...shared, id: metaId(brand), platform: 'meta_ads', sourceAccountId: metaAccountId(index), accountName: null },
+    { ...shared, id: shopifyId(brand), platform: 'shopify', sourceAccountId: shopDomain(brand), accountName: null },
+    { ...shared, ...demoEmailIntegration(brand) },
   ];
 }
 
@@ -170,39 +112,30 @@ export const demoIntegrations = (clientId: unknown): Integration[] => {
 
 export const demoAllIntegrations = (): Integration[] => BRANDS.flatMap(brandIntegrations);
 
-/** One brand's numbers for one calendar day, in the shape of a clientOverview day. */
-function demoDay(brand: Brand, day: string, now: number): ClientOverviewDay {
-  const random = seededRandom(`${brand.slug}:${day}`);
-  const noise = (spread: number) => 1 + (random() * 2 - 1) * spread;
-  const weekday = new Date(dayMs(day)).getUTCDay();
-  const drift = 1 + 0.08 * Math.sin(dayMs(day) / DAY_MS / 11 + hash(brand.slug)); // slow multi-week swing
-  const recent = dayMs(isoDay(now)) - dayMs(day) < 30 * DAY_MS;
-  const spend = cents(brand.spend * WEEKDAY_SPEND[weekday] * drift * noise(0.08));
-  const metaRevenue = cents(spend * brand.roas * (recent ? brand.slump : 1) * WEEKDAY_ROAS[weekday] * noise(0.15));
-  const revenue = cents(metaRevenue * 1.45 * noise(0.1)); // Shopify also books organic and email orders
-  const clicks = Math.round(spend / (brand.cpc * noise(0.1)));
-  const orders = Math.round(revenue / brand.aov);
+/** A day of the overview: the store and Meta numbers plus what the email account stored for that day. */
+function overviewDay(brand: Brand, day: string, now: number): ClientOverviewDay {
+  const email = demoEmailAccount(brand, now);
+  const stored = email.days.get(day);
   return {
-    date: day,
-    spend,
-    metaRevenue,
-    metaConversions: Math.round(metaRevenue / brand.aov),
-    impressions: Math.round(clicks * 42 * noise(0.12)),
-    clicks,
-    revenue,
-    orders,
-    sessions: Math.round(orders / (0.024 * noise(0.15))),
+    ...demoDay(brand, day, now),
+    // Null outside the synced window and for today, which the nightly sync has not stored yet.
+    emailRevenue: stored ? stored.cents / 100 : null,
+    emailOrders: stored ? stored.orders : null,
+    emailSends: email.campaigns.filter(campaign => campaign.day === day).length,
   };
 }
 
 function totalsOf(days: ClientOverviewDay[]): ClientOverviewTotals {
   const sum = (key: Exclude<keyof ClientOverviewDay, 'date'>) => cents(days.reduce((acc, day) => acc + (day[key] ?? 0), 0));
+  // Email totals stay null when no day in range has a stored email row, as on the server.
+  const reported = (key: 'emailRevenue' | 'emailOrders') => (days.some(day => day[key] != null) ? sum(key) : null);
   const spend = sum('spend'), revenue = sum('revenue'), orders = sum('orders'), metaRevenue = sum('metaRevenue');
   const impressions = sum('impressions'), clicks = sum('clicks'), sessions = sum('sessions');
   return {
     spend, revenue, orders, metaRevenue, metaConversions: sum('metaConversions'), impressions, clicks, sessions,
     mer: ratio(revenue, spend), blendedCpa: ratio(spend, orders), aov: ratio(revenue, orders), metaRoas: ratio(metaRevenue, spend),
     ctr: ratio(clicks, impressions, 100), cpm: ratio(spend, impressions, 1000), conversionRate: ratio(orders, sessions, 100),
+    emailRevenue: reported('emailRevenue'), emailOrders: reported('emailOrders'),
   };
 }
 
@@ -215,13 +148,14 @@ function previousRange(from: string, to: string): [string, string] {
 const lastDataAt = (now: number) => new Date(now - 2 * 3_600_000).toISOString();
 
 function summaryFor(brand: Brand, from: string, to: string, now: number) {
-  const days = rangeDays(from, to, now).map(day => demoDay(brand, day, now));
+  const days = rangeDays(from, to, now).map(day => overviewDay(brand, day, now));
   const [prevFrom, prevTo] = previousRange(from, to);
   return {
     days,
     summary: {
       clientId: brandId(brand), currency: CURRENCY, mixedCurrency: false, isMock: false, hasShopify: true, hasMeta: true,
-      lastDataAt: lastDataAt(now), totals: totalsOf(days), previousTotals: totalsOf(daysBetween(prevFrom, prevTo).map(day => demoDay(brand, day, now))),
+      lastDataAt: lastDataAt(now), totals: totalsOf(days),
+      previousTotals: totalsOf(daysBetween(prevFrom, prevTo).map(day => overviewDay(brand, day, now))),
     } satisfies ClientOverviewSummary,
   };
 }
@@ -232,11 +166,17 @@ export function demoClientOverview(clientId: unknown, from: string, to: string, 
   const { days, summary } = summaryFor(brand, from, to, now);
   const index = BRANDS.indexOf(brand);
   const { lastDataAt: at, ...rest } = summary;
+  const inRange = new Set(days.map(day => day.date));
+  const email = demoEmailIntegration(brand);
   return {
-    ...rest, from, to, days,
+    ...rest, from, to, days, hasEmail: true,
+    emailCampaigns: demoEmailAccount(brand, now).campaigns.filter(campaign => inRange.has(campaign.day!))
+      .map(campaign => ({ date: campaign.day!, name: campaign.name, activityId: campaign.activityId })),
     channels: [
       { integrationId: metaId(brand), platform: 'meta_ads', sourceAccountId: metaAccountId(index), spend: summary.totals.spend, revenue: 0, orders: 0, lastDataAt: at },
       { integrationId: shopifyId(brand), platform: 'shopify', sourceAccountId: shopDomain(brand), spend: 0, revenue: summary.totals.revenue, orders: summary.totals.orders, lastDataAt: at },
+      // As on the server, an email account carries no spend or store sales here; its revenue is in the email fields.
+      { integrationId: email.id, platform: email.platform, sourceAccountId: email.sourceAccountId, spend: 0, revenue: 0, orders: 0, lastDataAt: at },
     ],
   };
 }
@@ -244,18 +184,46 @@ export function demoClientOverview(clientId: unknown, from: string, to: string, 
 export const demoClientsOverview = (from: string, to: string, now = Date.now()): ClientOverviewSummary[] =>
   BRANDS.map(brand => summaryFor(brand, from, to, now).summary);
 
-export function demoClientNotes(clientId: unknown, now = Date.now()): ClientNote[] {
+type NotePlan = Pick<ClientNote, 'type' | 'title' | 'body'> & Partial<Pick<ClientNote, 'status' | 'result'>> & { start: string | number; end?: string | number };
+// start and end are lines of the email calendar (so promos match their campaigns) or days before today.
+const NOTES: Record<string, NotePlan[]> = {
+  'northwind-botanicals': [
+    { type: 'PROMO', title: 'Black Friday to Cyber Monday: 25% off', body: 'VIP early access on Monday, sitewide from Friday. Email and paid social.', start: 'BF-4', end: 'BF+3' },
+    { type: 'OTHER', title: 'Vitamin C Brightening Serum launch', body: 'Launch email to VIPs and engaged subscribers; Meta launch campaign at $300/day for two weeks.', start: '03-05' },
+    { type: 'SITE_TEST', title: 'Free shipping threshold $50 to $60', body: 'Test on the cart drawer.', start: 75, end: 47, status: 'completed', result: 'AOV up 6%, conversion rate flat. Kept $60.' },
+    { type: 'SITE_TEST', title: 'Product page layout test', body: 'Reviews moved above the fold on Rosehip Face Oil.', start: 9, status: 'running' },
+  ],
+  'copperleaf-coffee': [
+    { type: 'PROMO', title: 'Black Friday: 25% off sitewide', body: 'Subscriber early access on Monday, then sitewide. Cyber Monday: subscriptions 30% off.', start: 'BF-4', end: 'BF+3' },
+    { type: 'OTHER', title: 'Holiday Spice Blend back for the season', body: 'Seasonal blend restocked; launch email to VIPs and engaged subscribers.', start: '10-07' },
+    { type: 'SITE_TEST', title: 'Subscription page redesign', body: 'New plan picker with delivery frequency up front.', start: 40, end: 12, status: 'completed', result: 'Subscription take rate went from 18% to 23%.' },
+    { type: 'OTHER', title: 'Meta creative refresh after ROAS drop', body: 'Prospecting ROAS fell about 30% this month. New UGC creative is live; reviewing in two weeks.', start: 10 },
+  ],
+  'tidewater-swim': [
+    { type: 'PROMO', title: 'Memorial Day sale: 25% off', body: 'VIP early access a day ahead, then sitewide through Monday.', start: 'MEM-4', end: 'MEM+0' },
+    { type: 'PROMO', title: 'Summer sale: up to 30% off', body: 'Markdowns on bikini tops and bottoms; final markdowns two weeks in.', start: '08-06', end: '08-31' },
+    { type: 'OTHER', title: 'Off-season budget', body: 'Prospecting cut 40% through winter; retargeting and email carry the season.', start: '10-01' },
+    { type: 'SITE_TEST', title: 'Size quiz on product pages', body: 'Fit quiz shown to half of product page visitors.', start: 21, status: 'running' },
+  ],
+};
+
+/** clientNotes: the brand's notes overlapping from..to (starting before to, and open or ending on or after from). */
+export function demoClientNotes(clientId: unknown, from?: string | null, to?: string | null, now = Date.now()): ClientNote[] {
   const brand = brandFor(clientId);
   if (!brand) return [];
-  const day = (offset: number) => `${isoDay(now - offset * DAY_MS)}T00:00:00.000Z`;
-  const note = (id: string, fields: Partial<ClientNote>): ClientNote => ({
-    id: `demo-note-${brand.slug}-${id}`, clientId: brandId(brand), type: 'OTHER', title: '', body: '', startDate: day(0), endDate: null,
-    url: null, status: null, result: null, createdBy: 'demo-presenter', createdAt: day(30), updatedAt: day(30), ...fields,
+  const at = (when: string | number) => `${typeof when === 'number' ? isoDay(now - when * DAY_MS) : lastCalendarDay(when, now)}T00:00:00.000Z`;
+  const notes = NOTES[brand.slug].map(({ start, end, ...plan }, index): ClientNote => {
+    const startDate = at(start);
+    // An end that lands before its start (the promo is running now) is the end of this run, a few days on.
+    const endDate = end == null ? null : at(end) >= startDate ? at(end) : `${addDays(startDate.slice(0, 10), 3)}T00:00:00.000Z`;
+    return {
+      id: `demo-note-${brand.slug}-${index}`, clientId: brandId(brand), url: null, status: null, result: null, ...plan, startDate, endDate,
+      createdBy: 'demo-presenter', createdAt: startDate, updatedAt: endDate ?? startDate,
+    };
   });
-  return [
-    note('promo', { type: 'PROMO', title: 'Fall sale: 20% off sitewide', body: 'Email and paid social push.', startDate: day(18), endDate: day(12) }),
-    note('test', { type: 'SITE_TEST', title: 'Product page layout test', body: 'Reviews moved above the fold.', startDate: day(9), status: 'running' }),
-  ];
+  const fromMs = from ? Date.parse(from) : -Infinity, toMs = to ? Date.parse(to) : Infinity;
+  return notes.filter(note => Date.parse(note.startDate) < toMs && (note.endDate == null || Date.parse(note.endDate) >= fromMs))
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
 }
 
 /** metaAdsInsights: one brand's daily Meta totals for the last 90 closed days, or every brand summed. */
@@ -354,7 +322,7 @@ export function demoShopifyOrders(integrationId: unknown, first = 25, now = Date
   for (let i = 0; i < Math.min(first, 100); i++) {
     at -= Math.round((25 + random() * 90) * 60_000);
     const items = 1 + Math.floor(random() * 3);
-    const gross = Array.from({ length: items }, () => brand.products[Math.floor(random() * brand.products.length)][1]).reduce((a, b) => a + b, 0);
+    const gross = Array.from({ length: items }, () => brand.products[Math.floor(random() * brand.products.length)].price).reduce((a, b) => a + b, 0);
     const discount = random() < 0.3 ? cents(gross * 0.15) : 0;
     orders.push({
       id: `demo-order-${brand.slug}-${i}`, name: `#${4800 - i}`, createdAt: new Date(at).toISOString(),
@@ -368,42 +336,96 @@ export function demoInventory(integrationId: unknown): ShopifyInventoryPage {
   const brand = brandForIntegration(integrationId);
   if (!brand) return { items: [], nextCursor: null };
   const random = seededRandom(`${brand.slug}:inventory`);
-  const items = brand.products.flatMap(([title], p) => ['Standard', 'Large'].map((variant, v) => ({
-    productId: `demo-product-${brand.slug}-${p}`, productTitle: title, variantId: `demo-variant-${brand.slug}-${p}-${v}`,
-    variantTitle: variant, sku: `${brand.slug.slice(0, 3).toUpperCase()}-${100 + p * 10 + v}`, tracked: true,
-    // The brand with a low-stock alert really is low in the sample inventory view.
-    quantity: p === 0 && v === 0 && brand.slug === LOW_STOCK_BRAND
-      ? DEMO_LOW_QUANTITY
-      : Math.floor(random() * (p === 1 ? 40 : 600)),
-  })));
+  const items = brand.products.flatMap((product, p) => product.variants.map((variant, v) => {
+    // A subscription is not stocked, so Shopify does not track its inventory.
+    const tracked = product.title !== 'Coffee Subscription Box';
+    return {
+      productId: productGid(brand, p), productTitle: product.title, variantId: variantGid(brand, p, v),
+      variantTitle: variant, sku: `${brand.slug.slice(0, 3).toUpperCase()}-${100 + p * 10 + v}`, tracked,
+      // The brand with a low-stock alert really is low in the sample inventory view.
+      quantity: !tracked ? null : p === 0 && v === 0 && brand.slug === LOW_STOCK_BRAND
+        ? DEMO_LOW_QUANTITY
+        : Math.floor(random() * (p === 1 ? 40 : 600)),
+    };
+  }));
   return { items, nextCursor: null };
 }
 
-const METRIC_FIELDS: Record<string, { key: Exclude<keyof ClientOverviewDay, 'date'>; unit: string; scale: number }> = {
-  ad_spend: { key: 'spend', unit: 'money', scale: 2 },
-  conversion_value: { key: 'metaRevenue', unit: 'money', scale: 2 },
-  conversions: { key: 'metaConversions', unit: 'count', scale: 0 },
-  impressions: { key: 'impressions', unit: 'count', scale: 0 },
-  clicks: { key: 'clicks', unit: 'count', scale: 0 },
-  order_revenue: { key: 'revenue', unit: 'money', scale: 2 },
-  order_count: { key: 'orders', unit: 'count', scale: 0 },
+const DAILY_FIELDS: Record<string, Exclude<keyof ClientOverviewDay, 'date'>> = {
+  ad_spend: 'spend', conversion_value: 'metaRevenue', conversions: 'metaConversions', impressions: 'impressions', clicks: 'clicks',
+  order_revenue: 'revenue', order_count: 'orders',
+};
+const METRIC_UNITS: Record<string, { platform: string; unit: string; scale: number }> = {
+  ad_spend: { platform: 'meta_ads', unit: 'money', scale: 2 }, conversion_value: { platform: 'meta_ads', unit: 'money', scale: 2 },
+  conversions: { platform: 'meta_ads', unit: 'count', scale: 0 }, impressions: { platform: 'meta_ads', unit: 'count', scale: 0 },
+  clicks: { platform: 'meta_ads', unit: 'count', scale: 0 }, order_revenue: { platform: 'shopify', unit: 'money', scale: 2 },
+  order_count: { platform: 'shopify', unit: 'count', scale: 0 }, discount_amount: { platform: 'shopify', unit: 'money', scale: 2 },
+  refund_amount: { platform: 'shopify', unit: 'money', scale: 2 },
 };
 
-/** metrics: one normalized row per day in range for the chosen key (newest first, capped by limit). */
+/**
+ * One day's Shopify events as the order sync imports them: an order event per order (revenue, count, discount) that
+ * sum to the day's sales, and refund events for about 3.5% of orders that sum to the day's returns.
+ */
+function shopifyEvents(brand: Brand, day: string, now: number) {
+  const d = demoDay(brand, day, now);
+  const random = seededRandom(`${brand.slug}:events:${day}`);
+  const gross = d.revenue * 1.12;
+  const base = (BRANDS.indexOf(brand) + 61) * 10 ** 11 + (dayMs(day) / DAY_MS) * 1000;
+  const time = () => dayMs(day) + Math.floor(random() * DAY_MS);
+  const weights = Array.from({ length: d.orders }, () => 0.4 + random() * 1.2);
+  const discounted = weights.map(() => random() < 0.3);
+  const weightTotal = weights.reduce((a, b) => a + b, 0) || 1;
+  const discountBase = weights.reduce((sum, w, i) => sum + (discounted[i] ? w : 0), 0) || 1;
+  const orders = weights.map((w, i) => ({
+    key: `order:${base + i}`, at: time(),
+    values: { order_revenue: d.revenue * w / weightTotal, order_count: 1, discount_amount: discounted[i] ? gross * 0.07 * w / discountBase : 0 } as Record<string, number>,
+  }));
+  const refundCount = Math.max(1, Math.round(d.orders * 0.035));
+  const refunds = Array.from({ length: refundCount }, (_, i) => ({
+    key: `refund:${base + 500 + i}`, at: time(), values: { refund_amount: (gross * 0.05) / refundCount } as Record<string, number>,
+  }));
+  return [...orders, ...refunds];
+}
+
+/**
+ * metrics: newest first, capped by limit, over at most the last 90 closed days. Meta keys are daily rows; Shopify keys
+ * are one row per order or refund at granularity event, or the day's total at granularity day.
+ */
 export function demoMetrics(vars: Record<string, unknown>, now = Date.now()): Metric[] {
   const brand = brandForIntegration(vars.integrationId);
-  const field = METRIC_FIELDS[String(vars.metricKey)];
+  const key = String(vars.metricKey);
+  const field = METRIC_UNITS[key];
   if (!brand || !field) return [];
+  const platform = vars.integrationId === metaId(brand) ? 'meta_ads' : 'shopify';
+  if (field.platform !== platform) return [];
   const to = Math.min(dayMs(String(vars.to)), dayMs(isoDay(now)) - DAY_MS);
   const from = Math.max(dayMs(String(vars.from)), to - 89 * DAY_MS);
   if (!Number.isFinite(from) || !Number.isFinite(to)) return [];
-  return daysBetween(isoDay(from), isoDay(to)).reverse().slice(0, Number(vars.limit) || 100).map(day => ({
-    id: `demo-metric-${brand.slug}-${vars.metricKey}-${day}`, integrationId: String(vars.integrationId), metricKey: String(vars.metricKey),
-    granularity: String(vars.granularity ?? 'day'), sourceKey: `day:${day}`, attributionKey: String(vars.attributionKey ?? 'none'),
-    periodStart: `${day}T00:00:00.000Z`, periodEnd: `${isoDay(dayMs(day) + DAY_MS)}T00:00:00.000Z`,
-    valueScaled: String(Math.round((demoDay(brand, day, now)[field.key] ?? 0) * 10 ** field.scale)), scale: field.scale, unit: field.unit,
-    currency: field.unit === 'money' ? CURRENCY : '', isMock: false, importedAt: new Date(dayMs(day) + DAY_MS + 3_600_000).toISOString(),
-  }));
+  const limit = Number(vars.limit) || 100;
+  const granularity = String(vars.granularity ?? 'day');
+  const row = (sourceKey: string, start: number, end: number | null, value: number) => ({
+    id: `demo-metric-${brand.slug}-${key}-${sourceKey}`, integrationId: String(vars.integrationId), metricKey: key, granularity, sourceKey,
+    attributionKey: String(vars.attributionKey ?? 'none'), periodStart: new Date(start).toISOString(), periodEnd: end == null ? null : new Date(end).toISOString(),
+    valueScaled: String(Math.round(value * 10 ** field.scale)), scale: field.scale, unit: field.unit,
+    currency: field.unit === 'money' ? CURRENCY : '', isMock: false, importedAt: new Date((end ?? start) + 3_600_000).toISOString(),
+  });
+  const days = daysBetween(isoDay(from), isoDay(to)).reverse();
+  if (granularity === 'event' && platform === 'shopify') {
+    const rows: Metric[] = [];
+    for (const day of days) {
+      if (rows.length >= limit) break;
+      const events = shopifyEvents(brand, day, now).filter(event => key in event.values).sort((a, b) => b.at - a.at);
+      rows.push(...events.map(event => row(event.key, event.at, null, event.values[key])));
+    }
+    return rows.slice(0, limit);
+  }
+  if (granularity !== 'day') return [];
+  return days.slice(0, limit).map(day => {
+    const value = key in DAILY_FIELDS ? demoDay(brand, day, now)[DAILY_FIELDS[key]] ?? 0
+      : shopifyEvents(brand, day, now).reduce((sum, event) => sum + (event.values[key] ?? 0), 0);
+    return row(`day:${day}`, dayMs(day), dayMs(day) + DAY_MS, value);
+  });
 }
 
 export const demoDatasets: Dataset[] = [
@@ -427,27 +449,95 @@ export const demoOrganizationMembers = [
   { userId: 'demo-analyst-2', email: 'analyst.two@example.com', role: 'ANALYST', createdAt: '2026-03-18T15:00:00.000Z' },
 ];
 
+/** Pending invites on Settings → Members. */
+export const demoOrganizationInvites = (now = Date.now()): OrganizationInvite[] => [
+  { id: 'demo-invite-1', email: 'new.analyst@example.com', role: 'ANALYST', createdAt: new Date(now - 2 * DAY_MS).toISOString(), expiresAt: new Date(now + 5 * DAY_MS).toISOString() },
+  { id: 'demo-invite-2', email: 'ops.lead@example.com', role: 'ADMIN', createdAt: new Date(now - 6 * DAY_MS).toISOString(), expiresAt: new Date(now + DAY_MS).toISOString() },
+];
+
+/** Settings → Connected apps: Claude, signed in as the presenter. */
+export const demoConnectedApps = (now = Date.now()): ConnectedApp[] => [
+  { id: 'demo-connected-app-1', clientName: 'Claude', redirectHost: 'claude.ai', createdAt: new Date(now - 21 * DAY_MS).toISOString(), lastUsedAt: new Date(now - 3 * 3_600_000).toISOString() },
+];
+export const DEMO_MCP_CONNECTOR_URL = 'https://api.example.com/mcp';
+
+// Each brand's running costs. Started before any range the date picker allows, so every range has fixed costs.
+const EXPENSES: Record<string, [string, Expense['type'], string, string | null][]> = {
+  'northwind-botanicals': [
+    ['Warehouse and software', 'FIXED_MONTHLY', '1450', null], ['Agency retainer', 'FIXED_MONTHLY', '3000', '2026-06-30'],
+    ['Fulfillment', 'PER_ORDER_FLAT', '4.10', null], ['Payment processing', 'PER_ORDER_PERCENT', '2.9', null],
+  ],
+  'copperleaf-coffee': [
+    ['Roastery rent and software', 'FIXED_MONTHLY', '2200', null], ['Fulfillment', 'PER_ORDER_FLAT', '3.25', null],
+    ['Payment processing', 'PER_ORDER_PERCENT', '2.9', null],
+  ],
+  'tidewater-swim': [
+    ['Studio and software', 'FIXED_MONTHLY', '1800', null], ['Fulfillment', 'PER_ORDER_FLAT', '5.40', null],
+    ['Returns handling', 'PER_ORDER_PERCENT', '4.5', null], ['Payment processing', 'PER_ORDER_PERCENT', '2.9', null],
+  ],
+};
+
+export function demoClientExpenses(clientId: unknown): Expense[] {
+  const brand = brandFor(clientId);
+  return (brand ? EXPENSES[brand.slug] : []).map(([name, type, amount, endDate], index) => ({
+    id: `${brandId(brand!)}-expense-${index}`, name, type, amount, startDate: '2025-01-01', endDate,
+  }));
+}
+
+/** Monthly expenses prorated over from..to by the days each month is active, as the server does. */
+function fixedExpenses(expenses: Expense[], from: string, to: string): string {
+  let total = 0;
+  for (const expense of expenses) {
+    if (expense.type !== 'FIXED_MONTHLY') continue;
+    let start = dayMs(expense.startDate > from ? expense.startDate : from);
+    const end = dayMs(expense.endDate && expense.endDate < to ? expense.endDate : to);
+    while (start <= end) {
+      const next = new Date(start);
+      next.setUTCDate(1);
+      next.setUTCMonth(next.getUTCMonth() + 1);
+      const monthEnd = next.getTime() - DAY_MS;
+      total += Number(expense.amount) * ((Math.min(monthEnd, end) - start) / DAY_MS + 1) / new Date(monthEnd).getUTCDate();
+      start = next.getTime();
+    }
+  }
+  return String(Math.round(total * 10_000) / 10_000);
+}
+
+// Lead times set on single products (kits and imported linen), so Product settings has saved rows to show.
+const LEAD_TIMES: Record<string, number> = { 'Botanical Gift Set': 30, 'Pour-Over Starter Kit': 30, 'Linen Cover-Up': 45 };
+
 export function demoBusinessHealth(clientId: string, from: string, to: string, now = Date.now()): ClientBusinessHealth {
   const brand = brandFor(clientId);
   const actual = brand ? demoClientOverview(clientId, from, to, now)?.totals.metaRoas ?? null : null;
-  const breakEven = brand ? 2.1 : null;
+  const breakEven = brand?.breakEven ?? null;
+  const prices = new Map(brand?.products.map((product, p) => [productGid(brand, p), product.price]));
   const stockRunway = (brand ? demoInventory(shopifyId(brand)).items : []).map((item, index) => {
-    const velocity30 = index === 0 ? 2 : 1;
-    const daysLeft = item.quantity === null ? null : item.quantity / velocity30;
+    const random = seededRandom(`${item.variantId}:runway`);
+    const price = prices.get(item.productId) ?? 0;
+    // The low-stock variant sells two a day, so its runway matches the open stock alert.
+    const velocity30 = index === 0 ? 2 : cents(0.4 + random() * 5);
+    const daysLeft = item.quantity === null ? null : cents(item.quantity / velocity30);
+    const variantLeadTimeDays = LEAD_TIMES[item.productTitle] ?? null;
+    const leadTimeDays = variantLeadTimeDays ?? 14;
+    // The second variant has no cost anywhere and the third only a fallback, so "missing costs" has something to show.
     return {
-      ...item, unitCost: index === 1 || index === 2 ? null : '4.25', fallbackUnitCost: index === 2 ? '6.50' : null,
-      variantLeadTimeDays: null, velocity30, velocity7: velocity30 + 0.3, daysLeft,
+      ...item, unitCost: index === 1 || index === 2 ? null : (price * (0.24 + random() * 0.08)).toFixed(2),
+      fallbackUnitCost: index === 2 ? (price * 0.3).toFixed(2) : null,
+      variantLeadTimeDays, velocity30, velocity7: cents(velocity30 * (0.75 + random() * 0.55)), daysLeft,
       stockOutDate: daysLeft === null ? null : isoDay(now + Math.floor(daysLeft) * DAY_MS),
-      leadTimeDays: 14, belowLeadTime: daysLeft !== null && daysLeft < 14,
+      leadTimeDays, belowLeadTime: daysLeft !== null && daysLeft < leadTimeDays,
     };
   }).sort((a, b) => (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity));
+  const sales = stockRunway.reduce((sum, row) => sum + (prices.get(row.productId) ?? 0) * (row.velocity30 ?? 0), 0);
+  const covered = stockRunway.reduce((sum, row) => sum + (row.unitCost ?? row.fallbackUnitCost ? (prices.get(row.productId) ?? 0) * (row.velocity30 ?? 0) : 0), 0);
+  const coverage = sales ? Math.round((covered / sales) * 100) : null;
   return {
     clientId, from, to, computedAt: new Date(now).toISOString(), comparisonAvailable: !!brand,
     currency: brand ? CURRENCY : null, hasShopify: !!brand, hasMeta: !!brand, inventoryAvailable: !!brand,
     runwayAvailable: !!brand, marginStatus: brand ? 'READY' : 'NO_SHOPIFY',
     breakEvenRoas: breakEven?.toString() ?? null, actualMetaRoas: actual?.toString() ?? null, metaRoasAvailable: !!brand, metaCurrencyMismatch: false,
-    notReachable: false, costCoverage: brand ? '88' : null, isEstimate: !!brand,
+    notReachable: false, costCoverage: coverage?.toString() ?? null, isEstimate: coverage != null && coverage < 100,
     belowBreakEven: actual !== null && breakEven !== null && actual < breakEven,
-    fixedExpenses: brand ? '180' : null, stockRunway,
+    fixedExpenses: brand ? fixedExpenses(demoClientExpenses(clientId), from, to) : null, stockRunway,
   };
 }

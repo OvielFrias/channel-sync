@@ -11,17 +11,22 @@ export interface StatStripItem {
 export interface StatStripProps {
   items: StatStripItem[]
   className?: string
+  /** Wrap onto more rows on sm+ instead of fitting every item into one row; columns are split by spacing, not hairlines. */
+  wrap?: boolean
 }
 
 /** KPI band on the canvas tint: 2×2 grid with hairline separation on mobile, N vertical-hairline columns on sm+. Values are set slightly condensed. */
-export function StatStrip({ items, className }: StatStripProps) {
+export function StatStrip({ items, className, wrap = false }: StatStripProps) {
   if (items.length === 0) return null
   const style = { "--stat-strip-cols": items.length } as CSSProperties
   return (
     <div
       style={style}
       className={cn(
-        "grid grid-cols-2 rounded-xl bg-canvas px-4 py-3.5 sm:[grid-template-columns:repeat(var(--stat-strip-cols),minmax(0,1fr))] sm:px-5 sm:py-4",
+        "grid grid-cols-2 rounded-xl bg-canvas px-4 py-3.5 sm:px-5 sm:py-4",
+        wrap
+          ? "sm:[grid-template-columns:repeat(auto-fill,minmax(6rem,1fr))] sm:gap-x-4 sm:gap-y-3"
+          : "sm:[grid-template-columns:repeat(var(--stat-strip-cols),minmax(0,1fr))]",
         className
       )}
     >
@@ -36,8 +41,7 @@ export function StatStrip({ items, className }: StatStripProps) {
             isTrailingOddMobile && "col-span-2 sm:col-span-1",
             index % 2 === 1 && !isTrailingOddMobile && "border-l border-border pl-4",
             index >= 2 && "border-t border-border pt-3 sm:border-t-0 sm:pt-0.5",
-            index > 0 && "sm:border-l sm:pl-5",
-            "sm:first:pl-0 sm:last:pr-0",
+            wrap ? "sm:border-l-0 sm:pl-0 sm:pr-0" : [index > 0 && "sm:border-l sm:pl-5", "sm:first:pl-0 sm:last:pr-0"],
             item.highlighted && "rounded-md bg-warning/10 ring-2 ring-warning/50",
           )}
           role={item.highlighted ? 'group' : undefined}
