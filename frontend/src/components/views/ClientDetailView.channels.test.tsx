@@ -3,13 +3,16 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GET_CLIENTS,
+  GET_CLIENT_BUSINESS_HEALTH,
   GET_CLIENT_EMAIL_PERFORMANCE,
   GET_CLIENT_NOTES,
   GET_CLIENT_OVERVIEW,
   GET_INTEGRATIONS,
   GET_META_INSIGHTS,
+  GET_SHOPIFY_INVENTORY,
   GET_SHOPIFY_ORDERS,
 } from '@/lib/graphql';
+import { demoBusinessHealth } from '@/lib/demoData';
 import type { Client, ClientNote, ClientOverview, Integration } from '@/types';
 import { ClientDetailView } from './ClientDetailView';
 
@@ -38,6 +41,22 @@ const UNTAGGED_EMAIL = {
   recipients: null, clicks: null, activityId: null, sentAt: null, audiences: [], linkHandles: [],
   suggestedFormat: null, suggestedIntent: null, suggestedBy: null, suggestedProductIds: [], format: null, intent: null, productIds: [], reviewed: false,
 };
+// One Shopify variant that both the Inventory tab and Product settings list, keyed by the same GID.
+const SERUM_VARIANT = 'gid://shopify/ProductVariant/101';
+const SERUM_STOCK = {
+  productId: 'gid://shopify/Product/10', productTitle: 'Serum', variantId: SERUM_VARIANT, variantTitle: '30 ml',
+  sku: 'SER-30', tracked: true, quantity: 3,
+};
+const SERUM_HEALTH = {
+  ...demoBusinessHealth('client-1', '2026-09-20', '2026-10-19'),
+  hasShopify: true, inventoryAvailable: true,
+  stockRunway: [{
+    variantId: SERUM_VARIANT, productTitle: 'Serum', variantTitle: '30 ml', sku: 'SER-30', quantity: 3, unitCost: '4.25',
+    fallbackUnitCost: null, variantLeadTimeDays: null, velocity30: 1, velocity7: 1, daysLeft: 3, stockOutDate: null,
+    leadTimeDays: 14, belowLeadTime: true,
+  }],
+};
+
 let mockIntegrations: Integration[] = [];
 let mockNotes: ClientNote[] = [];
 let mockOverviewData: ClientOverview | null = null;
@@ -249,6 +268,12 @@ beforeEach(() => {
         error: undefined,
         refetch: mockRefetch,
       };
+    }
+    if (query === GET_SHOPIFY_INVENTORY) {
+      return { data: { shopifyInventory: { items: [SERUM_STOCK], nextCursor: null } }, loading: false, error: undefined };
+    }
+    if (query === GET_CLIENT_BUSINESS_HEALTH) {
+      return { data: { clientBusinessHealth: SERUM_HEALTH }, loading: false, error: undefined, refetch: mockRefetch };
     }
     if (query === GET_META_INSIGHTS) {
       insightsCalls.push(options ?? {});
@@ -606,5 +631,39 @@ describe('client investigation handoff', () => {
     window.history.replaceState({}, '', '/clients/client-1?investigate=unknown');
     render(<ClientDetailView clientId="client-1" />);
     expect(screen.queryByRole('region', { name: 'Investigation context' })).not.toBeInTheDocument();
+  });
+
+});
+
+describe('variant links between Inventory and Product settings', () => {
+  it('links Inventory and Product settings by variant and drops the variant on other tab switches', async () => {
+    const user = userEvent.setup();
+    const variantParam = () => new URLSearchParams(window.location.search).get('variant');
+    window.history.replaceState({}, '', '/clients/client-1?range=7d&tab=inventory');
+    render(<ClientDetailView clientId="client-1" />);
+
+    await user.click(screen.getByRole('button', { name: 'Cost & lead time for Serum · 30 ml' }));
+    expect(new URLSearchParams(window.location.search).get('tab')).toBe('business-settings');
+    expect(variantParam()).toBe(SERUM_VARIANT);
+    expect(window.location.search).toContain('range=7d');
+    expect(screen.getByRole('row', { name: /Serum · 30 ml/ })).toHaveAttribute('aria-current', 'true');
+
+    await user.click(screen.getByRole('button', { name: 'Stock for Serum · 30 ml' }));
+    expect(new URLSearchParams(window.location.search).get('tab')).toBe('inventory');
+    expect(variantParam()).toBe(SERUM_VARIANT);
+    expect(screen.getByText('Showing 1 variant from Product settings.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(variantParam()).toBeNull();
+    expect(window.location.search).toBe('?range=7d&tab=inventory');
+    expect(screen.queryByText('Showing 1 variant from Product settings.')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Expenses & product settings' }));
+    expect(screen.queryByRole('row', { current: true })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Stock for Serum · 30 ml' }));
+    expect(variantParam()).toBe(SERUM_VARIANT);
+    await user.click(screen.getByRole('tab', { name: 'Overview' }));
+    expect(variantParam()).toBeNull();
+    expect(window.location.search).toBe('?range=7d');
   });
 });
