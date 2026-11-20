@@ -299,7 +299,16 @@ type Integration {
   enabled: Boolean!
   connectionStatus: String!
   installUrl: String
+  shopifyOrderSync: ShopifyOrderSyncStatus
   accountName: String
+}
+
+type ShopifyOrderSyncStatus {
+  readAllOrdersGranted: Boolean!
+  needsReapproval: Boolean!
+  backfillComplete: Boolean!
+  historyComplete: Boolean!
+  oldestOrderAt: String
 }
 
 type Metric {

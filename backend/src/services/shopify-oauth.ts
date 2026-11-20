@@ -8,6 +8,11 @@ import { startFirstSync } from '../sync-scheduler.js';
 
 // Read-only access: orders, products and inventory, and ShopifyQL reports (daily totals and sessions).
 export const SHOPIFY_SCOPES = 'read_orders,read_products,read_inventory,read_reports';
+export const SHOPIFY_ALL_ORDERS_SCOPE = 'read_all_orders';
+
+export function hasShopifyAllOrders(scopes: string | null): boolean {
+  return scopes?.split(',').some(scope => scope.trim() === SHOPIFY_ALL_ORDERS_SCOPE) ?? false;
+}
 
 export function isValidShopDomain(shop: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9-]*\.myshopify\.com$/.test(shop);
@@ -224,8 +229,11 @@ export async function registerShopifyApp(input: {
 export async function buildAuthorizeUrl(query: URLSearchParams, state: string): Promise<string> {
   const shop = query.get('shop') ?? '';
   const app = await resolveStoreApp(query);
+  const scope = process.env.SHOPIFY_REQUEST_ALL_ORDERS?.trim() === 'true'
+    ? SHOPIFY_SCOPES + ',' + SHOPIFY_ALL_ORDERS_SCOPE
+    : SHOPIFY_SCOPES;
   return `https://${shop}/admin/oauth/authorize?` + new URLSearchParams({
-    client_id: app.clientId, scope: SHOPIFY_SCOPES, redirect_uri: oauthUrl('/shopify/callback'), state,
+    client_id: app.clientId, scope, redirect_uri: oauthUrl('/shopify/callback'), state,
   });
 }
 
@@ -284,12 +292,11 @@ export function isValidShopifyWebhookHmac(rawBody: Buffer, hmac: string | undefi
 }
 
 /**
- * Applies mandatory Shopify privacy/app-lifecycle webhooks. We store aggregate
- * metrics and order/refund IDs, never customer names, emails or addresses.
- * `shop/redact` therefore deletes the store's metrics plus its access token;
- * the integration and its app configuration stay so an admin can reconnect.
+ * Applies Shopify privacy and app-lifecycle webhooks. Customer IDs on orders
+ * are removed on customer redaction. Shop redaction clears the stored Shopify
+ * data and token while keeping app configuration available for reconnection.
  */
-export async function applyShopifyWebhook(shop: string, topic: string): Promise<number> {
+export async function applyShopifyWebhook(shop: string, topic: string, rawBody?: Buffer): Promise<number> {
   const integration = await prisma.integration.findUnique({
     where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
     select: { id: true },
@@ -299,6 +306,8 @@ export async function applyShopifyWebhook(shop: string, topic: string): Promise<
   if (topic === 'shop/redact') {
     const deleted = await prisma.$transaction(async db => {
       const { count } = await db.metric.deleteMany({ where: { integrationId: integration.id } });
+      await db.shopifyOrder.deleteMany({ where: { integrationId: integration.id } });
+      await db.shopifyOrderSync.deleteMany({ where: { integrationId: integration.id } });
       await db.shopifyCredential.updateMany({
         where: { integrationId: integration.id },
         data: { encryptedAccessToken: null, grantedScopes: null },
@@ -308,12 +317,23 @@ export async function applyShopifyWebhook(shop: string, topic: string): Promise<
     return deleted;
   }
 
+  if (topic === 'customers/redact' && rawBody) {
+    const payload = JSON.parse(rawBody.toString()) as { customer?: { id?: number | string } };
+    const id = payload.customer?.id;
+    if ((typeof id === 'number' && Number.isSafeInteger(id)) || (typeof id === 'string' && /^\d+$/.test(id))) {
+      const { count } = await prisma.shopifyOrder.updateMany({
+        where: { integrationId: integration.id, customerId: `gid://shopify/Customer/${id}` },
+        data: { customerId: null, customerRedacted: true },
+      });
+      return count;
+    }
+  }
+
   if (topic === 'app/uninstalled') {
     await prisma.shopifyCredential.updateMany({
       where: { integrationId: integration.id },
       data: { encryptedAccessToken: null, grantedScopes: null },
     });
   }
-  // customers/*: no customer-level PII is stored, so acknowledging is enough.
   return 0;
 }

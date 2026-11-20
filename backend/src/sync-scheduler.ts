@@ -7,6 +7,7 @@ import { checkBusinessHealthAlerts } from './services/business-health-alerts.js'
 import { closedBusinessHealthRange } from './services/client-business-health.js';
 import { checkStockAlerts } from './services/stock-alerts.js';
 import type { StoreInventoryReads } from './services/shopify-inventory.js';
+import { syncShopifyOrderHistory } from './services/shopify-order-sync.js';
 
 // Daily at 02:00 UTC unless SYNC_SCHEDULE overrides it; "off" disables scheduled syncing.
 const DEFAULT_SCHEDULE = '0 2 * * *';
@@ -90,6 +91,9 @@ async function runSync(only?: string[]) {
   for (const integration of shopify) {
     await attempt(`shopify ${integration.sourceAccountId} orders`, () => syncShopifyOrdersFor(integration, SYNC_DAYS));
     await attempt(`shopify ${integration.sourceAccountId} daily`, () => syncShopifyDailyMetricsFor(integration, SYNC_DAYS));
+  }
+  for (const integration of shopify) {
+    await attempt(`shopify ${integration.sourceAccountId} order history`, () => syncShopifyOrderHistory(integration.id));
   }
   // End the comparison at the earliest last closed day across the client and
   // its accounts. A lagging reporting window becomes eligible when its last
