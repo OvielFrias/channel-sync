@@ -257,6 +257,8 @@ model Integration {
   client            Client             @relation(fields: [clientId], references: [id], onDelete: Restrict)
   metrics           Metric[]
   shopifyCredential ShopifyCredential?
+  shopifyOrders     ShopifyOrder[]
+  shopifyOrderSync  ShopifyOrderSync?
   businessHealthMetaSync BusinessHealthMetaSync?
   emailCredential   EmailCredential?
   emailActivities   EmailActivity[]
@@ -305,6 +307,92 @@ model ShopifyCredential {
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
   integration           Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+}
+
+// The store owns the order through Integration -> Client. Money is decimal text
+// in the order's shop currency. Test, cancelled and gift-card data stays filterable.
+model ShopifyOrder {
+  id                 String      @id @default(cuid())
+  integrationId      String
+  shopifyId          String
+  createdAt          DateTime
+  processedAt        DateTime
+  shopifyUpdatedAt   DateTime
+  cancelledAt        DateTime?
+  test               Boolean
+  customerId         String?
+  customerRedacted   Boolean     @default(false)
+  currency           String
+  integration        Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  lines              ShopifyOrderLine[]
+  refunds            ShopifyRefund[]
+
+  @@unique([integrationId, shopifyId])
+  @@index([integrationId, processedAt])
+  @@index([integrationId, customerId, processedAt])
+}
+
+enum ShopifyCostSource {
+  shopify_at_sync
+  shopify_backfill
+  none
+}
+
+model ShopifyOrderLine {
+  id                 String            @id @default(cuid())
+  orderId            String
+  shopifyId          String
+  variantId          String?
+  productId          String?
+  quantity           Int
+  discountedSubtotal String
+  isGiftCard         Boolean
+  unitCost           String?
+  costSource         ShopifyCostSource
+  order              ShopifyOrder      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  refunds            ShopifyRefundLine[]
+
+  @@unique([orderId, shopifyId])
+}
+
+model ShopifyRefund {
+  id               String       @id @default(cuid())
+  orderId          String
+  shopifyId        String
+  processedAt      DateTime
+  standaloneAmount String
+  shippingAmount   String
+  taxAmount        String
+  order            ShopifyOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  lines            ShopifyRefundLine[]
+
+  @@unique([orderId, shopifyId])
+  @@index([processedAt])
+}
+
+model ShopifyRefundLine {
+  id           String           @id @default(cuid())
+  refundId     String
+  sourceKey    String
+  shopifyId    String?
+  orderLineId  String
+  quantity     Int
+  subtotal     String
+  refund       ShopifyRefund    @relation(fields: [refundId], references: [id], onDelete: Cascade)
+  orderLine    ShopifyOrderLine @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
+
+  @@unique([refundId, sourceKey])
+  @@index([orderLineId])
+}
+
+model ShopifyOrderSync {
+  integrationId        String      @id
+  readAllOrdersGranted Boolean
+  backfillComplete     Boolean
+  historyComplete      Boolean
+  oldestOrderAt        DateTime?
+  lastSyncCursor       DateTime
+  integration          Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 }
 
 // A Klaviyo or Omnisend private API key for one client's account. The key is checked

@@ -166,6 +166,7 @@ through the admin-only `shopifySetup` GraphQL query.
 | `SHOPIFY_OAUTH_PUBLIC_URL` | Public HTTPS origin that reaches the OAuth server (for example a tunnel or the production proxy). Enables the install server and all callback/webhook URLs. |
 | `SHOPIFY_OAUTH_PORT` | Local port for the OAuth server (default `4001`). |
 | `SHOPIFY_APP_CLIENT_ID` / `SHOPIFY_APP_CLIENT_SECRET` | Credentials for one agency-wide public/unlisted Shopify app. When both are set, stores can be connected without entering custom app credentials. |
+| `SHOPIFY_REQUEST_ALL_ORDERS` | Set to `true` to request Shopify's `read_all_orders` scope on install or re-approval after Shopify approves it for the app. Defaults to off. Without the scope, order history sync covers the orders Shopify exposes from the last 60 days. |
 | `FRONTEND_PUBLIC_URL` | Admin UI origin used for OAuth callback redirects. If empty, the existing `FRONTEND_ORIGIN` is used. Without either, callbacks return plain text. |
 | `CREDENTIAL_ENCRYPTION_KEY` | Encrypts app secrets and access tokens at rest. Keep it stable across backups. |
 

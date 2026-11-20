@@ -89,7 +89,7 @@ if (!isValidShopifyWebhookHmac(rawBody, header(req, 'x-shopify-hmac-sha256'), se
   return send(res, 401, 'Invalid webhook signature');
 }
 const topic = header(req, 'x-shopify-topic') ?? '';
-await applyShopifyWebhook(shop, topic);
+await applyShopifyWebhook(shop, topic, rawBody);
 send(res, 200, 'ok');
 }
 

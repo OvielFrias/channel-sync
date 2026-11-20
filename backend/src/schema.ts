@@ -248,8 +248,16 @@ export const typeDefs = /* GraphQL */ `
     enabled: Boolean!
     connectionStatus: String!
     installUrl: String
+    shopifyOrderSync: ShopifyOrderSyncStatus
     # Klaviyo or Omnisend account name. The API key is never returned.
     accountName: String
+  }
+  type ShopifyOrderSyncStatus {
+    readAllOrdersGranted: Boolean!
+    needsReapproval: Boolean!
+    backfillComplete: Boolean!
+    historyComplete: Boolean!
+    oldestOrderAt: String
   }
   type Metric {
     id: ID!
