@@ -5,6 +5,7 @@ import { actor, admin, badInput, boundedText, clientScope, forbidden, managedCli
 import { hasShopifyAllOrders, installUrl as shopifyInstallUrl, requestsShopifyAllOrders } from './services/shopify-oauth.js';
 import { fetchBusinessHealthSignals, fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
 import { deleteIntegrations, revokeShopifyTokens } from './services/integration-removal.js';
+import { invalidateInventoryScans } from './services/shopify-inventory-scans.js';
 
 // Explicit projection: even admins never receive credential references.
 export const safeIntegration = {
@@ -304,8 +305,8 @@ export const clientMutations = {
       throw error;
     }
   }),
-  setIntegrationEnabled: async (_: unknown, args: { id: string; enabled: boolean }, ctx: Context) =>
-    prisma.$transaction(async db => {
+  setIntegrationEnabled: async (_: unknown, args: { id: string; enabled: boolean }, ctx: Context) => {
+    const updated = await prisma.$transaction(async db => {
       const user = await actor(ctx, db);
       const integration = await db.integration.findFirst({
         where: { id: args.id, client: managedClientScope(user) }, select: { id: true },
@@ -313,7 +314,10 @@ export const clientMutations = {
       if (!integration) return forbidden();
       // Account, client, timezone and credential binding cannot be casually reassigned.
       return db.integration.update({ where: { id: args.id }, data: { enabled: args.enabled }, select: safeIntegration });
-    }),
+    });
+    if (updated.platform === 'shopify') invalidateInventoryScans(updated.id);
+    return updated;
+  },
   // Shopify revokes are network calls, so they run before the transaction and never block the delete.
   // Missing and foreign IDs get the same FORBIDDEN error.
   deleteIntegration: async (_: unknown, args: { id: string }, ctx: Context) => {
@@ -322,7 +326,9 @@ export const clientMutations = {
     if (!await prisma.integration.findFirst({ where, select: { id: true } })) return forbidden();
     await revokeShopifyTokens(where);
     // The scope stays in the delete filter, so access lost meanwhile deletes nothing.
-    if (!await prisma.$transaction(db => deleteIntegrations(db, where))) return forbidden();
+    const { count, shopifyIds } = await prisma.$transaction(db => deleteIntegrations(db, where));
+    if (!count) return forbidden();
+    shopifyIds.forEach(invalidateInventoryScans);
     return true;
   },
   // confirmName is a server-side guard against deleting the wrong client by accident.
@@ -332,13 +338,15 @@ export const clientMutations = {
     if (!client) return forbidden();
     if (args.confirmName !== client.name) return badInput('Type the client name exactly as shown to delete it');
     await revokeShopifyTokens({ clientId: args.id });
-    await prisma.$transaction(async db => {
+    const shopifyIds = await prisma.$transaction(async db => {
       await managedClient(ctx, args.id, db);
-      await deleteIntegrations(db, { clientId: args.id });
+      const { shopifyIds } = await deleteIntegrations(db, { clientId: args.id });
       await db.clientNote.deleteMany({ where: { clientId: args.id } });
       await db.clientMembership.deleteMany({ where: { clientId: args.id } });
       await db.client.delete({ where: { id: args.id } });
+      return shopifyIds;
     });
+    shopifyIds.forEach(invalidateInventoryScans);
     return true;
   },
   createClientNote: async (_: unknown, args: {

@@ -4,7 +4,8 @@ import { badInput } from '../access.js';
 import { stockRunway } from './business-health.js';
 import { readScheduledBusinessHealthSnapshot } from './client-business-health.js';
 import { addDays, storeDate } from './shopify-daily.js';
-import { scanStoreVariants, type ShopifyInventoryItem } from './shopify-inventory.js';
+import { MAX_SCANNED_VARIANTS, type ShopifyInventoryItem } from './shopify-inventory.js';
+import { readInventoryScan } from './shopify-inventory-scans.js';
 
 type SortKey = 'default' | 'product' | 'sku' | 'tracked' | 'quantity' | 'daysLeft' | 'stockOutDate' | 'reorderBy' | 'suggestedOrder';
 
@@ -16,41 +17,16 @@ export interface InventoryViewOptions {
   variantId?: string | null;
 }
 
+export function usesInventoryScan(args: InventoryViewOptions) {
+  return [args.search, args.stock, args.tracking, args.sort, args.variantId].some(value => value != null);
+}
+
 export function inventoryCursor(after: string | null | undefined) {
   if (after == null) return null;
   const match = /^offset:([1-9][0-9]*):([A-Za-z0-9_-]{43})$/.exec(after);
   const offset = Number(match?.[1]);
-  if (!match || !Number.isSafeInteger(offset)) return badInput('Invalid inventory cursor');
+  if (!match || !Number.isSafeInteger(offset) || offset >= MAX_SCANNED_VARIANTS) return badInput('Invalid inventory cursor');
   return { offset, fingerprint: match[2] };
-}
-
-const CACHE_TTL_MS = 60_000;
-const CACHE_LIMIT = 64;
-type CacheEntry = {
-  connection: string;
-  expiresAt: number;
-  read: ReturnType<typeof scanStoreVariants>;
-};
-const inventoryCache = new Map<string, CacheEntry>();
-
-function readInventory(integrationId: string, connection: string) {
-  const cached = inventoryCache.get(integrationId);
-  if (cached?.connection === connection && cached.expiresAt > Date.now()) return cached.read;
-
-  const read = scanStoreVariants(integrationId);
-  const entry = { connection, expiresAt: Infinity, read };
-  inventoryCache.delete(integrationId);
-  inventoryCache.set(integrationId, entry);
-  if (inventoryCache.size > CACHE_LIMIT) inventoryCache.delete(inventoryCache.keys().next().value!);
-
-  const expire = () => {
-    if (inventoryCache.get(integrationId) === entry) inventoryCache.delete(integrationId);
-  };
-  void read.then(() => {
-    entry.expiresAt = Date.now() + CACHE_TTL_MS;
-    setTimeout(expire, CACHE_TTL_MS).unref();
-  }, expire);
-  return read;
 }
 
 type RunwayInput = { velocity30: number | null; leadTimeDays: number; units30?: number | null };
@@ -91,12 +67,13 @@ function compareDefault(a: InventoryRow, b: InventoryRow) {
   const bLow = b.tracked && b.quantity !== null && b.quantity <= 5;
   if (aLow !== bLow) return aLow ? -1 : 1;
   if (aLow && a.quantity !== b.quantity) return (a.quantity ?? 0) - (b.quantity ?? 0);
-  return a.productTitle.localeCompare(b.productTitle);
+  return a.productTitle.localeCompare(b.productTitle) || a.variantId.localeCompare(b.variantId);
 }
 
 function pageInventory(
-  { items, truncated }: { items: ShopifyInventoryItem[]; truncated: boolean },
+  { items, truncated, generation }: Awaited<ReturnType<typeof readInventoryScan>>,
   runway: ReadonlyMap<string, RunwayInput>,
+  computedAt: string | null,
   today: string,
   { search, stock, tracking, sort, variantId }: InventoryViewOptions,
   first: number,
@@ -141,10 +118,9 @@ function pageInventory(
 
   const offset = cursor?.offset ?? 0;
   const end = offset + first;
-  // A fresh scan or forecast can change ordering between requests. Only continue
-  // an offset when it refers to the same ordered set of variants.
+  // Keep quantities, forecasts, and order consistent across pages.
   const fingerprint = cursor || end < matches.length
-    ? createHash('sha256').update(JSON.stringify(matches.map(item => item.variantId))).digest('base64url')
+    ? createHash('sha256').update(JSON.stringify([generation, computedAt, today, matches.map(item => item.variantId)])).digest('base64url')
     : null;
   if (cursor && cursor.fingerprint !== fingerprint) {
     throw new GraphQLError('Inventory changed while paging', { extensions: { code: 'INVENTORY_CURSOR_EXPIRED' } });
@@ -162,11 +138,11 @@ export async function readInventoryView(
 ) {
   const now = new Date();
   const [inventory, snapshot] = await Promise.all([
-    readInventory(integrationId, connection),
+    readInventoryScan(integrationId, connection),
     readScheduledBusinessHealthSnapshot(client, now),
   ]);
-  const runwayAvailable = snapshot?.health.runwayAvailable ?? false;
-  const runway = new Map(runwayAvailable ? snapshot?.health.stockRunway.map(row => [row.variantId, row]) : []);
-  const page = pageInventory(inventory, runway, storeDate(now.getTime(), client.reportingTimezone), options, first, cursor);
-  return { ...page, runwayAvailable, computedAt: snapshot?.computedAt.toISOString() ?? null };
+  const runway = new Map(snapshot?.health.runwayAvailable ? snapshot.health.stockRunway.map(row => [row.variantId, row]) : []);
+  const computedAt = snapshot?.computedAt.toISOString() ?? null;
+  const page = pageInventory(inventory, runway, computedAt, storeDate(now.getTime(), client.reportingTimezone), options, first, cursor);
+  return { ...page, runwayAvailable: page.needsReorderCount !== null, computedAt };
 }

@@ -36,9 +36,11 @@ export async function revokeShopifyTokens(where: Prisma.IntegrationWhereInput) {
  * MetaConnection is never touched.
  */
 export async function deleteIntegrations(db: Prisma.TransactionClient, where: Prisma.IntegrationWhereInput) {
+  const shops = await db.integration.findMany({ where: { AND: [where, { platform: 'shopify' }] }, select: { id: true } });
   await db.metric.deleteMany({ where: { integration: where } });
   await db.shopifyCredential.deleteMany({ where: { integration: where } });
   await db.emailCredential.deleteMany({ where: { integration: where } });
   await db.emailActivity.deleteMany({ where: { integration: where } });
-  return (await db.integration.deleteMany({ where })).count;
+  const { count } = await db.integration.deleteMany({ where });
+  return { count, shopifyIds: shops.map(shop => shop.id) };
 }

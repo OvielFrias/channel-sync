@@ -55,13 +55,15 @@ it('uses server totals, appends the next page, and requests a fresh first page w
 });
 
 it('starts at the current first page when live inventory changes during pagination', async () => {
+  const secondCursor = 'offset:50:catalogue';
   render(
     <MockedProvider mocks={[
       { request: request(variables), result: response(caps, cursor) },
-      { request: request({ ...variables, after: cursor }), result: {
+      { request: request({ ...variables, after: cursor }), result: response([belt], secondCursor) },
+      { request: request({ ...variables, after: secondCursor }), result: {
         errors: [new GraphQLError('Inventory changed while paging', { extensions: { code: 'INVENTORY_CURSOR_EXPIRED' } })],
       } },
-      { request: request(variables), result: response([belt, ...caps.slice(0, 24)], cursor) },
+      { request: request(variables), delay: 300, result: response([item('Fresh stock')], null) },
     ]}>
       <InventoryTab integrations={[store]} />
     </MockedProvider>,
@@ -69,6 +71,26 @@ it('starts at the current first page when live inventory changes during paginati
 
   await userEvent.click(await screen.findByRole('button', { name: 'Load more' }));
   expect(await screen.findByText('Belt')).toBeInTheDocument();
-  expect(screen.getAllByRole('row')).toHaveLength(26);
+  await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+  await waitFor(() => expect(screen.queryByText('Belt')).not.toBeInTheDocument());
+  expect(await screen.findByText('Fresh stock')).toBeInTheDocument();
+  expect(screen.getAllByRole('row')).toHaveLength(2);
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('shows forecast unavailable when the selected store has no snapshot coverage in Needs reorder', async () => {
+  render(
+    <MockedProvider mocks={[{
+      request: request({ ...variables, stock: 'REORDER', sort: null }),
+      result: { data: { shopifyInventory: {
+        ...response([], null).data.shopifyInventory,
+        totalCount: 1, filteredCount: 0, computedAt: '2026-10-22T05:00:00Z',
+      } } },
+    }]}>
+      <InventoryTab integrations={[store]} stockPlanning={{ reorderOnly: true, setReorderOnly: () => {} }} />
+    </MockedProvider>,
+  );
+
+  expect(await screen.findByText('Sales forecast unavailable.')).toBeInTheDocument();
+  expect(screen.queryByText('No matching products found.')).not.toBeInTheDocument();
 });

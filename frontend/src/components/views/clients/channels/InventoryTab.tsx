@@ -146,9 +146,9 @@ function InventoryStoreView({
   };
   const { data, loading, error, fetchMore, networkStatus, observable, refetch } = useQuery<{
     shopifyInventory: ShopifyInventoryPage;
-  }>(GET_SHOPIFY_INVENTORY, { variables, skip: !connected, fetchPolicy: 'network-only' });
+  }>(GET_SHOPIFY_INVENTORY, { variables, skip: !connected, fetchPolicy: 'network-only', refetchWritePolicy: 'overwrite' });
 
-  const page = data?.shopifyInventory;
+  const page = networkStatus === NetworkStatus.refetch ? undefined : data?.shopifyInventory;
   const items = page?.items ?? [];
   const nextCursor = page?.nextCursor;
   const moreLoading = networkStatus === NetworkStatus.fetchMore;
