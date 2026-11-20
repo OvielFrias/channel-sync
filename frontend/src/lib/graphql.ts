@@ -1056,10 +1056,21 @@ export const REVOKE_CONNECTED_APP = gql`
 `;
 
 export const GET_CLIENT_BUSINESS_HEALTH = gql`
-  query GetClientBusinessHealth($clientId: ID!, $from: String!, $to: String!) {
+  query GetClientBusinessHealth($clientId: ID!, $from: String!, $to: String!, $paybackDays: Int! = 90) {
     clientBusinessHealth(clientId: $clientId, from: $from, to: $to) {
       clientId from to computedAt currency hasShopify hasMeta inventoryAvailable runwayAvailable marginStatus comparisonAvailable
       breakEvenRoas actualMetaRoas metaRoasAvailable metaCurrencyMismatch notReachable costCoverage isEstimate belowBreakEven fixedExpenses
+      profitPerOrder {
+        orderCount
+        totals { netSales cogs shippingAndFulfilment paymentFees otherExpenses contributionBeforeAds adSpend contributionAfterAds fixedCosts netProfit }
+        perOrder { netSales cogs shippingAndFulfilment paymentFees otherExpenses contributionBeforeAds adSpend contributionAfterAds fixedCosts netProfit }
+        daily { day orderCount amounts { netSales cogs shippingAndFulfilment paymentFees otherExpenses contributionBeforeAds adSpend contributionAfterAds fixedCosts netProfit } }
+        products { productId units netSales cogs contributionBeforeAds costCoverage }
+        unallocated { netSales contributionBeforeAds }
+      }
+      cac(paybackDays: $paybackDays) {
+        newCustomers guestOrdersExcluded actualNewCustomerCac maxAffordableCac cohortSize isFirstOrderFloor reason
+      }
       stockRunway {
         variantId productTitle variantTitle sku quantity unitCost fallbackUnitCost variantLeadTimeDays
         velocity30 velocity7 daysLeft stockOutDate leadTimeDays belowLeadTime

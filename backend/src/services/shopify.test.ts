@@ -88,9 +88,13 @@ let inventoryProducts: unknown[] = [];
 let inventoryHasNextPage = false;
 let shopifyRequests: string[] = [];
 let scopeGranted = SHOPIFY_SCOPES;
+let historyOrderAt: string;
+let historyOrderRefund: string | null;
 beforeEach(() => {
   shopifyRequests = [];
   scopeGranted = SHOPIFY_SCOPES;
+  historyOrderAt = dayOffset(-2) + 'T15:00:00Z';
+  historyOrderRefund = null;
   salesRows = [
     { day: dayOffset(-2), gross_sales: '200.00', discounts: '-20.00', net_returns: '-10.00', net_sales: '170.00', orders: '4', net_items_sold: '9' },
     { day: dayOffset(-1), gross_sales: '30.00', discounts: '0.00', net_returns: '-80.00', net_sales: '-50.00', orders: '1', net_items_sold: '0' },
@@ -118,22 +122,36 @@ beforeEach(() => {
       }
       const pageInfo = { hasNextPage: false, endCursor: null };
       if (query.includes('OrderSyncInstallation')) {
-        return Response.json({ data: { shop: { createdAt: '2020-01-01T00:00:00Z' },
+        return Response.json({ data: { shop: { createdAt: '2020-01-01T00:00:00Z', currencyCode: 'USD' },
           currentAppInstallation: { accessScopes: scopeGranted.split(',').map(handle => ({ handle })) } } });
       }
-      if (query.includes('OrderSyncOrders')) return Response.json({ data: { orders: { pageInfo, nodes: [] } } });
-      if (query.includes('BusinessHealthInventory')) {
-        return Response.json({ data: { productVariants: { pageInfo, nodes: [{
-          ...variant('1', 3), product: { id: 'gid://shopify/Product/1', title: 'Tee' },
-          inventoryItem: { tracked: true, unitCost: { amount: '1' } },
+      const product = { id: 'gid://shopify/Product/1', title: 'Tee' };
+      const line = {
+        id: 'gid://shopify/LineItem/1001', currentQuantity: historyOrderRefund ? 20 : 30,
+        product, isGiftCard: false, variant: { id: variant('1', 3).id, inventoryItem: { unitCost: { amount: '1' } } },
+        priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: historyOrderRefund ? '70' : '100' } },
+      };
+      if (query.includes('OrderSyncOrders')) {
+        return Response.json({ data: { orders: { pageInfo, nodes: [{
+          id: 'gid://shopify/Order/1001', createdAt: historyOrderAt, processedAt: historyOrderAt,
+          updatedAt: historyOrderRefund ?? historyOrderAt, cancelledAt: null, test: false, currencyCode: 'USD',
+          customer: null, lineItems: { pageInfo, nodes: [line] }, refunds: historyOrderRefund ? [{
+            id: 'gid://shopify/Refund/1001', processedAt: historyOrderRefund, totalRefundedSet: { shopMoney: { amount: '30' } },
+          }] : [],
         }] } } });
       }
-      if (query.includes('BusinessHealthOrders')) {
-        return Response.json({ data: { shop: { currencyCode: 'USD' }, orders: { pageInfo, nodes: [{
-          id: 'gid://shopify/Order/1001', createdAt: dayOffset(-2) + 'T15:00:00Z',
-          lineItems: { pageInfo, nodes: [{ currentQuantity: 30, isGiftCard: false, variant: { id: variant('1', 3).id },
-            priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: '100', currencyCode: 'USD' } },
+      if (query.includes('OrderSyncRefund')) {
+        return Response.json({ data: { node: {
+          refundLineItems: { pageInfo, nodes: [{
+            id: 'gid://shopify/RefundLineItem/1001', quantity: 10, lineItem: line,
+            subtotalSet: { shopMoney: { amount: '30' } }, totalTaxSet: { shopMoney: { amount: '0' } },
           }] },
+          refundShippingLines: { pageInfo, nodes: [] }, orderAdjustments: { pageInfo, nodes: [] },
+        } } });
+      }
+      if (query.includes('BusinessHealthInventory')) {
+        return Response.json({ data: { productVariants: { pageInfo, nodes: [{
+          ...variant('1', 3), product, inventoryItem: { tracked: true, unitCost: { amount: '1' } },
         }] } } });
       }
       if (query.includes('Inventory')) {
@@ -392,26 +410,29 @@ for (const fixture of [
     await prisma.shopifyCredential.update({
       where: { integrationId }, data: { encryptedAccessToken: encryptSecret('test-token') },
     });
-    const shopFetch = globalThis.fetch;
-    globalThis.fetch = async (input, init) => {
-      const { query, variables } = JSON.parse(String(init?.body));
-      if (!query.includes('BusinessHealthOrders')) return shopFetch(input, init);
-      const [since, until] = [...String(variables.search).matchAll(/'([^']+)'/g)].map(match => Date.parse(match[1]));
-      const pageInfo = { hasNextPage: false, endCursor: null };
-      const nodes = [fixture.order, fixture.excluded].filter(at => Date.parse(at) >= since && Date.parse(at) < until)
-        .map(createdAt => ({
-          id: createdAt, createdAt, lineItems: { pageInfo, nodes: [{
-            currentQuantity: 30, variant: { id: variant('1', 3).id },
-            priceAfterAllDiscountsBeforeTaxesSet: { shopMoney: { amount: '100', currencyCode: 'USD' } },
-          }] },
-        }));
-      return Response.json({ data: { shop: { currencyCode: 'USD' }, orders: { pageInfo, nodes } } });
-    };
+    await prisma.shopifyCredential.update({ where: { integrationId }, data: { grantedScopes: SHOPIFY_SCOPES } });
+    await prisma.shopifyOrderSync.upsert({
+      where: { integrationId },
+      create: { integrationId, backfillComplete: true, historyComplete: false, readAllOrdersGranted: false, lastSyncCursor: new Date(fixture.now) },
+      update: { backfillComplete: true, historyComplete: false, readAllOrdersGranted: false, lastSyncCursor: new Date(fixture.now) },
+    });
+    for (const at of [fixture.order, fixture.excluded]) {
+      await prisma.shopifyOrder.create({ data: {
+        integrationId, shopifyId: at, currency: 'USD', test: false,
+        createdAt: new Date(at), processedAt: new Date(at), shopifyUpdatedAt: new Date(at),
+        lines: { create: {
+          shopifyId: 'line-' + at, variantId: variant('1', 3).id, productId: 'gid://shopify/Product/1',
+          quantity: 30, discountedSubtotal: '100', isGiftCard: false, unitCost: '1', costSource: 'shopify_backfill',
+        } },
+      } });
+    }
     const health = await fetchClientBusinessHealth({ id: 'client-a', reportingTimezone: fixture.timezone },
       { from: fixture.day, to: fixture.day }, new Date(fixture.now));
     assert.equal(health.stockRunway[0].velocity30, 1);
     assert.equal(health.breakEvenRoas, '1.428571428571428571428571428571428571429');
     assert.equal(localMidnightInstant(fixture.cutoffDay, fixture.timezone), fixture.cutoff);
+    await prisma.shopifyOrder.deleteMany({ where: { integrationId, shopifyId: { in: [fixture.order, fixture.excluded] } } });
+    await prisma.shopifyOrderSync.delete({ where: { integrationId } });
   });
 }
 
@@ -455,12 +476,25 @@ test('the scheduler shares its inventory scan and Overview reads only persisted 
     return offline ? new Response(null, { status: 503 }) : shopFetch(input, init);
   };
 
+  historyOrderRefund = dayOffset(-1) + 'T15:00:00Z';
+  t.after(() => prisma.shopifyOrder.deleteMany({ where: { integrationId } }));
   await syncAllIntegrations();
   assert.equal(queries.filter(query => /query (BusinessHealth)?Inventory\(/.test(query)).length, 1);
-  assert.equal(queries.filter(query => query.includes('query BusinessHealthOrders')).length, 1);
+  assert.equal(queries.filter(query => query.includes('query OrderSyncOrders')).length, 1);
+  assert.equal(queries.filter(query => query.includes('query BusinessHealthOrders')).length, 0);
   const snapshot = await prisma.businessHealthSnapshot.findUniqueOrThrow({ where: { clientId: client.id } });
-  assert.deepEqual(snapshot.breakEvenInputs, { netSales: '100', contribution: '70', metaSpend: null, metaRevenue: null });
-  const read = snapshot.read as { stockRunway: { units30: number; units7: number }[] };
+  assert.deepEqual(snapshot.breakEvenInputs, { netSales: '70', contribution: '50', metaSpend: null, metaRevenue: null });
+  const daily = (snapshot.read as { profitPerOrder: { daily: { day: string; amounts: { netSales: string } }[] } }).profitPerOrder.daily;
+  assert.deepEqual(daily.slice(-2).map(row => [row.day, row.amounts.netSales]), [
+    [dayOffset(-2), '100.00'], [dayOffset(-1), '-30.00'],
+  ]);
+  const read = snapshot.read as {
+    stockRunway: { units30: number; units7: number }[];
+    defaultCac: { guestOrdersExcluded: number; reason: string };
+  };
+  assert.equal(read.defaultCac.reason, 'history_unavailable');
+  assert.equal(read.defaultCac.guestOrdersExcluded, 1);
+  assert.equal((await prisma.integration.findUniqueOrThrow({ where: { id: integrationId } })).currency, 'USD');
   assert.equal(read.stockRunway[0].units30, 30);
   assert.equal(read.stockRunway[0].units7, 30);
   assert.equal((await prisma.notification.findFirstOrThrow({
@@ -486,12 +520,13 @@ test('the scheduler shares its inventory scan and Overview reads only persisted 
   assert.equal(unavailable.data.clientsBusinessHealthSignals[0].lowRunwayCount, 0);
 });
 
-test('Business Health waits for Shopify GraphQL cost capacity before retrying a throttled page', async () => {
-  const { fetchBusinessOrders } = await import('./shopify-business-orders.js');
+test('order history sync waits for Shopify GraphQL cost capacity before retrying a throttled page', async () => {
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
   const shopFetch = globalThis.fetch;
   let firstAt = 0;
   let attempts = 0;
   globalThis.fetch = async (input, init) => {
+    if (!String(init?.body).includes('OrderSyncOrders')) return shopFetch(input, init);
     attempts++;
     if (attempts > 1) {
       assert.ok(performance.now() - firstAt >= 240);
@@ -505,8 +540,8 @@ test('Business Health waits for Shopify GraphQL cost capacity before retrying a 
       } } },
     });
   };
-  const result = await fetchBusinessOrders(integrationId, dayOffset(-30) + 'T00:00:00Z', today + 'T00:00:00Z');
-  assert.equal(result.orders.length, 1);
+  const result = await syncShopifyOrderHistory(integrationId);
+  assert.equal(result.ordersSynced, 1);
   assert.equal(attempts, 2);
 });
 
@@ -542,6 +577,7 @@ test('scheduled Meta sync covers closed reporting days and retries incomplete da
     clientId: client.id, name: 'Handling', type: 'PER_ORDER_FLAT', amount: '30', startDate: dayOffset(-30),
   } });
   t.after(async () => {
+    await prisma.shopifyOrder.deleteMany({ where: { integrationId } });
     await prisma.clientExpense.deleteMany({ where: { id: expense.id } });
     await prisma.notification.deleteMany({ where: { clientId: client.id, metricKey: 'break_even_roas' } });
   });
@@ -635,17 +671,12 @@ for (const [reportingTimezone, accountTimezone] of [
       await prisma.clientExpense.delete({ where: { id: expense.id } });
       await prisma.notification.deleteMany({ where: alerts });
     });
+    historyOrderAt = '2026-11-15T15:00:00Z';
     const requests: { since: string; until: string }[] = [];
     const shopFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       const url = new URL(String(input));
-      if (url.hostname !== 'graph.facebook.com') {
-        const response = await shopFetch(input, init);
-        if (!String(init?.body).includes('BusinessHealthOrders')) return response;
-        const body = await response.json();
-        body.data.orders.nodes[0].createdAt = '2026-11-15T15:00:00Z';
-        return Response.json(body);
-      }
+      if (url.hostname !== 'graph.facebook.com') return shopFetch(input, init);
       const range = JSON.parse(url.searchParams.get('time_range')!);
       requests.push(range);
       const data = [];

@@ -69,6 +69,7 @@ async function reconcile(
 export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: string[],
   options: {
     inventoryReads?: StoreInventoryReads;
+    failedShopifyOrders?: ReadonlySet<string>;
     syncedMeta?: ReadonlySet<string>;
     comparisonRanges?: ReadonlyMap<string, { from: string; to: string }>;
   } = {},

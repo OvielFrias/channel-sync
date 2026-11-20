@@ -17,6 +17,45 @@ export interface StockRunway {
 
 export type MarginStatus = 'READY' | 'NO_SHOPIFY' | 'HISTORY_UNAVAILABLE' | 'MIXED_CURRENCY' | 'UNAVAILABLE';
 
+export interface BusinessHealthProfitTotals {
+  netSales: string;
+  cogs: string;
+  shippingAndFulfilment: string;
+  paymentFees: string;
+  otherExpenses: string;
+  contributionBeforeAds: string;
+  adSpend: string | null;
+  contributionAfterAds: string | null;
+  fixedCosts: string;
+  netProfit: string | null;
+}
+
+export interface BusinessHealthProfitPerOrder {
+  orderCount: number;
+  totals: BusinessHealthProfitTotals;
+  perOrder: Record<keyof BusinessHealthProfitTotals, string | null>;
+  daily: { day: string; orderCount: number; amounts: BusinessHealthProfitTotals }[];
+  products: {
+    productId: string | null;
+    units: number;
+    netSales: string;
+    cogs: string;
+    contributionBeforeAds: string;
+    costCoverage: string | null;
+  }[];
+  unallocated: { netSales: string; contributionBeforeAds: string };
+}
+
+export interface BusinessHealthCac {
+  newCustomers: number | null;
+  guestOrdersExcluded: number;
+  actualNewCustomerCac: string | null;
+  maxAffordableCac: string | null;
+  cohortSize: number | null;
+  isFirstOrderFloor: boolean | null;
+  reason: 'history_unavailable' | null;
+}
+
 export interface ClientBusinessHealth {
   clientId: string;
   from: string;
@@ -39,6 +78,8 @@ export interface ClientBusinessHealth {
   belowBreakEven: boolean;
   fixedExpenses: string | null;
   stockRunway: StockRunway[];
+  profitPerOrder: BusinessHealthProfitPerOrder | null;
+  cac: BusinessHealthCac | null;
 }
 
 export const ExpenseLabels = {

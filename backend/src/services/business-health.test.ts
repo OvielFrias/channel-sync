@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { breakEven, stockRunway, fixedExpenses } from './business-health.js';
+import { breakEven as calculateBreakEven, stockRunway, fixedExpenses, type MetaMoney } from './business-health.js';
+import { calculateProfit } from './business-health-profit.js';
 
 const order = {
   day: '2026-11-10',
@@ -11,6 +12,25 @@ const expenses = [
   { type: 'PER_ORDER_PERCENT', amount: '5', startDate: '2026-11-10', endDate: null },
   { type: 'FIXED_MONTHLY', amount: '300', startDate: '2026-11-01', endDate: null },
 ];
+
+function breakEven(
+  orders: { day: string; lines: { netSales: string; units: number; unitCost: string | null }[] }[],
+  activeExpenses: typeof expenses,
+  meta: MetaMoney[],
+) {
+  const day = orders[0]?.day ?? '2026-11-10';
+  const { totals, coverage } = calculateProfit({
+    orders: orders.map((value, index) => ({
+      ...value, id: String(index), customerId: null,
+      lines: value.lines.map((line, lineIndex) => ({
+        ...line, id: index + ':' + lineIndex, productId: null, variantId: null, storedUnitCost: line.unitCost,
+      })),
+    })),
+    expenses: activeExpenses, refunds: [],
+  }, { from: day, to: day }, []);
+  return { ...calculateBreakEven(totals.netSales, totals.contributionBeforeAds, meta),
+    costCoverage: coverage.costCoverage, isEstimate: coverage.isEstimate };
+}
 
 test('margin uses effective expenses, decimal money and same-period Meta totals', () => {
   assert.deepEqual(breakEven([order], expenses, [{ spend: '30.1', revenue: '60.2' }]), {

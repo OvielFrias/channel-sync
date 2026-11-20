@@ -6,7 +6,7 @@ import { acceptInvite, accountByEmail, organizationQueries, organizationMutation
 import { notificationQueries, notificationMutations } from './notification-resolvers.js';
 import { stockAlertQueries, stockAlertMutations } from './stock-alert-resolvers.js';
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
-import { businessHealthQueries, businessHealthMutations } from './business-health-resolvers.js';
+import { businessHealthFields, businessHealthQueries, businessHealthMutations } from './business-health-resolvers.js';
 import { oauthQueries, oauthMutations } from './oauth-resolvers.js';
 import { loginSucceeded, throttleLogin } from './rate-limit.js';
 import { GraphQLError } from 'graphql';
@@ -73,6 +73,7 @@ function openAlertCountFor(ctx: Context, clientId: string) {
 
 export const resolvers = {
   Integration: integrationResolvers,
+  ClientBusinessHealth: businessHealthFields,
   Client: {
     openAlertCount: (parent: { id: string }, _: unknown, ctx: Context) => openAlertCountFor(ctx, parent.id),
   },

@@ -541,5 +541,6 @@ export function demoBusinessHealth(clientId: string, from: string, to: string, n
     notReachable: false, costCoverage: coverage?.toString() ?? null, isEstimate: coverage != null && coverage < 100,
     belowBreakEven: actual !== null && breakEven !== null && actual < breakEven,
     fixedExpenses: brand ? fixedExpenses(demoClientExpenses(clientId), from, to) : null, stockRunway,
+    profitPerOrder: null, cac: null,
   };
 }

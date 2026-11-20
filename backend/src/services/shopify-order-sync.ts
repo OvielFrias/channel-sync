@@ -18,7 +18,7 @@ const LINES = `nodes { ${LINE_FIELDS} } ${PAGE_INFO}`;
 const INSTALLATION_QUERY = `#graphql
   query OrderSyncInstallation {
     currentAppInstallation { accessScopes { handle } }
-    shop { createdAt }
+    shop { createdAt currencyCode }
   }`;
 
 const ORDERS_QUERY = `#graphql
@@ -266,7 +266,7 @@ export async function syncShopifyOrderHistory(integrationId: string, now = new D
   if (!token) throw new Error('Shopify store is not connected');
   const { currentAppInstallation, shop } = await shopifyGraphql<{
     currentAppInstallation: { accessScopes: Array<{ handle: string }> };
-    shop: { createdAt: string };
+    shop: { createdAt: string; currencyCode: string };
   }>(integrationId, INSTALLATION_QUERY, {}, undefined, REQUEST_OPTIONS);
   const scopes = currentAppInstallation.accessScopes.map(scope => scope.handle).join(',');
   const readAllOrdersGranted = hasShopifyAllOrders(scopes);
@@ -315,6 +315,12 @@ export async function syncShopifyOrderHistory(integrationId: string, now = new D
   await prisma.$transaction(async db => {
     const current = await connectedInstallation(db, integrationId, token);
     if (hasShopifyAllOrders(current.grantedScopes) !== readAllOrdersGranted) throw new Error('Shopify scopes changed during order sync');
+    if (shop.currencyCode) {
+      await db.integration.updateMany({
+        where: { id: integrationId, OR: [{ currency: null }, { currency: { not: shop.currencyCode } }] },
+        data: { currency: shop.currencyCode },
+      });
+    }
     const { _min } = await db.shopifyOrder.aggregate({ where: { integrationId }, _min: { processedAt: true } });
     const next = {
       readAllOrdersGranted,

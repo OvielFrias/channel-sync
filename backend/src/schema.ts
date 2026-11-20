@@ -81,6 +81,7 @@ export const typeDefs = /* GraphQL */ `
   enum OrganizationRole { OWNER ADMIN ANALYST }
   enum ClientNoteType { PROMO SITE_TEST OTHER }
   enum ExpenseType { FIXED_MONTHLY PER_ORDER_FLAT PER_ORDER_PERCENT }
+  enum ExpenseCategory { SHIPPING_AND_FULFILMENT PAYMENT_FEES OTHER }
   enum NotificationSeverity { INFO WARNING CRITICAL }
   type Organization {
     id: ID!
@@ -135,6 +136,7 @@ export const typeDefs = /* GraphQL */ `
     clientId: ID!
     name: String!
     type: ExpenseType!
+    category: ExpenseCategory!
     amount: String!
     startDate: String!
     endDate: String
@@ -171,6 +173,71 @@ export const typeDefs = /* GraphQL */ `
     belowLeadTime: Boolean!
   }
 
+  type BusinessHealthProfitTotals {
+    netSales: String!
+    cogs: String!
+    shippingAndFulfilment: String!
+    paymentFees: String!
+    otherExpenses: String!
+    contributionBeforeAds: String!
+    adSpend: String
+    contributionAfterAds: String
+    fixedCosts: String!
+    netProfit: String
+  }
+
+  type BusinessHealthProfitAverages {
+    netSales: String
+    cogs: String
+    shippingAndFulfilment: String
+    paymentFees: String
+    otherExpenses: String
+    contributionBeforeAds: String
+    adSpend: String
+    contributionAfterAds: String
+    fixedCosts: String
+    netProfit: String
+  }
+
+  type BusinessHealthProfitDay {
+    day: String!
+    orderCount: Int!
+    amounts: BusinessHealthProfitTotals!
+  }
+
+  type BusinessHealthProductProfit {
+    productId: ID
+    units: Int!
+    netSales: String!
+    cogs: String!
+    contributionBeforeAds: String!
+    costCoverage: String
+  }
+
+  type BusinessHealthUnallocatedProfit {
+    netSales: String!
+    contributionBeforeAds: String!
+  }
+
+  type BusinessHealthProfitPerOrder {
+    orderCount: Int!
+    totals: BusinessHealthProfitTotals!
+    perOrder: BusinessHealthProfitAverages!
+    daily: [BusinessHealthProfitDay!]!
+    products: [BusinessHealthProductProfit!]!
+    unallocated: BusinessHealthUnallocatedProfit!
+  }
+
+  type BusinessHealthCac {
+    newCustomers: Int
+    guestOrdersExcluded: Int!
+    actualNewCustomerCac: String
+    maxAffordableCac: String
+    cohortSize: Int
+    isFirstOrderFloor: Boolean
+    reason: String
+  }
+
   type ClientBusinessHealth {
     clientId: ID!
     from: String!
@@ -193,6 +260,8 @@ export const typeDefs = /* GraphQL */ `
     isEstimate: Boolean!
     belowBreakEven: Boolean!
     fixedExpenses: String
+    profitPerOrder: BusinessHealthProfitPerOrder
+    cac(paybackDays: Int! = 90): BusinessHealthCac
   }
 
   enum BusinessHealthAlertType { STOCK_RUNWAY BREAK_EVEN_ROAS }
@@ -225,6 +294,7 @@ export const typeDefs = /* GraphQL */ `
   input ClientExpenseInput {
     name: String!
     type: ExpenseType!
+    category: ExpenseCategory
     amount: String!
     startDate: String!
     endDate: String
