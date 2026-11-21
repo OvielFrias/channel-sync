@@ -212,10 +212,10 @@ async function managedShopifyIntegration(ctx: Context, integrationId: string) {
 }
 
 export const shopifyMutations = {
-  markShopifyDataRequestSent: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
+  markShopifyDataRequestSent: async (_: unknown, args: { clientId: string; requestKey: string; exportRevision: string }, ctx: Context) => {
     const request = await managedDataRequest(ctx, args.clientId, args.requestKey);
     try {
-      return await markShopifyDataRequestSent(request.integrationId, request.requestId);
+      return await markShopifyDataRequestSent(request.integrationId, request.requestId, args.exportRevision);
     } catch (error) {
       if (error instanceof ShopifyDataRequestNotExportedError) return badInput(error.message);
       throw error;

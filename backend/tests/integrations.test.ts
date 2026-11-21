@@ -611,7 +611,7 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
       // A signed customer request re-sent under the shop/redact topic header is not a shop erasure.
       assert.equal((await webhook(base, shop, 'shop/redact', customerPayload(shop))).status, 200);
       assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
-      for (const webhookId of [null, '  ']) {
+      for (const webhookId of [null, '  ', 'x'.repeat(129), 'not valid']) {
         const refused = await webhook(base, shop, 'customers/redact', customerPayload(shop), undefined, undefined, webhookId);
         assert.equal(refused.status, 400);
       }

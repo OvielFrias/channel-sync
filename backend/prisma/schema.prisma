@@ -339,13 +339,16 @@ model ShopifyRedactedCustomer {
 // Applied shop/redact deliveries by store domain and Shopify's webhook id. Not tied to an integration, so
 // they outlive reinstalls and removing or reconnecting the store, and a retry never erases a newer
 // installation. Holds no customer data.
+// An id-only receipt per handled privacy delivery. kind is "delivery" (Shopify's webhook id) or
+// "data_request" (Shopify's request id), so the two id spaces cannot collide.
 model ShopifyWebhookDelivery {
   shop      String
+  kind      String
   webhookId String
   topic     String
   createdAt DateTime @default(now())
 
-  @@id([shop, webhookId])
+  @@id([shop, kind, webhookId])
 }
 
 // Orders named in a customers/redact webhook, synced or not. Order syncs store them without the customer.
@@ -372,6 +375,8 @@ model ShopifyDataRequest {
   customerUnidentified Boolean   @default(false)
   // When the export was last downloaded, and when a manager marked it sent to the store owner.
   exportedAt        DateTime?
+  // A digest of the last downloaded export; marking sent must name it, so an older file cannot be.
+  exportRevision    String?
   sentAt            DateTime?
   createdAt         DateTime    @default(now())
   integration       Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)

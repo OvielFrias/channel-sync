@@ -14,14 +14,17 @@ const errorCodes = (error: unknown) =>
 /**
  * Downloads what ChannelSync stores for one Shopify customer data request, for a manager to send to
  * the store owner, and marks it sent, which resolves the alert. Downloading alone leaves the request
- * open. Both stay available after a reload or a failed attempt; the server refuses marking a request
- * sent before its export was downloaded, and refuses anyone who does not manage the client.
+ * open. Marking sent names the revision of the file downloaded here, and the server refuses it unless
+ * that is the latest download, so a file another manager replaced (for example after a redaction)
+ * cannot be the one marked sent. It also refuses anyone who does not manage the client.
  */
 export function DataRequestDownload({ clientId, requestKey }: { clientId: string; requestKey: string }) {
   const client = useApolloClient();
   const [state, setState] = useState<State>('idle');
   // Kept apart from the download's progress, so downloading again keeps the confirmation.
   const [sent, setSent] = useState(false);
+  // The revision of the file downloaded on this page; none after a reload, so download again first.
+  const [revision, setRevision] = useState<string | null>(null);
   const variables = { clientId, requestKey };
 
   async function download() {
@@ -32,12 +35,15 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
         query: SHOPIFY_DATA_REQUEST_EXPORT, variables, fetchPolicy: 'no-cache',
       });
       if (!data?.shopifyDataRequestExport) throw new Error('empty export');
+      const exportRevision = (JSON.parse(data.shopifyDataRequestExport) as { exportRevision?: unknown }).exportRevision;
+      if (typeof exportRevision !== 'string') throw new Error('export without a revision');
       const url = URL.createObjectURL(new Blob([data.shopifyDataRequestExport], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
       link.download = `shopify-data-request-${requestKey.split(':').pop()}.json`;
       link.click();
       URL.revokeObjectURL(url);
+      setRevision(exportRevision);
       setState('idle');
     } catch (error) {
       setState(errorCodes(error).includes('FORBIDDEN') ? 'forbidden' : 'error');
@@ -45,10 +51,14 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
   }
 
   async function markSent() {
+    if (!revision) {
+      setState('not-downloaded');
+      return;
+    }
     setState('marking');
     try {
       const { data } = await client.mutate<{ markShopifyDataRequestSent: boolean }>({
-        mutation: MARK_SHOPIFY_DATA_REQUEST_SENT, variables, refetchQueries: [GET_NOTIFICATIONS, OPEN_SHOPIFY_DATA_REQUESTS],
+        mutation: MARK_SHOPIFY_DATA_REQUEST_SENT, variables: { ...variables, exportRevision: revision }, refetchQueries: [GET_NOTIFICATIONS, OPEN_SHOPIFY_DATA_REQUESTS],
       });
       // false: the request is gone, e.g. removed by a shop redaction since the alert was listed.
       if (data?.markShopifyDataRequestSent !== true) throw new Error('request not marked');
@@ -84,7 +94,7 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
       )}
       {sent && <span className="text-muted-foreground">Marked as sent.</span>}
       {state === 'forbidden' && <span role="alert" className="text-destructive">Only client managers can do this.</span>}
-      {state === 'not-downloaded' && <span role="alert" className="text-destructive">Download the export first, then mark it sent.</span>}
+      {state === 'not-downloaded' && <span role="alert" className="text-destructive">Download the latest export, send that file, then mark it sent.</span>}
       {state === 'error' && <span role="alert" className="text-destructive">That did not work. Try again.</span>}
     </span>
   );

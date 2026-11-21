@@ -2,7 +2,7 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import {
   applyShopifyWebhook, buildAuthorizeUrl, completeInstall, isValidShopDomain,
-  isValidShopifyWebhookHmac, ShopifyInstallError, shopifyWebhookSecret, StoreNotRegisteredError,
+  isValidShopifyWebhookHmac, ShopifyInstallError, shopifyDeliveryId, shopifyWebhookSecret, StoreNotRegisteredError,
 } from './services/shopify-oauth.js';
 import { completeMetaOAuth } from './services/meta-oauth.js';
 import { frontendPublicUrl } from './services/public-url.js';
@@ -92,7 +92,7 @@ async function handleWebhook(req: http.IncomingMessage, res: http.ServerResponse
   const webhookId = header(req, 'x-shopify-webhook-id')?.trim();
   // Erasures are only applied with Shopify's delivery id (it keeps a retry from erasing a reinstalled store
   // or storing redacted IDs again), so one without it is refused rather than acknowledged as done.
-  if ((topic === 'shop/redact' || topic === 'customers/redact') && !webhookId) return send(res, 400, 'Missing webhook id');
+  if ((topic === 'shop/redact' || topic === 'customers/redact') && !shopifyDeliveryId(webhookId)) return send(res, 400, 'Missing or invalid webhook id');
   await applyShopifyWebhook(shop, topic, rawBody, webhookId);
   send(res, 200, 'ok');
 }

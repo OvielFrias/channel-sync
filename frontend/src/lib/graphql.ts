@@ -252,8 +252,8 @@ export const OPEN_SHOPIFY_DATA_REQUESTS = gql`
 
 // Records that a manager sent the export to the store owner and resolves the alert.
 export const MARK_SHOPIFY_DATA_REQUEST_SENT = gql`
-  mutation MarkShopifyDataRequestSent($clientId: ID!, $requestKey: ID!) {
-    markShopifyDataRequestSent(clientId: $clientId, requestKey: $requestKey)
+  mutation MarkShopifyDataRequestSent($clientId: ID!, $requestKey: ID!, $exportRevision: String!) {
+    markShopifyDataRequestSent(clientId: $clientId, requestKey: $requestKey, exportRevision: $exportRevision)
   }
 `;
 

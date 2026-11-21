@@ -23,7 +23,7 @@ describe('DataRequestDownload', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('downloads the export, then marks the request sent only when asked', async () => {
-    apollo.query.mockResolvedValue({ data: { shopifyDataRequestExport: '{"requestId":"9001","orders":[]}' } });
+    apollo.query.mockResolvedValue({ data: { shopifyDataRequestExport: '{"requestId":"9001","orders":[],"exportRevision":"rev-1"}' } });
     apollo.mutate.mockResolvedValue({ data: { markShopifyDataRequestSent: true } });
     const user = userEvent.setup();
     render(<DataRequestDownload clientId="c1" requestKey="int-1:9001" />);
@@ -38,18 +38,19 @@ describe('DataRequestDownload', () => {
     expect(apollo.mutate).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('button', { name: /Mark as sent to store owner/ }));
-    expect(apollo.mutate).toHaveBeenCalledWith(expect.objectContaining({ variables: { clientId: 'c1', requestKey: 'int-1:9001' } }));
+    expect(apollo.mutate).toHaveBeenCalledWith(expect.objectContaining({ variables: { clientId: 'c1', requestKey: 'int-1:9001', exportRevision: 'rev-1' } }));
     expect(screen.getByText('Marked as sent.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('keeps the confirmation when downloading again, and does not confirm a request the server did not mark', async () => {
-    apollo.query.mockResolvedValue({ data: { shopifyDataRequestExport: '{"orders":[]}' } });
+    apollo.query.mockResolvedValue({ data: { shopifyDataRequestExport: '{"orders":[],"exportRevision":"rev-1"}' } });
     apollo.mutate.mockResolvedValueOnce({ data: { markShopifyDataRequestSent: false } });
     apollo.mutate.mockResolvedValueOnce({ data: { markShopifyDataRequestSent: true } });
     const user = userEvent.setup();
     render(<DataRequestDownload clientId="c1" requestKey="int-1:9001" />);
     const mark = () => user.click(screen.getByRole('button', { name: /Mark as sent to store owner/ }));
+    await user.click(screen.getByRole('button', { name: /Download customer data/ }));
 
     await mark();
     expect(await screen.findByRole('alert')).toHaveTextContent('That did not work. Try again.');
@@ -61,22 +62,39 @@ describe('DataRequestDownload', () => {
     expect(screen.queryByRole('button', { name: /Mark as sent/ })).not.toBeInTheDocument();
   });
 
-  it('keeps Mark as sent available after a reload, and says to download first when the server refuses', async () => {
-    // A fresh render stands in for a reload: the download happened earlier or not at all.
-    apollo.mutate.mockRejectedValueOnce(Object.assign(new Error('Download the export before marking the request sent'), { errors: [{ extensions: { code: 'BAD_USER_INPUT' } }] }));
+  it('asks for a download after a reload, and again when the server says the file is no longer the latest', async () => {
+    // A fresh render stands in for a reload: no file was downloaded on this page.
+    apollo.query.mockResolvedValueOnce({ data: { shopifyDataRequestExport: '{"orders":[],"exportRevision":"rev-1"}' } });
+    apollo.query.mockResolvedValueOnce({ data: { shopifyDataRequestExport: '{"orders":[],"exportRevision":"rev-2"}' } });
+    apollo.mutate.mockRejectedValueOnce(Object.assign(new Error('Download the latest export before marking the request sent'), { errors: [{ extensions: { code: 'BAD_USER_INPUT' } }] }));
     apollo.mutate.mockRejectedValueOnce(new Error('Network error'));
     apollo.mutate.mockResolvedValueOnce({ data: { markShopifyDataRequestSent: true } });
     const user = userEvent.setup();
     render(<DataRequestDownload clientId="c1" requestKey="int-1:9001" />);
     const mark = () => user.click(screen.getByRole('button', { name: /Mark as sent to store owner/ }));
+    const download = () => user.click(screen.getByRole('button', { name: /Download customer data/ }));
 
     await mark();
-    expect(await screen.findByRole('alert')).toHaveTextContent('Download the export first, then mark it sent.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Download the latest export, send that file, then mark it sent.');
+    expect(apollo.mutate).not.toHaveBeenCalled();
+    await download();
+    await mark();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Download the latest export, send that file, then mark it sent.');
+    await download();
     await mark();
     expect(await screen.findByRole('alert')).toHaveTextContent('That did not work. Try again.');
     await mark();
     expect(screen.getByText('Marked as sent.')).toBeInTheDocument();
-    expect(apollo.mutate).toHaveBeenCalledTimes(3);
+    expect(apollo.mutate).toHaveBeenLastCalledWith(expect.objectContaining({ variables: { clientId: 'c1', requestKey: 'int-1:9001', exportRevision: 'rev-2' } }));
+  });
+
+  it('does not offer a file without a revision as the one to mark sent', async () => {
+    apollo.query.mockResolvedValue({ data: { shopifyDataRequestExport: '{"orders":[]}' } });
+    const user = userEvent.setup();
+    render(<DataRequestDownload clientId="c1" requestKey="int-1:9001" />);
+    await user.click(screen.getByRole('button', { name: /Download customer data/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('That did not work. Try again.');
+    expect(clicked).toBeUndefined();
   });
 
   it('says only managers can download when the server refuses', async () => {

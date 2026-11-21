@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { prisma } from '../prisma.js';
 import { Prisma } from '../../generated/client.js';
 import { timezone } from '../access.js';
@@ -409,6 +409,23 @@ function shopifyNumericId(value: unknown): string | null {
   return typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value) ? value : null;
 }
 
+/**
+ * Shopify's X-Shopify-Webhook-Id as a receipt key, or null. Ids are UUIDs; anything else, including an
+ * overlong id, is refused rather than shortened, so two deliveries never share a receipt.
+ */
+export function shopifyDeliveryId(value: string | null | undefined): string | null {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) ? value : null;
+}
+
+/**
+ * Writes an id-only receipt, in one statement so concurrent deliveries cannot both pass. False when the
+ * receipt already exists: that delivery or request was handled before.
+ */
+async function recordReceipt(db: Db | typeof prisma, shop: string, kind: 'delivery' | 'data_request', id: string, topic: string): Promise<boolean> {
+  const createdAt = new Date();
+  return await db.$executeRaw`INSERT OR IGNORE INTO "ShopifyWebhookDelivery" ("shop", "kind", "webhookId", "topic", "createdAt") VALUES (${shop}, ${kind}, ${id}, ${topic}, ${createdAt})` === 1;
+}
+
 function orderGids(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const ids = value.map(shopifyNumericId).filter((id): id is string => id !== null);
@@ -570,11 +587,9 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     // id-only receipt: a retry after the store connects must not create a request then.
     // The same holds for a customer redaction, by its delivery id.
     const requestId = topic === 'customers/data_request' ? shopifyNumericId(payload!.data_request?.id) : null;
-    const deliveryId = topic === 'customers/redact' ? webhookId?.trim().slice(0, 200) : undefined;
-    const receiptId = requestId ? 'data_request:' + requestId : deliveryId;
-    if (receiptId) {
-      await prisma.$executeRaw`INSERT OR IGNORE INTO "ShopifyWebhookDelivery" ("shop", "webhookId", "topic") VALUES (${shop}, ${receiptId}, ${topic})`;
-    }
+    const deliveryId = topic === 'customers/redact' ? shopifyDeliveryId(webhookId) : null;
+    if (requestId) await recordReceipt(prisma, shop, 'data_request', requestId, topic);
+    else if (deliveryId) await recordReceipt(prisma, shop, 'delivery', deliveryId, topic);
     return 0;
   }
   if (topic === 'app/uninstalled' && !uninstalledShop(shop, rawBody, integration.shopifyCredential?.shopifyShopId ?? null)) return 0;
@@ -584,18 +599,16 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       // Shopify retries a delivery with the same webhook id. One already applied is never applied again,
       // even after the store reinstalled, when it would erase the new installation's data. Shopify always
       // sends the id; without one the erasure could not be recognised on a retry, so it is not applied.
-      const deliveryId = webhookId?.trim().slice(0, 200);
+      const deliveryId = shopifyDeliveryId(webhookId);
       if (!deliveryId) {
-        console.warn('Ignoring a Shopify shop/redact delivery without a webhook id');
+        console.warn('Ignoring a Shopify shop/redact delivery without a valid webhook id');
         return { erased: 0, deferred: false };
       }
       // Keyed by the store's domain, not the integration, so the record outlives removing and reconnecting the store.
-      const delivery = { shop, webhookId: deliveryId, topic };
-      if (await db.shopifyWebhookDelivery.findUnique({ where: { shop_webhookId: { shop, webhookId: deliveryId } } })) {
+      if (!await recordReceipt(db, shop, 'delivery', deliveryId, topic)) {
         console.warn('Ignoring a repeated Shopify shop/redact delivery');
         return { erased: 0, deferred: false };
       }
-      await db.shopifyWebhookDelivery.create({ data: delivery });
       // The delivery id is not signed, so it alone cannot tell a stale erasure of an earlier installation
       // from one for the store as it is now. Shopify erases after an uninstall, which revokes the token:
       // with no token stored, the erasure applies now; with one, it waits until Shopify confirms that
@@ -617,16 +630,18 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     const customerId = id ? `gid://shopify/Customer/${id}` : null;
     const orderIds = orderGids(payload!.orders_to_redact);
     if (!customerId && !orderIds.length) return 0;
+    // Without Shopify's delivery id a retry could not be recognised, so the redaction is not applied
+    // (the server refuses such a delivery before it gets here).
+    const deliveryId = shopifyDeliveryId(webhookId);
+    if (!deliveryId) {
+      console.warn('Ignoring a Shopify customers/redact delivery without a valid webhook id');
+      return 0;
+    }
     return prisma.$transaction(async db => {
       // An id-only receipt per delivery (Shopify's webhook id) outlives erasure and reinstall, so a retry
       // of a redaction already handled never stores its customer or order IDs again. Written even while
       // the shop is erased, since that delivery is acknowledged too.
-      const deliveryId = webhookId?.trim().slice(0, 200);
-      if (deliveryId) {
-        const receipt = { shop, webhookId: deliveryId };
-        if (await db.shopifyWebhookDelivery.findUnique({ where: { shop_webhookId: receipt } })) return 0;
-        await db.shopifyWebhookDelivery.create({ data: { ...receipt, topic } });
-      }
+      if (!await recordReceipt(db, shop, 'delivery', deliveryId, topic)) return 0;
       // After a shop erasure nothing of this store is stored, and a late delivery must not add markers.
       if (await shopErased(db, integration.id)) return 0;
       if (customerId) {
@@ -645,7 +660,7 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       // A file downloaded before this redaction may hold what it removed: open requests need a fresh
       // export before they can be marked sent (markShopifyDataRequestSent requires exportedAt).
       if (orders.length) {
-        await db.shopifyDataRequest.updateMany({ where: { integrationId: integration.id, sentAt: null, exportedAt: { not: null } }, data: { exportedAt: null } });
+        await db.shopifyDataRequest.updateMany({ where: { integrationId: integration.id, sentAt: null, exportedAt: { not: null } }, data: { exportedAt: null, exportRevision: null } });
       }
       // Recorded data requests keep no trace of the customer or these orders.
       const redactedOrders = new Set([...orderIds, ...orders.map(order => order.shopifyId)]);
@@ -661,7 +676,7 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
             where: { integrationId_requestId: { integrationId: integration.id, requestId: request.requestId } },
             data: {
               customerId: customerMatches ? null : request.customerId, requestedOrderIds: JSON.stringify(kept),
-              ...(request.sentAt ? {} : { exportedAt: null }),
+              ...(request.sentAt ? {} : { exportedAt: null, exportRevision: null }),
             },
           });
         }
@@ -687,9 +702,7 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
         // A receipt per store and request id, with no customer data, outlives erasure and reinstall, so a
         // retry of a request already acknowledged never brings its identifiers or alert back. It is written
         // even while the shop is erased, since that delivery is acknowledged too.
-        const receipt = { shop, webhookId: 'data_request:' + requestId };
-        if (await db.shopifyWebhookDelivery.findUnique({ where: { shop_webhookId: receipt } })) return 0;
-        await db.shopifyWebhookDelivery.create({ data: { ...receipt, topic } });
+        if (!await recordReceipt(db, shop, 'data_request', requestId, topic)) return 0;
         if (await shopErased(db, integration.id)) return 0;
         // A customer or order already redacted is not stored again by a later request.
         const customerRedacted = !!named && !!await db.shopifyRedactedCustomer.findUnique({
@@ -909,13 +922,28 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
         select: { sourceKey: true, valueScaled: true, scale: true, currency: true },
       })) refundAmounts.set(metric.sourceKey, { value: decimalString(metric.valueScaled, metric.scale), currency: metric.currency });
     }
+    // A named order with no stored order row may still have metrics (its history sync failed). Its
+    // customer cannot be verified, so its totals are withheld and a manager reviews it.
+    const named = request.customerId ? JSON.parse(request.requestedOrderIds) as string[] : [];
+    const needsReview: string[] = [];
+    for (const batch of batches(named)) {
+      const stored = new Set([
+        ...(await db.shopifyOrder.findMany({ where: { integrationId, shopifyId: { in: batch } }, select: { shopifyId: true } })).map(row => row.shopifyId),
+        ...(await db.shopifyRedactedOrder.findMany({ where: { integrationId, orderId: { in: batch } }, select: { orderId: true } })).map(row => row.orderId),
+      ]);
+      const missing = batch.filter(orderId => !stored.has(orderId));
+      const withMetrics = new Set((await db.metric.findMany({
+        where: { integrationId, isMock: false, sourceKey: { in: missing.map(orderId => 'order:' + orderId.split('/').pop()) } },
+        select: { sourceKey: true }, distinct: ['sourceKey'],
+      })).map(metric => metric.sourceKey));
+      needsReview.push(...missing.filter(orderId => withMetrics.has('order:' + orderId.split('/').pop())));
+    }
     const withTotals = orders.map(order => ({
       ...order,
       totals: totals.get('order:' + order.shopifyId.split('/').pop()) ?? [],
       refunds: order.refunds.map(refund => ({ ...refund, amount: refundAmounts.get('refund:' + refund.shopifyId.split('/').pop()) ?? null })),
     }));
-    await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date() } });
-    return JSON.stringify({
+    const content = {
       shop, requestId, receivedAt: request.createdAt.toISOString(), customerId: request.customerId,
       note: 'Shopify order data stored by ChannelSync for this request. ChannelSync does not store customer names, emails or addresses.',
       orders: withTotals,
@@ -925,7 +953,18 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
           : 'This customer\'s data was redacted, so ChannelSync holds no data it can attribute to them; tell the store owner.',
       }),
       ...(matched.conflicts ? { ordersLeftOut: `${matched.conflicts} requested order(s) are stored under a different customer and are not included.` } : {}),
-    }, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2);
+      ...(needsReview.length ? {
+        ordersNeedingReview: {
+          note: 'ChannelSync holds totals for these requested orders but not their order details, so it cannot confirm they belong to this customer. Their totals are not included; check them with the store owner.',
+          orderIds: needsReview,
+        },
+      } : {}),
+    };
+    const json = (value: unknown, space?: number) => JSON.stringify(value, (_, each) => typeof each === 'bigint' ? each.toString() : each, space);
+    // The same content gives the same revision; any change since (a redaction, a new sync) gives another.
+    const exportRevision = createHash('sha256').update(json(content)).digest('hex').slice(0, 32);
+    await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date(), exportRevision } });
+    return json({ ...content, exportRevision }, 2);
   });
 }
 
@@ -940,14 +979,16 @@ function decimalString(scaled: bigint, scale: number): string {
 
 /**
  * Records that a manager sent the export to the store owner, and resolves the request's alert.
- * Refused until an export has been downloaded. Returns false for an unknown request.
+ * exportRevision is the one in the file that was sent; it must be the latest download's, so a file
+ * downloaded before a redaction or a later download cannot be the one marked sent. Returns false for
+ * an unknown request.
  */
-export async function markShopifyDataRequestSent(integrationId: string, requestId: string): Promise<boolean> {
+export async function markShopifyDataRequestSent(integrationId: string, requestId: string, exportRevision: string): Promise<boolean> {
   return prisma.$transaction(async db => {
     const key = { integrationId_requestId: { integrationId, requestId } };
     const request = await db.shopifyDataRequest.findUnique({ where: key });
     if (!request) return false;
-    if (!request.exportedAt) throw new ShopifyDataRequestNotExportedError();
+    if (!request.exportedAt || !request.exportRevision || request.exportRevision !== exportRevision) throw new ShopifyDataRequestNotExportedError();
     const now = new Date();
     if (!request.sentAt) await db.shopifyDataRequest.update({ where: key, data: { sentAt: now } });
     await db.notification.updateMany({
@@ -959,7 +1000,7 @@ export async function markShopifyDataRequestSent(integrationId: string, requestI
 }
 
 export class ShopifyDataRequestNotExportedError extends Error {
-  constructor() { super('Download the export before marking the request sent'); }
+  constructor() { super('Download the latest export before marking the request sent'); }
 }
 
 /**
