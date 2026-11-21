@@ -4,7 +4,7 @@ import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient
 import { safeIntegration } from './client-resolvers.js';
 import { stripInvisible } from './services/email-text.js';
 import {
-  isValidShopDomain, normalizeShopDomain, platformAppConfigured, dataRequestKey, checkPendingErasure, ErasureUnconfirmedError, markShopifyDataRequestSent, parseDataRequestKey, type ErasureCheck, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
+  isValidShopDomain, normalizeShopDomain, platformAppConfigured, dataRequestKey, checkPendingErasure, ErasureUnconfirmedError, replacesStoreApp, markShopifyDataRequestSent, parseDataRequestKey, type ErasureCheck, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
   ShopifyDataRequestNotExportedError,
 } from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
@@ -248,9 +248,10 @@ export const shopifyMutations = {
       where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } }, select: { clientId: true },
     });
     if (owner && owner.clientId !== args.clientId) return forbidden();
-    let erasureCheck: ErasureCheck;
+    // Only a save that replaces the app replaces the token, so only then is Shopify asked.
+    let erasureCheck: ErasureCheck = null;
     try {
-      erasureCheck = await checkPendingErasure(shop);
+      if (await replacesStoreApp(shop, appClientId || null, appClientSecret || null)) erasureCheck = await checkPendingErasure(shop);
     } catch (error) {
       if (error instanceof ErasureUnconfirmedError) return badInput(error.message);
       throw error;

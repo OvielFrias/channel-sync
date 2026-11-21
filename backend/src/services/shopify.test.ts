@@ -1562,6 +1562,94 @@ test('a data request for a store not connected yet is not recreated by a retry a
   await prisma.integration.delete({ where: { id: integration.id } });
 });
 
+test('a retried customer redaction stores nothing again after a shop erasure and a reinstall', async () => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  await cleanHistory();
+  await prisma.shopifyRedactedCustomer.deleteMany({ where: { integrationId } });
+  await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
+  const body = Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 4567 }, orders_to_redact: [4568] }));
+  await applyShopifyWebhook(SHOP, 'customers/redact', body, 'redact-1');
+  assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId } }), 1);
+  await confirmedErasure(SHOP, Buffer.from(JSON.stringify({ shop_id: 1, shop_domain: SHOP })));
+  assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId } }), 0);
+  // A redaction acknowledged while the shop is erased leaves its receipt too.
+  await applyShopifyWebhook(SHOP, 'customers/redact', body, 'redact-2');
+  await cleanHistory();
+  for (const id of ['redact-1', 'redact-2']) {
+    assert.equal(await applyShopifyWebhook(SHOP, 'customers/redact', body, id), 0);
+  }
+  assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId } }), 0);
+  assert.equal(await prisma.shopifyRedactedOrder.count({ where: { integrationId } }), 0);
+  // The receipts hold no customer or order IDs.
+  const receipts = await prisma.shopifyWebhookDelivery.findMany({ where: { shop: SHOP, topic: 'customers/redact' } });
+  assert.doesNotMatch(JSON.stringify(receipts), /4567|4568/);
+});
+
+test('a redaction for a store not connected yet is not applied by a retry after it connects', async () => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const shop = 'later-redact.myshopify.com';
+  const body = Buffer.from(JSON.stringify({ shop_domain: shop, customer: { id: 31 }, orders_to_redact: [32] }));
+  await applyShopifyWebhook(shop, 'customers/redact', body, 'later-redact-1');
+  const integration = await prisma.integration.create({ data: {
+    clientId: 'client-a', platform: 'shopify', sourceAccountId: shop, sourceTimezone: 'UTC', currency: 'USD', shopifyCredential: { create: {} },
+  } });
+  assert.equal(await applyShopifyWebhook(shop, 'customers/redact', body, 'later-redact-1'), 0);
+  assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId: integration.id } }), 0);
+  assert.equal(await prisma.shopifyRedactedOrder.count({ where: { integrationId: integration.id } }), 0);
+  await prisma.integration.delete({ where: { id: integration.id } });
+});
+
+test('a redaction after a download makes the export stale until it is downloaded again', async () => {
+  const { applyShopifyWebhook, shopifyDataRequestExport, markShopifyDataRequestSent, ShopifyDataRequestNotExportedError } = await import('./shopify-oauth.js');
+  await cleanHistory();
+  await prisma.shopifyRedactedCustomer.deleteMany({ where: { integrationId } });
+  await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
+  const at = new Date('2026-11-19T03:00:00Z');
+  for (const id of [7801, 7802]) {
+    await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/' + id, createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, customerId: 'gid://shopify/Customer/7800', currency: 'USD' } });
+  }
+  await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 7800 }, orders_requested: [], data_request: { id: 7803 } })));
+  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '7803', SHOP)).orders.length, 2);
+  // One of the customer's orders is redacted (matched by customer, not named in the request).
+  await applyShopifyWebhook(SHOP, 'customers/redact', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: null, orders_to_redact: [7801] })), randomUUID());
+  assert.equal((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '7803' } })).exportedAt, null);
+  await assert.rejects(markShopifyDataRequestSent(integrationId, '7803'), ShopifyDataRequestNotExportedError);
+  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '7803', SHOP)).orders.length, 1);
+  assert.equal(await markShopifyDataRequestSent(integrationId, '7803'), true);
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
+});
+
+test('a data export includes the stored order totals', async () => {
+  const { applyShopifyWebhook, shopifyDataRequestExport } = await import('./shopify-oauth.js');
+  const { importMetrics } = await import('./metric-import.js');
+  const { shopifyOrderBatch } = await import('./shopify-metric-mapping.js');
+  await cleanHistory();
+  await prisma.shopifyRedactedCustomer.deleteMany({ where: { integrationId } });
+  await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
+  const at = new Date('2026-11-19T03:00:00Z');
+  await prisma.shopifyOrder.create({ data: {
+    integrationId, shopifyId: 'gid://shopify/Order/7701', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false,
+    customerId: 'gid://shopify/Customer/7700', currency: 'USD',
+  } });
+  // The order total includes tax and shipping; only the order metrics carry it.
+  const token = (await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).encryptedAccessToken;
+  await importMetrics({ ...shopifyOrderBatch({ integrationId, sourceAccountId: SHOP, isMock: false }, [{
+    id: 'gid://shopify/Order/7701', createdAt: '2026-11-19T03:00:00Z', totalPrice: '27.35', totalDiscounts: '2.5', currency: 'USD',
+  } as never]), shopifyToken: token });
+  await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({
+    shop_domain: SHOP, customer: { id: 7700 }, orders_requested: [], data_request: { id: 7702 },
+  })));
+  const exported = JSON.parse(await shopifyDataRequestExport(integrationId, '7702', SHOP));
+  const totals = Object.fromEntries(exported.orders[0].totals.map((row: { metricKey: string; value: string }) => [row.metricKey, row.value]));
+  assert.equal(totals.order_revenue, '27.35');
+  assert.equal(totals.discount_amount, '2.5');
+  assert.deepEqual(exported.orders[0].refunds, []);
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
+  await prisma.metric.deleteMany({ where: { integrationId } });
+});
+
 test('a retried data request stays answered after an erasure and a reinstall', async () => {
   const { applyShopifyWebhook } = await import('./shopify-oauth.js');
   await cleanHistory();

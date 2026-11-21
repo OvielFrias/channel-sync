@@ -541,7 +541,13 @@ test('connecting a store of another organization is refused before Shopify is as
         assert.equal(result.errors?.[0]?.extensions?.code, 'FORBIDDEN', user);
       }
       assert.equal(shopifyCalls, 0);
-      // The store's own manager reaches the check; Shopify does not answer, so nothing changes.
+      // Saving the same app (here, the platform app again) does not replace the token: no call, nothing changes.
+      noErrors(await connectStore('operator-a', { clientId: 'client-a', shop, sourceTimezone: 'Europe/Paris' }));
+      assert.equal(shopifyCalls, 0);
+      const kept = await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId: integration.id } });
+      assert.ok(kept.encryptedAccessToken);
+      assert.ok(kept.erasurePendingAt);
+      // The store's own manager changing the app reaches the check; Shopify does not answer, so nothing changes.
       const unconfirmed = await connectStore('operator-a', { clientId: 'client-a', shop, sourceTimezone: 'UTC', appClientId: 'new-app', appClientSecret: 'shpss_new' });
       assert.match(unconfirmed.errors?.[0]?.message ?? '', /could not confirm/);
       assert.equal(shopifyCalls, 1);
@@ -605,6 +611,10 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
       // A signed customer request re-sent under the shop/redact topic header is not a shop erasure.
       assert.equal((await webhook(base, shop, 'shop/redact', customerPayload(shop))).status, 200);
       assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
+      for (const webhookId of [null, '  ']) {
+        const refused = await webhook(base, shop, 'customers/redact', customerPayload(shop), undefined, undefined, webhookId);
+        assert.equal(refused.status, 400);
+      }
       // A signed erasure without Shopify's delivery id is refused, not acknowledged, and changes nothing.
       for (const webhookId of [null, '  ']) {
         const refused = await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: shop }), undefined, undefined, webhookId);

@@ -244,6 +244,19 @@ export async function registerShopifyApp(input: {
   return db ? register(db) : prisma.$transaction(register);
 }
 
+/**
+ * Whether registering these app credentials for a store would replace its app (and so its token). A
+ * save that keeps the app needs no erasure check; registerShopifyApp decides again inside its transaction.
+ */
+export async function replacesStoreApp(shop: string, appClientId: string | null, appClientSecret: string | null): Promise<boolean> {
+  const existing = await prisma.shopifyCredential.findFirst({
+    where: { integration: { platform: 'shopify', sourceAccountId: shop } },
+    select: { clientId: true, encryptedClientSecret: true },
+  });
+  if (!existing) return false;
+  return !(existing.clientId === appClientId && (appClientId === null || storedSecretMatches(existing.encryptedClientSecret, appClientSecret)));
+}
+
 /** A deferred erasure checked with Shopify before the token it waits on is replaced. */
 export type ErasureCheck = { token: string | null; erasurePendingAt: Date | null; erase: boolean } | null;
 
@@ -555,9 +568,12 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
   if (!integration) {
     // A verified data request for a store not connected here is acknowledged too, so it leaves its
     // id-only receipt: a retry after the store connects must not create a request then.
+    // The same holds for a customer redaction, by its delivery id.
     const requestId = topic === 'customers/data_request' ? shopifyNumericId(payload!.data_request?.id) : null;
-    if (requestId) {
-      await prisma.$executeRaw`INSERT OR IGNORE INTO "ShopifyWebhookDelivery" ("shop", "webhookId", "topic") VALUES (${shop}, ${'data_request:' + requestId}, ${topic})`;
+    const deliveryId = topic === 'customers/redact' ? webhookId?.trim().slice(0, 200) : undefined;
+    const receiptId = requestId ? 'data_request:' + requestId : deliveryId;
+    if (receiptId) {
+      await prisma.$executeRaw`INSERT OR IGNORE INTO "ShopifyWebhookDelivery" ("shop", "webhookId", "topic") VALUES (${shop}, ${receiptId}, ${topic})`;
     }
     return 0;
   }
@@ -602,6 +618,15 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     const orderIds = orderGids(payload!.orders_to_redact);
     if (!customerId && !orderIds.length) return 0;
     return prisma.$transaction(async db => {
+      // An id-only receipt per delivery (Shopify's webhook id) outlives erasure and reinstall, so a retry
+      // of a redaction already handled never stores its customer or order IDs again. Written even while
+      // the shop is erased, since that delivery is acknowledged too.
+      const deliveryId = webhookId?.trim().slice(0, 200);
+      if (deliveryId) {
+        const receipt = { shop, webhookId: deliveryId };
+        if (await db.shopifyWebhookDelivery.findUnique({ where: { shop_webhookId: receipt } })) return 0;
+        await db.shopifyWebhookDelivery.create({ data: { ...receipt, topic } });
+      }
       // After a shop erasure nothing of this store is stored, and a late delivery must not add markers.
       if (await shopErased(db, integration.id)) return 0;
       if (customerId) {
@@ -617,6 +642,11 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       for (const batch of batches(orders.map(order => order.id))) {
         await db.shopifyOrder.updateMany({ where: { id: { in: batch } }, data: { customerId: null, customerRedacted: true } });
       }
+      // A file downloaded before this redaction may hold what it removed: open requests need a fresh
+      // export before they can be marked sent (markShopifyDataRequestSent requires exportedAt).
+      if (orders.length) {
+        await db.shopifyDataRequest.updateMany({ where: { integrationId: integration.id, sentAt: null, exportedAt: { not: null } }, data: { exportedAt: null } });
+      }
       // Recorded data requests keep no trace of the customer or these orders.
       const redactedOrders = new Set([...orderIds, ...orders.map(order => order.shopifyId)]);
       const requests = await db.shopifyDataRequest.findMany({ where: { integrationId: integration.id } });
@@ -629,7 +659,10 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
         if (customerMatches || kept.length !== requested.length) {
           await db.shopifyDataRequest.update({
             where: { integrationId_requestId: { integrationId: integration.id, requestId: request.requestId } },
-            data: { customerId: customerMatches ? null : request.customerId, requestedOrderIds: JSON.stringify(kept) },
+            data: {
+              customerId: customerMatches ? null : request.customerId, requestedOrderIds: JSON.stringify(kept),
+              ...(request.sentAt ? {} : { exportedAt: null }),
+            },
           });
         }
       }
@@ -854,11 +887,38 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
         },
       }));
     }
+    // Order totals (with tax and shipping) and discounts are stored as metrics keyed by order, not on the order rows.
+    const totals = new Map<string, { metricKey: string; value: string; currency: string }[]>();
+    for (const batch of batches(orders.map(order => 'order:' + order.shopifyId.split('/').pop()))) {
+      for (const metric of await db.metric.findMany({
+        where: { integrationId, granularity: 'event', isMock: false, sourceKey: { in: batch } },
+        orderBy: [{ sourceKey: 'asc' }, { metricKey: 'asc' }],
+        select: { sourceKey: true, metricKey: true, valueScaled: true, scale: true, currency: true },
+      })) {
+        const list = totals.get(metric.sourceKey) ?? [];
+        list.push({ metricKey: metric.metricKey, value: decimalString(metric.valueScaled, metric.scale), currency: metric.currency });
+        totals.set(metric.sourceKey, list);
+      }
+    }
+    // Refund amounts are stored as refund_amount metrics keyed by refund.
+    const refundAmounts = new Map<string, { value: string; currency: string }>();
+    const refundKeys = orders.flatMap(order => order.refunds.map(refund => 'refund:' + refund.shopifyId.split('/').pop()));
+    for (const batch of batches(refundKeys)) {
+      for (const metric of await db.metric.findMany({
+        where: { integrationId, metricKey: 'refund_amount', isMock: false, sourceKey: { in: batch } },
+        select: { sourceKey: true, valueScaled: true, scale: true, currency: true },
+      })) refundAmounts.set(metric.sourceKey, { value: decimalString(metric.valueScaled, metric.scale), currency: metric.currency });
+    }
+    const withTotals = orders.map(order => ({
+      ...order,
+      totals: totals.get('order:' + order.shopifyId.split('/').pop()) ?? [],
+      refunds: order.refunds.map(refund => ({ ...refund, amount: refundAmounts.get('refund:' + refund.shopifyId.split('/').pop()) ?? null })),
+    }));
     await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date() } });
     return JSON.stringify({
       shop, requestId, receivedAt: request.createdAt.toISOString(), customerId: request.customerId,
       note: 'Shopify order data stored by ChannelSync for this request. ChannelSync does not store customer names, emails or addresses.',
-      orders,
+      orders: withTotals,
       ...(request.customerId ? {} : {
         verify: request.customerUnidentified
           ? 'Shopify named this customer without a customer ID. ChannelSync cannot attribute orders to them; confirm the request with the store owner.'
@@ -867,6 +927,15 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
       ...(matched.conflicts ? { ordersLeftOut: `${matched.conflicts} requested order(s) are stored under a different customer and are not included.` } : {}),
     }, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2);
   });
+}
+
+/** A stored scaled integer as decimal text, e.g. 12345 at scale 2 is "123.45". */
+function decimalString(scaled: bigint, scale: number): string {
+  const negative = scaled < 0n;
+  const digits = (negative ? -scaled : scaled).toString().padStart(scale + 1, '0');
+  const whole = digits.slice(0, digits.length - scale);
+  const fraction = scale ? digits.slice(digits.length - scale).replace(/0+$/, '') : '';
+  return (negative ? '-' : '') + whole + (fraction ? '.' + fraction : '');
 }
 
 /**
