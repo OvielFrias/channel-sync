@@ -76,6 +76,7 @@ it('starts at the current first page when live inventory changes during paginati
   expect(await screen.findByText('Fresh stock')).toBeInTheDocument();
   expect(screen.getAllByRole('row')).toHaveLength(2);
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByText('Inventory changed in Shopify, so the list was reloaded from the top.')).toBeInTheDocument();
 });
 
 it('shows forecast unavailable when the selected store has no snapshot coverage in Needs reorder', async () => {

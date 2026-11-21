@@ -433,12 +433,16 @@ test('the inventory view caches live variants and applies every filter, sort and
   assert.equal(scans, 2);
 
   const beforeRefresh = await get(byProduct);
+  // A rescan of an unchanged store (e.g. after the scan cache expires) keeps cursors valid.
+  invalidateInventoryScans(integrationId);
+  assert.equal((await inventoryRequest(integrationId, { ...byProduct, after: beforeRefresh.nextCursor })).errors, undefined);
+  assert.equal(scans, 4);
   nodes[0].inventoryQuantity = 81; // Same variant order across scan generations.
   invalidateInventoryScans(integrationId);
   const refreshed = await get(byProduct);
   assert.equal(refreshed.items[0].quantity, 81);
   assert.equal((await inventoryRequest(integrationId, { ...byProduct, after: beforeRefresh.nextCursor })).errors[0].extensions.code, 'INVENTORY_CURSOR_EXPIRED');
-  assert.equal(scans, 4);
+  assert.equal(scans, 6);
 
   const newShop = 'inventory-after-snapshot.myshopify.com';
   const newStore = await registerInventoryStore(newShop);
@@ -465,7 +469,7 @@ test('the inventory view caches live variants and applies every filter, sort and
   assert.deepEqual([stale.totalCount, stale.filteredCount, stale.needsReorderCount, stale.runwayAvailable], [30, 0, null, false]);
   const expired = await request(INVENTORY_VIEW_QUERY, 'member', { id: integrationId, stock: 'ALL', after: first.nextCursor });
   assert.equal(expired.errors[0].extensions.code, 'INVENTORY_CURSOR_EXPIRED');
-  assert.equal(scans, 4);
+  assert.equal(scans, 6);
 });
 
 test('an inventory scan reports truncation only if Shopify has more than 25,000 variants', async () => {

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { scanStoreVariants } from './shopify-inventory.js';
 
 const CACHE_TTL_MS = 60_000;
@@ -63,7 +63,10 @@ export async function readInventoryScan(integrationId: string, connection: strin
   const controller = new AbortController();
   const read = scheduleScan(integrationId, connection, controller).then(inventory => {
     controller.signal.throwIfAborted();
-    const result = { ...inventory, generation: randomUUID() };
+    // A content hash, not a per-scan id: when the cache expires and the store has not
+    // changed, a rescan keeps open pagination cursors valid.
+    const generation = createHash('sha256').update(JSON.stringify([inventory.truncated, inventory.items])).digest('base64url');
+    const result = { ...inventory, generation };
     removeCompletedScan(integrationId);
     const timer = setTimeout(() => completed.delete(integrationId), CACHE_TTL_MS).unref();
     completed.set(integrationId, { connection, expiresAt: Date.now() + CACHE_TTL_MS, result, timer });

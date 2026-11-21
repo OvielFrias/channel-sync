@@ -127,6 +127,7 @@ function InventoryStoreView({
   const [selectedSort, setSort] = useState<InventorySort>(null);
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [moreError, setMoreError] = useState<string | null>(null);
+  const [restarted, setRestarted] = useState<string | null>(null);
   const search = filters.search.trim();
 
   useEffect(() => {
@@ -164,6 +165,7 @@ function InventoryStoreView({
   const handleLoadMore = async () => {
     if (!nextCursor) return;
     setMoreError(null);
+    setRestarted(null);
     try {
       await fetchMore({
         variables: { ...variables, after: nextCursor },
@@ -179,7 +181,8 @@ function InventoryStoreView({
     } catch (error) {
       if (JSON.stringify(observable.variables) !== paginationKey) return;
       if (CombinedGraphQLErrors.is(error) && error.errors.some(item => item.extensions?.code === 'INVENTORY_CURSOR_EXPIRED')) {
-        // The live catalogue changed. Start again with its current first page.
+        // The live catalogue changed. Start again with its current first page, and say why.
+        setRestarted(paginationKey);
         void refetch().catch(() => {});
       } else {
         setMoreError(paginationKey);
@@ -281,9 +284,14 @@ function InventoryStoreView({
         </p>
       ) : (
         <div className="space-y-3">
-          <div className="rounded-md border [&>div]:max-h-[500px]">
+          {restarted === paginationKey && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Inventory changed in Shopify, so the list was reloaded from the top.
+            </p>
+          )}
+          <div className="rounded-md border">
             <Table className="[&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
-              <TableHeader className="sticky top-0 bg-background z-10 shadow-xs">
+              <TableHeader>
                 <TableRow>
                   <SortHead label="Product" sortKey="product" {...head} />
                   <SortHead label="SKU" sortKey="sku" {...head} />
