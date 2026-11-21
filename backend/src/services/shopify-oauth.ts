@@ -198,6 +198,8 @@ function storedSecretMatches(encrypted: string | null, secret: string | null): b
 export async function registerShopifyApp(input: {
   clientId: string; shop: string; sourceTimezone: string;
   appClientId?: string | null; appClientSecret?: string | null;
+  // From checkPendingErasure, run before the caller's transaction; needed only when an erasure is pending.
+  erasureCheck?: ErasureCheck;
 }, db?: Prisma.TransactionClient) {
   if (!isValidShopDomain(input.shop)) throw new Error('Shop must look like my-store.myshopify.com');
   const appClientId = input.appClientId?.trim() || null;
@@ -225,9 +227,8 @@ export async function registerShopifyApp(input: {
       clientId: appClientId,
       encryptedClientSecret: appClientSecret ? encryptSecret(appClientSecret) : null,
     };
-    // Shopify asked to erase the old installation, which was waiting only to confirm its token revoked.
-    // Replacing the app abandons that installation, so its data is erased now rather than kept.
-    if (!sameApp && existing?.erasurePendingAt) await eraseShop(tx, integration.id, integration.clientId);
+    // An erasure waiting on the old token is settled first, as Shopify confirmed it (checkPendingErasure).
+    if (!sameApp && existing?.erasurePendingAt) await applyErasureCheck(tx, integration.id, integration.clientId, input.erasureCheck ?? null);
     const credential = await tx.shopifyCredential.upsert({
       where: { integrationId: integration.id },
       create: { integrationId: integration.id, ...appCredentials },
@@ -241,6 +242,45 @@ export async function registerShopifyApp(input: {
   };
 
   return db ? register(db) : prisma.$transaction(register);
+}
+
+/** A deferred erasure checked with Shopify before the token it waits on is replaced. */
+export type ErasureCheck = { token: string | null; erasurePendingAt: Date | null; erase: boolean } | null;
+
+export class ErasureUnconfirmedError extends Error {
+  constructor() { super('Shopify could not confirm whether the previous installation was removed. Try again in a few minutes.'); }
+}
+
+/**
+ * Before a reinstall or an app change replaces a store's token, settles an erasure that waits on it the
+ * same way reconcileUninstalls would: erase only if Shopify rejects the old token (401), drop the
+ * erasure as stale if Shopify still accepts it. When Shopify gives no answer the erasure stays pending
+ * and ErasureUnconfirmedError is thrown, so nothing is replaced. Runs outside any transaction; the
+ * caller's transaction checks the credential still matches (assertErasureCheck).
+ */
+export async function checkPendingErasure(shop: string): Promise<ErasureCheck> {
+  const credential = await prisma.shopifyCredential.findFirst({
+    where: { integration: { platform: 'shopify', sourceAccountId: shop } },
+    select: { encryptedAccessToken: true, erasurePendingAt: true },
+  });
+  if (!credential?.erasurePendingAt) return null;
+  const token = credential.encryptedAccessToken;
+  // With no token there is nothing to confirm against; as in reconcileUninstalls the erasure is dropped.
+  if (!token) return { token, erasurePendingAt: credential.erasurePendingAt, erase: false };
+  const installation = await shopifyShopQuery(shop, decryptSecret(token));
+  if (installation.state === 'unknown') throw new ErasureUnconfirmedError();
+  return { token, erasurePendingAt: credential.erasurePendingAt, erase: installation.state === 'revoked' };
+}
+
+/** Inside the replacing transaction: applies a checked erasure, or refuses if the credential changed since. */
+async function applyErasureCheck(db: Prisma.TransactionClient, integrationId: string, clientId: string, check: ErasureCheck) {
+  const current = await db.shopifyCredential.findUnique({ where: { integrationId }, select: { encryptedAccessToken: true, erasurePendingAt: true } });
+  if (!current?.erasurePendingAt) return;
+  if (!check || check.token !== current.encryptedAccessToken || check.erasurePendingAt?.getTime() !== current.erasurePendingAt.getTime()) {
+    throw new ErasureUnconfirmedError();
+  }
+  if (check.erase) await eraseShop(db, integrationId, clientId);
+  else console.warn('Dropping a deferred Shopify shop/redact: the previous token was not confirmed revoked');
 }
 
 /** `query` is the install request: just `shop` from our own link, or Shopify's signed launch parameters. */
@@ -296,12 +336,17 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
     id: registration.id, clientId: registration.clientId, encryptedClientSecret: registration.encryptedClientSecret,
     integration: { id: registration.integrationId, platform: 'shopify', sourceAccountId: shop, enabled: true },
   };
+  // An erasure still waiting on the old token is settled with Shopify before that token is replaced.
+  let erasureCheck: ErasureCheck;
+  try {
+    erasureCheck = await checkPendingErasure(shop);
+  } catch (error) {
+    if (error instanceof ErasureUnconfirmedError) throw new ShopifyInstallError('failed', error.message);
+    throw error;
+  }
   const saved = await prisma.$transaction(async db => {
-    // Shopify only asks to erase a store after an uninstall, and this install proves that installation
-    // ended. So an erasure still waiting to confirm the old token is applied first, in the same
-    // transaction, and the new installation starts from nothing.
     const pending = await db.shopifyCredential.findFirst({ where: { ...where, erasurePendingAt: { not: null } }, select: { integration: { select: { clientId: true } } } });
-    if (pending) await eraseShop(db, registration.integrationId, pending.integration.clientId);
+    if (pending) await applyErasureCheck(db, registration.integrationId, pending.integration.clientId, erasureCheck);
     // A verified reinstall starts a new lifecycle: privacy webhooks apply again after a shop erasure.
     return db.shopifyCredential.updateMany({
       where,
@@ -507,7 +552,15 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       shopifyCredential: { select: { shopifyShopId: true, encryptedAccessToken: true } },
     },
   });
-  if (!integration) return 0;
+  if (!integration) {
+    // A verified data request for a store not connected here is acknowledged too, so it leaves its
+    // id-only receipt: a retry after the store connects must not create a request then.
+    const requestId = topic === 'customers/data_request' ? shopifyNumericId(payload!.data_request?.id) : null;
+    if (requestId) {
+      await prisma.$executeRaw`INSERT OR IGNORE INTO "ShopifyWebhookDelivery" ("shop", "webhookId", "topic") VALUES (${shop}, ${'data_request:' + requestId}, ${topic})`;
+    }
+    return 0;
+  }
   if (topic === 'app/uninstalled' && !uninstalledShop(shop, rawBody, integration.shopifyCredential?.shopifyShopId ?? null)) return 0;
 
   if (topic === 'shop/redact') {
@@ -598,6 +651,12 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     const key = dataRequestKey(integration.id, requestId);
     try {
       return await prisma.$transaction(async db => {
+        // A receipt per store and request id, with no customer data, outlives erasure and reinstall, so a
+        // retry of a request already acknowledged never brings its identifiers or alert back. It is written
+        // even while the shop is erased, since that delivery is acknowledged too.
+        const receipt = { shop, webhookId: 'data_request:' + requestId };
+        if (await db.shopifyWebhookDelivery.findUnique({ where: { shop_webhookId: receipt } })) return 0;
+        await db.shopifyWebhookDelivery.create({ data: { ...receipt, topic } });
         if (await shopErased(db, integration.id)) return 0;
         // A customer or order already redacted is not stored again by a later request.
         const customerRedacted = !!named && !!await db.shopifyRedactedCustomer.findUnique({

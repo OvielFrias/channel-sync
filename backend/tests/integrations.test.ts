@@ -523,6 +523,35 @@ test('OAuth callback keeps plain-text responses without a frontend URL', async (
   });
 });
 
+test('connecting a store of another organization is refused before Shopify is asked about it', async () => {
+  const shop = 'pending-erasure.myshopify.com';
+  await withEnv({ ...setPlatformApp(), SHOPIFY_OAUTH_PUBLIC_URL: 'https://oauth.example.test' }, async () => {
+    noErrors(await connectStore('operator-a', { clientId: 'client-a', shop, sourceTimezone: 'UTC' }));
+    const integration = await prisma.integration.findUniqueOrThrow({ where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } } });
+    await prisma.shopifyCredential.update({ where: { integrationId: integration.id }, data: { encryptedAccessToken: encryptSecret('token'), erasurePendingAt: new Date() } });
+    let shopifyCalls = 0;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('.myshopify.com/')) { shopifyCalls++; return new Response('', { status: 503 }); }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      // Another organization's owner, and a non-manager, are refused without a call to the store.
+      for (const [user, clientId] of [['owner-b', 'client-b'], ['owner-a', 'client-a']]) {
+        const result = await connectStore(user, { clientId, shop, sourceTimezone: 'UTC' });
+        assert.equal(result.errors?.[0]?.extensions?.code, 'FORBIDDEN', user);
+      }
+      assert.equal(shopifyCalls, 0);
+      // The store's own manager reaches the check; Shopify does not answer, so nothing changes.
+      const unconfirmed = await connectStore('operator-a', { clientId: 'client-a', shop, sourceTimezone: 'UTC', appClientId: 'new-app', appClientSecret: 'shpss_new' });
+      assert.match(unconfirmed.errors?.[0]?.message ?? '', /could not confirm/);
+      assert.equal(shopifyCalls, 1);
+      assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId: integration.id } })).erasurePendingAt);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
 test('webhooks verify HMAC and apply uninstall and compliance topics', async () => {
   const shop = 'webhook-store.myshopify.com';
   await withEnv({ ...setPlatformApp(), SHOPIFY_OAUTH_PUBLIC_URL: 'https://oauth.example.test' }, async () => {

@@ -4,7 +4,7 @@ import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient
 import { safeIntegration } from './client-resolvers.js';
 import { stripInvisible } from './services/email-text.js';
 import {
-  isValidShopDomain, normalizeShopDomain, platformAppConfigured, dataRequestKey, markShopifyDataRequestSent, parseDataRequestKey, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
+  isValidShopDomain, normalizeShopDomain, platformAppConfigured, dataRequestKey, checkPendingErasure, ErasureUnconfirmedError, markShopifyDataRequestSent, parseDataRequestKey, type ErasureCheck, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
   ShopifyDataRequestNotExportedError,
 } from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
@@ -152,9 +152,20 @@ export const shopifyQueries = {
   },
 };
 
+/**
+ * The stored token a sync starts with. Every metric write of that sync must find the same token
+ * (importMetrics), so a sync running while the shop is erased, uninstalled or reconnected writes nothing back.
+ */
+async function installationToken(integrationId: string): Promise<string> {
+  const token = (await prisma.shopifyCredential.findUnique({ where: { integrationId }, select: { encryptedAccessToken: true } }))?.encryptedAccessToken;
+  if (!token) throw new Error('Shopify store is not connected');
+  return token;
+}
+
 // Pulls recent orders into the Metric table so they can be read back through `metrics`.
 // Callers check access and bound `days`; the sync scheduler calls this without a user.
 export async function syncShopifyOrdersFor(integration: { id: string; sourceAccountId: string }, days: number) {
+  const shopifyToken = await installationToken(integration.id);
   const createdSince = new Date(Date.now() - days * 86_400_000).toISOString();
   let ordersSynced = 0, metricsImported = 0;
   let cursor: string | null = null;
@@ -162,7 +173,7 @@ export async function syncShopifyOrdersFor(integration: { id: string; sourceAcco
     const page = await fetchOrdersPage(integration.id, { first: SYNC_PAGE_SIZE, after: cursor, createdSince });
     if (page.orders.length) {
       const batch = shopifyOrderBatch({ integrationId: integration.id, sourceAccountId: integration.sourceAccountId, isMock: false }, page.orders);
-      metricsImported += (await importMetrics(batch)).imported;
+      metricsImported += (await importMetrics({ ...batch, shopifyToken })).imported;
       ordersSynced += page.orders.length;
     }
     cursor = page.nextCursor;
@@ -173,10 +184,11 @@ export async function syncShopifyOrdersFor(integration: { id: string; sourceAcco
 // Stores the last N closed store days (today is never imported) plus the refunds made in that window.
 export async function syncShopifyDailyMetricsFor(integration: { id: string; sourceAccountId: string; sourceTimezone: string }, days: number) {
   const context = { integrationId: integration.id, sourceAccountId: integration.sourceAccountId, isMock: false };
+  const shopifyToken = await installationToken(integration.id);
 
   const { currency, byDay } = await fetchClosedDays(integration.id, integration.sourceTimezone, days);
   const metricsImported = byDay.size
-    ? (await importMetrics(shopifyDailyBatch(context, integration.sourceTimezone, currency, byDay))).imported : 0;
+    ? (await importMetrics({ ...shopifyDailyBatch(context, integration.sourceTimezone, currency, byDay), shopifyToken })).imported : 0;
 
   // Refunds are events dated when they happened, so they are safe to import for today as well.
   const since = localMidnightInstant(closedDayRange(Date.now(), integration.sourceTimezone, days).since, integration.sourceTimezone);
@@ -184,7 +196,7 @@ export async function syncShopifyDailyMetricsFor(integration: { id: string; sour
   let cursor: string | null = null;
   do {
     const page = await fetchRefundsPage(integration.id, since, cursor);
-    for (const batch of shopifyRefundBatches(context, page.refunds)) refundsImported += (await importMetrics(batch)).imported;
+    for (const batch of shopifyRefundBatches(context, page.refunds)) refundsImported += (await importMetrics({ ...batch, shopifyToken })).imported;
     cursor = page.nextCursor;
   } while (cursor);
   return { daysSynced: byDay.size, metricsImported, refundsImported };
@@ -228,6 +240,21 @@ export const shopifyMutations = {
     if (!appClientId && !platformAppConfigured()) {
       return badInput('No platform Shopify app is configured. Enter the store\'s custom app client ID and secret.');
     }
+    // Only for a caller who manages the client and a store that is new or already this client's: Shopify
+    // is then asked about any erasure waiting on the current token, before the transaction starts. The
+    // transaction checks both again.
+    await managedClient(ctx, args.clientId);
+    const owner = await prisma.integration.findUnique({
+      where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } }, select: { clientId: true },
+    });
+    if (owner && owner.clientId !== args.clientId) return forbidden();
+    let erasureCheck: ErasureCheck;
+    try {
+      erasureCheck = await checkPendingErasure(shop);
+    } catch (error) {
+      if (error instanceof ErasureUnconfirmedError) return badInput(error.message);
+      throw error;
+    }
     return prisma.$transaction(async db => {
       await managedClient(ctx, args.clientId, db);
       const existing = await db.integration.findUnique({
@@ -238,7 +265,7 @@ export const shopifyMutations = {
       if (existing && existing.clientId !== args.clientId) return forbidden();
       const integrationId = await registerShopifyApp({
         clientId: args.clientId, shop, sourceTimezone: timezone(args.sourceTimezone),
-        appClientId: appClientId || null, appClientSecret: appClientSecret || null,
+        appClientId: appClientId || null, appClientSecret: appClientSecret || null, erasureCheck,
       }, db);
       return db.integration.findUniqueOrThrow({ where: { id: integrationId }, select: safeIntegration });
     });

@@ -352,7 +352,8 @@ export async function seedDemoEnvironment() {
           },
           chunk,
         );
-        await importMetrics(shopifyBatch);
+        // Demo stores have no installation, so their writes name no token.
+        await importMetrics({ ...shopifyBatch, shopifyToken: null });
       }
 
       // Import Shopify refunds in chunks <= 500
@@ -374,7 +375,7 @@ export async function seedDemoEnvironment() {
               currency: 'USD',
             })),
           };
-          await importMetrics(refundBatch);
+          await importMetrics({ ...refundBatch, shopifyToken: null });
         }
       }
     }

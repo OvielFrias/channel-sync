@@ -61,6 +61,11 @@ export interface MetricBatch {
   sourceAccountId: string;
   isMock: boolean;
   observations: MetricObservation[];
+  /**
+   * Shopify only: the stored (encrypted) token the sync read with, or null for a store with no
+   * installation (demo data). The write is refused unless the store still has exactly that token.
+   */
+  shopifyToken?: string | null;
 }
 
 const maxInt64 = (1n << 63n) - 1n;
@@ -159,6 +164,14 @@ export async function importMetrics(batch: MetricBatch): Promise<{ imported: num
     if (!integration?.enabled || integration.platform !== batch.platform
         || integration.sourceAccountId !== batch.sourceAccountId) {
       throw new Error('Disabled integration or mismatched source account');
+    }
+    // Shopify data belongs to one installation: an erasure, uninstall or reconnect since the fetch
+    // replaced or cleared the token, and the fetched data must not be written back.
+    if (batch.platform === 'shopify') {
+      const credential = await db.shopifyCredential.findUnique({ where: { integrationId: integration.id }, select: { encryptedAccessToken: true } });
+      if (batch.shopifyToken === undefined || batch.shopifyToken !== (credential?.encryptedAccessToken ?? null)) {
+        throw new Error('Shopify installation changed during the sync');
+      }
     }
     const rows = batch.observations.map(row => normalize(row, integration.sourceTimezone, integration.platform));
     const seen = new Set<string>();
