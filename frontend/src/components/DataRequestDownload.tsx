@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { Check, Download } from 'lucide-react';
-import { GET_NOTIFICATIONS, MARK_SHOPIFY_DATA_REQUEST_SENT, SHOPIFY_DATA_REQUEST_EXPORT } from '@/lib/graphql';
+import { GET_NOTIFICATIONS, MARK_SHOPIFY_DATA_REQUEST_SENT, OPEN_SHOPIFY_DATA_REQUESTS, SHOPIFY_DATA_REQUEST_EXPORT } from '@/lib/graphql';
 
 /** The metricType of a Shopify customer data request alert. Its subjectKey identifies the store and request. */
 export const DATA_REQUEST_METRIC_TYPE = 'privacy';
@@ -48,7 +48,7 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
     setState('marking');
     try {
       const { data } = await client.mutate<{ markShopifyDataRequestSent: boolean }>({
-        mutation: MARK_SHOPIFY_DATA_REQUEST_SENT, variables, refetchQueries: [GET_NOTIFICATIONS],
+        mutation: MARK_SHOPIFY_DATA_REQUEST_SENT, variables, refetchQueries: [GET_NOTIFICATIONS, OPEN_SHOPIFY_DATA_REQUESTS],
       });
       // false: the request is gone, e.g. removed by a shop redaction since the alert was listed.
       if (data?.markShopifyDataRequestSent !== true) throw new Error('request not marked');

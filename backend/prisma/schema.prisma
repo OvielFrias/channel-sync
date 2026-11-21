@@ -314,6 +314,12 @@ model ShopifyCredential {
   encryptedAccessToken  String?
   // Shopify's numeric shop id, read at install. Binds app/uninstalled webhooks to this store.
   shopifyShopId         String?
+  // Set by shop/redact; until a verified reinstall clears it, privacy webhooks for this store write nothing.
+  shopErasedAt          DateTime?
+  // Set by app/uninstalled until Shopify confirms whether the stored token was revoked (reconcileUninstalls).
+  uninstallPendingAt    DateTime?
+  // Set by shop/redact while a token is stored; the erasure applies once Shopify confirms it revoked.
+  erasurePendingAt      DateTime?
   grantedScopes         String?
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
@@ -328,6 +334,18 @@ model ShopifyRedactedCustomer {
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 
   @@id([integrationId, customerId])
+}
+
+// Applied shop/redact deliveries by store domain and Shopify's webhook id. Not tied to an integration, so
+// they outlive reinstalls and removing or reconnecting the store, and a retry never erases a newer
+// installation. Holds no customer data.
+model ShopifyWebhookDelivery {
+  shop      String
+  webhookId String
+  topic     String
+  createdAt DateTime @default(now())
+
+  @@id([shop, webhookId])
 }
 
 // Orders named in a customers/redact webhook, synced or not. Order syncs store them without the customer.
@@ -348,8 +366,10 @@ model ShopifyDataRequest {
   integrationId     String
   requestId         String
   customerId        String?
-  // JSON array of the orders Shopify named, as gid://shopify/Order/<id>.
+  // JSON array of the orders Shopify named, as gid://shopify/Order/<id>. Empty without a customer id.
   requestedOrderIds String
+  // Shopify named the customer without an id (email only); a manager verifies it with the store owner.
+  customerUnidentified Boolean   @default(false)
   // When the export was last downloaded, and when a manager marked it sent to the store owner.
   exportedAt        DateTime?
   sentAt            DateTime?

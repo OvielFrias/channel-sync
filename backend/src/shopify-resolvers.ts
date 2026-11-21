@@ -1,10 +1,10 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
-import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient, managedClientScope, timezone } from './access.js';
+import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient, managedClientScope, managedOrganization, timezone } from './access.js';
 import { safeIntegration } from './client-resolvers.js';
 import { stripInvisible } from './services/email-text.js';
 import {
-  isValidShopDomain, normalizeShopDomain, platformAppConfigured, markShopifyDataRequestSent, parseDataRequestKey, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
+  isValidShopDomain, normalizeShopDomain, platformAppConfigured, dataRequestKey, markShopifyDataRequestSent, parseDataRequestKey, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
   ShopifyDataRequestNotExportedError,
 } from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
@@ -44,7 +44,35 @@ async function managedDataRequest(ctx: Context, clientId: string, requestKey: st
   return request || forbidden();
 }
 
+const DATA_REQUEST_DAYS = 30;
+
 export const shopifyQueries = {
+  openShopifyDataRequests: async (_: unknown, args: { organizationId?: string; offset?: number; limit?: number }, ctx: Context) => {
+    const organization = await managedOrganization(ctx, args.organizationId);
+    const offset = args.offset ?? 0;
+    if (!Number.isInteger(offset) || offset < 0) badInput('offset must be 0 or more');
+    const limit = boundedInt(args.limit ?? 50, 'limit', 200);
+    const where = { sentAt: null, integration: { platform: 'shopify', client: { organizationId: organization.id } } };
+    const [total, rows] = await prisma.$transaction([prisma.shopifyDataRequest.count({ where }), prisma.shopifyDataRequest.findMany({
+      where,
+      orderBy: [{ createdAt: 'asc' }, { integrationId: 'asc' }, { requestId: 'asc' }],
+      skip: offset,
+      take: limit,
+      select: {
+        integrationId: true, requestId: true, createdAt: true, exportedAt: true, customerUnidentified: true,
+        integration: { select: { client: { select: { id: true, name: true } } } },
+      },
+    })]);
+    return { total, items: rows.map(row => ({
+      requestKey: dataRequestKey(row.integrationId, row.requestId),
+      clientId: row.integration.client.id,
+      clientName: row.integration.client.name,
+      receivedAt: row.createdAt.toISOString(),
+      dueAt: new Date(row.createdAt.getTime() + DATA_REQUEST_DAYS * 86_400_000).toISOString(),
+      exportedAt: row.exportedAt?.toISOString() ?? null,
+      customerUnidentified: row.customerUnidentified,
+    })) };
+  },
   shopifyDataRequestExport: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
     const request = await managedDataRequest(ctx, args.clientId, args.requestKey);
     return shopifyDataRequestExport(request.integrationId, request.requestId, request.integration.sourceAccountId);

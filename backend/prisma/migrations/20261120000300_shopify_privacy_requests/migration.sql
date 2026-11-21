@@ -14,6 +14,7 @@ CREATE TABLE "ShopifyDataRequest" (
     "requestId" TEXT NOT NULL,
     "customerId" TEXT,
     "requestedOrderIds" TEXT NOT NULL,
+    "customerUnidentified" BOOLEAN NOT NULL DEFAULT false,
     "exportedAt" DATETIME,
     "sentAt" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -24,3 +25,22 @@ CREATE TABLE "ShopifyDataRequest" (
 
 -- AlterTable
 ALTER TABLE "ShopifyCredential" ADD COLUMN "shopifyShopId" TEXT;
+
+-- AlterTable
+ALTER TABLE "ShopifyCredential" ADD COLUMN "shopErasedAt" DATETIME;
+
+-- AlterTable
+ALTER TABLE "ShopifyCredential" ADD COLUMN "uninstallPendingAt" DATETIME;
+
+-- AlterTable
+ALTER TABLE "ShopifyCredential" ADD COLUMN "erasurePendingAt" DATETIME;
+
+-- CreateTable
+CREATE TABLE "ShopifyWebhookDelivery" (
+    "shop" TEXT NOT NULL,
+    "webhookId" TEXT NOT NULL,
+    "topic" TEXT NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY ("shop", "webhookId")
+);

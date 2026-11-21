@@ -12,6 +12,8 @@ const rulesState = vi.hoisted(() => ({
   canEdit: true as boolean | undefined,
 }));
 
+// Covered by OpenDataRequests.test.tsx; it needs Apollo, which this page test does not provide.
+vi.mock('@/components/OpenDataRequests', () => ({ OpenDataRequests: () => null }));
 vi.mock('@/context/RulesContext', () => ({
   useRules: () => rulesState,
 }));

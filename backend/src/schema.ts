@@ -754,6 +754,26 @@ export const typeDefs = /* GraphQL */ `
     resolved: Boolean
   }
 
+  """One page of open Shopify data requests, oldest first, and how many are open in all."""
+  type ShopifyDataRequestPage {
+    items: [ShopifyDataRequestSummary!]!
+    total: Int!
+  }
+
+  """A Shopify customer data request awaiting an answer. Holds no customer or order IDs."""
+  type ShopifyDataRequestSummary {
+    "Pass as requestKey to shopifyDataRequestExport and markShopifyDataRequestSent."
+    requestKey: ID!
+    clientId: ID!
+    clientName: String!
+    receivedAt: String!
+    "30 days after Shopify sent the request."
+    dueAt: String!
+    exportedAt: String
+    "Shopify named the customer without an ID; verify the request with the store owner."
+    customerUnidentified: Boolean!
+  }
+
   type Query {
     clients(organizationId: ID, limit: Int, after: ID): [Client!]!
     clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
@@ -797,6 +817,11 @@ export const typeDefs = /* GraphQL */ `
     Managers only. Downloading records exportedAt; the request stays open until markShopifyDataRequestSent.
     """
     shopifyDataRequestExport(clientId: ID!, "The alert's subjectKey." requestKey: ID!): String!
+    """
+    Shopify customer data requests not yet marked sent, oldest first, for an organization the caller
+    manages. Independent of notifications, so an open request stays reachable until it is answered.
+    """
+    openShopifyDataRequests(organizationId: ID, offset: Int = 0, limit: Int = 50): ShopifyDataRequestPage!
     # One email's stored content for its preview, or null when it has not been read.
     emailActivityContent(activityId: ID!): String
     """

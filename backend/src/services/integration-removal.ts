@@ -1,7 +1,7 @@
 import type { Prisma } from '../../generated/client.js';
 import { prisma } from '../prisma.js';
 import { decryptSecret } from './secret-box.js';
-import { isValidShopDomain } from './shopify-oauth.js';
+import { dataRequestKey, isValidShopDomain, SHOPIFY_DATA_REQUEST_METRIC_TYPE } from './shopify-oauth.js';
 
 /**
  * Best effort: asks each matching Shopify store to drop ChannelSync's access token before
@@ -36,6 +36,14 @@ export async function revokeShopifyTokens(where: Prisma.IntegrationWhereInput) {
  * MetaConnection is never touched.
  */
 export async function deleteIntegrations(db: Prisma.TransactionClient, where: Prisma.IntegrationWhereInput) {
+  // Data request alerts belong to the client, so they are removed here with the requests they point to.
+  const requests = await db.shopifyDataRequest.findMany({ where: { integration: where }, select: { integrationId: true, requestId: true } });
+  for (let i = 0; i < requests.length; i += 500) {
+    await db.notification.deleteMany({ where: {
+      metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE,
+      subjectKey: { in: requests.slice(i, i + 500).map(request => dataRequestKey(request.integrationId, request.requestId)) },
+    } });
+  }
   await db.metric.deleteMany({ where: { integration: where } });
   await db.shopifyCredential.deleteMany({ where: { integration: where } });
   await db.emailCredential.deleteMany({ where: { integration: where } });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, test, type TestContext } from 'node:test';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -88,6 +88,10 @@ let inventoryProducts: unknown[] = [];
 let inventoryHasNextPage = false;
 let shopifyRequests: string[] = [];
 let scopeGranted = SHOPIFY_SCOPES;
+// What Shopify answers a shop query with: 200 while the token is installed, 401 once revoked.
+let shopQueryStatus = 200;
+// Runs while Shopify is being asked, to stand in for a webhook that lands mid-check.
+let duringShopQuery: (() => Promise<void>) | undefined;
 let historyOrderAt: string;
 let historyOrderRefund: string | null;
 beforeEach(() => {
@@ -116,7 +120,12 @@ beforeEach(() => {
     if (url.endsWith('/admin/oauth/access_token')) return Response.json({ access_token: 'shpat_live_token', scope: scopeGranted });
     if (url.includes('/graphql.json')) {
       const { query } = JSON.parse(String(init?.body)) as { query: string };
-      if (query === '{ shop { id } }') return Response.json({ data: { shop: { id: 'gid://shopify/Shop/9007199254740993001' } } });
+      if (query === '{ shop { id } }') {
+        await duringShopQuery?.();
+        return shopQueryStatus === 200
+          ? Response.json({ data: { shop: { id: 'gid://shopify/Shop/9007199254740993001' } } })
+          : new Response('', { status: shopQueryStatus });
+      }
       if (query.includes('DailyStats')) {
         return Response.json({ data: { shop: { currencyCode: 'USD' },
           sales: { tableData: { rows: salesRows }, parseErrors: [] }, traffic: { tableData: { rows: trafficRows }, parseErrors: [] } } });
@@ -826,6 +835,22 @@ function historyOrder(id: number, processedAt: string, lineItems: ReturnType<typ
   };
 }
 
+/**
+ * Delivers shop/redact as Shopify does after an uninstall: the stored token is revoked (401), so the
+ * erasure applies once the pending check is settled.
+ */
+async function confirmedErasure(shop: string, body: Buffer, webhookId: string = randomUUID()) {
+  const { applyShopifyWebhook, reconcileUninstalls } = await import('./shopify-oauth.js');
+  const before = shopQueryStatus;
+  shopQueryStatus = 401;
+  try {
+    await applyShopifyWebhook(shop, 'shop/redact', body, webhookId);
+    await reconcileUninstalls();
+  } finally {
+    shopQueryStatus = before;
+  }
+}
+
 function mockHistory(t: TestContext, respond: (operation: string, variables: Record<string, unknown>) => object | Response, shopId?: string) {
   const original = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
@@ -833,6 +858,8 @@ function mockHistory(t: TestContext, respond: (operation: string, variables: Rec
     assert.match(String(input), /\/admin\/api\/2026-10\/graphql\.json$/);
     const { query, variables } = JSON.parse(String(init?.body));
     const operation = /query (\w+)/.exec(query)?.[1];
+    // Shop id checks (install, uninstall and erasure) go to the file's Shopify mock.
+    if (query === '{ shop { id } }') return original(input, init);
     if (operation === 'OrderSyncInstallation') {
       return Response.json({ data: { shop: { createdAt: '2022-01-01T00:00:00Z', ...(shopId ? { id: shopId } : {}) },
         currentAppInstallation: { accessScopes: scopeGranted.split(',').map(handle => ({ handle })) } } });
@@ -1064,11 +1091,23 @@ test('Shopify redaction removes stored customer IDs and cascades stored shop his
   // A signed customer request re-sent under the shop/redact topic, or a shop body without its
   // store, deletes nothing.
   for (const payload of [customerRedact, { shop_domain: SHOP, customer: null }, {}, { shop_domain: 'other.myshopify.com' }, null]) {
-    await applyShopifyWebhook(SHOP, 'shop/redact', body(payload));
+    await applyShopifyWebhook(SHOP, 'shop/redact', body(payload), randomUUID());
   }
-  await applyShopifyWebhook(SHOP, 'shop/redact');
-  assert.equal((await storedHistory()).length, 3);
+  await applyShopifyWebhook(SHOP, 'shop/redact', undefined, randomUUID());
+  // A valid erasure without Shopify's webhook id could not be recognised on a retry, so it is not applied.
   await applyShopifyWebhook(SHOP, 'shop/redact', body({ shop_id: 1, shop_domain: SHOP }));
+  await applyShopifyWebhook(SHOP, 'shop/redact', body({ shop_id: 1, shop_domain: SHOP }), '  ');
+  assert.equal((await storedHistory()).length, 3);
+  assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).encryptedAccessToken);
+  // The store still has a token Shopify accepts: an erasure for it is stale and changes nothing.
+  await applyShopifyWebhook(SHOP, 'shop/redact', body({ shop_id: 1, shop_domain: SHOP }), randomUUID());
+  const { reconcileUninstalls } = await import('./shopify-oauth.js');
+  await reconcileUninstalls();
+  assert.equal((await storedHistory()).length, 3);
+  assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).encryptedAccessToken);
+  assert.equal((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).erasurePendingAt, null);
+  // Once Shopify rejects the token, the erasure applies.
+  await confirmedErasure(SHOP, body({ shop_id: 1, shop_domain: SHOP }));
   assert.equal((await storedHistory()).length, 0);
   assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId } }), 0);
   assert.equal(await prisma.shopifyOrderLine.count({ where: { orderId: redacted.id } }), 0);
@@ -1118,12 +1157,10 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   mockHistory(t, () => ({ orders: connection([historyOrder(21, date, connection([historyLine(7, '30', '9')])), historyOrder(22, date, connection([])), other]) }));
   await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
 
-  const send = (topic: string, payload: object) => applyShopifyWebhook(SHOP, topic, Buffer.from(JSON.stringify(payload)));
+  const send = (topic: string, payload: object) => applyShopifyWebhook(SHOP, topic, Buffer.from(JSON.stringify(payload)), randomUUID());
   const dataRequest = { shop_domain: SHOP, customer: { id: 456 }, orders_requested: [21, 23], data_request: { id: 9001 } };
   // No request id, no signed store, or a redaction body: nothing is recorded.
   assert.equal(await send('customers/data_request', { ...dataRequest, data_request: {} }), 0);
-  // Without a customer, ownership of the named orders cannot be checked, so the request is not recorded.
-  for (const customer of [null, {}, { id: 'abc' }]) assert.equal(await send('customers/data_request', { ...dataRequest, customer }), 0);
   assert.equal(await send('customers/data_request', { ...dataRequest, shop_domain: undefined }), 0);
   assert.equal(await send('customers/data_request', { shop_domain: SHOP, customer: { id: 456 }, orders_to_redact: [21] }), 0);
   assert.equal(await prisma.shopifyDataRequest.count(), 0);
@@ -1164,11 +1201,25 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   // Downloading does not close the request: a manager marks it sent after delivering it.
   assert.equal(recorded.sentAt, null);
   assert.equal((await prisma.notification.findFirstOrThrow({ where: { id: alerts[0].id } })).resolvedAt, null);
+  // Managers see every open request, independent of notifications; analysts cannot list them.
+  const openQuery = '{ openShopifyDataRequests { total items { requestKey clientId clientName receivedAt dueAt exportedAt customerUnidentified } } }';
+  assert.ok((await request(openQuery, 'member')).errors?.length);
+  const page = (await request(openQuery, 'admin')).data!.openShopifyDataRequests as { total: number; items: { requestKey: string; receivedAt: string; dueAt: string; exportedAt: string | null }[] };
+  assert.equal(page.total, 1);
+  const open = page.items;
+  assert.deepEqual(open.map(row => row.requestKey), [key]);
+  assert.equal(Date.parse(open[0].dueAt) - Date.parse(open[0].receivedAt), 30 * 86_400_000);
+  assert.ok(open[0].exportedAt);
+  assert.doesNotMatch(JSON.stringify(open), /456|Order\//);
   const markSent = 'mutation($c: ID!, $r: ID!) { markShopifyDataRequestSent(clientId: $c, requestKey: $r) }';
   assert.ok((await request(markSent, 'member', { c: 'client-a', r: key })).errors?.length, 'analysts cannot close it');
   assert.equal((await request(markSent, 'admin', { c: 'client-a', r: key })).data?.markShopifyDataRequestSent, true);
   assert.ok((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId } })).sentAt);
   assert.ok((await prisma.notification.findFirstOrThrow({ where: { id: alerts[0].id } })).resolvedAt);
+  assert.deepEqual((await request(openQuery, 'admin')).data!.openShopifyDataRequests, { total: 0, items: [] });
+  // Paging arguments are bounded.
+  assert.ok((await request('{ openShopifyDataRequests(limit: 201) { total } }', 'admin')).errors?.length);
+  assert.ok((await request('{ openShopifyDataRequests(offset: -1) { total } }', 'admin')).errors?.length);
 
   // Redaction scrubs the request, and the export follows: first one order, then the customer and
   // with them every order of theirs.
@@ -1184,6 +1235,8 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   const emptied = await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId } });
   assert.deepEqual([emptied.customerId, JSON.parse(emptied.requestedOrderIds)], [null, []]);
   assert.deepEqual(await exportOrders(), [null, []]);
+  const redactedExport = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: key })).data!.shopifyDataRequestExport as string);
+  assert.match(redactedExport.verify, /data was redacted/);
 
   // A request arriving after a redaction stores none of the erased customer or orders, and its
   // export leaves out redacted orders even when they are named.
@@ -1202,7 +1255,7 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   assert.deepEqual([lateExport.customerId, lateExport.orders], [null, []]);
 
   // Shop redaction removes the requests and their alerts.
-  await send('shop/redact', { shop_id: 1, shop_domain: SHOP });
+  await confirmedErasure(SHOP, Buffer.from(JSON.stringify({ shop_id: 1, shop_domain: SHOP })));
   assert.equal(await prisma.shopifyDataRequest.count({ where: { integrationId } }), 0);
   assert.equal(await prisma.notification.count({ where: { clientId: 'client-a', metricType: 'privacy' } }), 0);
 });
@@ -1238,13 +1291,21 @@ test('Shopify IDs above the safe integer range reach storage exactly', async t =
   await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
 });
 
-test('app/uninstalled must name the store by the Shopify shop id recorded at install', async () => {
+test('app/uninstalled must name the store by the Shopify shop id recorded at install', async t => {
   const { applyShopifyWebhook } = await import('./shopify-oauth.js');
   await cleanHistory();
   const credential = () => prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } });
   // The install read the shop id, exactly, from Shopify.
   assert.equal((await credential()).shopifyShopId, '9007199254740993001');
-  const uninstall = (text: string) => applyShopifyWebhook(SHOP, 'app/uninstalled', Buffer.from(text));
+  const { reconcileUninstalls } = await import('./shopify-oauth.js');
+  // The delivery only records a pending check; reconcileUninstalls settles it with Shopify.
+  const uninstall = async (text: string) => {
+    await applyShopifyWebhook(SHOP, 'app/uninstalled', Buffer.from(text));
+    await reconcileUninstalls();
+  };
+  // Shopify rejects the old token: the uninstall is current.
+  shopQueryStatus = 401;
+  t.after(() => { shopQueryStatus = 200; });
   // Another store's id, no id, or a privacy body: the token stays. The domain is null, as Shopify can send it.
   for (const text of [
     `{"id":9007199254740993002,"myshopify_domain":null}`, '{"myshopify_domain":null}', '{}',
@@ -1267,6 +1328,268 @@ test('app/uninstalled must name the store by the Shopify shop id recorded at ins
   }
   await uninstall(`{"id":1,"myshopify_domain":"${SHOP}"}`);
   assert.equal((await credential()).encryptedAccessToken, null);
+});
+
+test('a delayed uninstall from before a reinstall keeps the new token', async t => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  await cleanHistory();
+  const credential = () => prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } });
+  const { reconcileUninstalls } = await import('./shopify-oauth.js');
+  const deliver = () => applyShopifyWebhook(SHOP, 'app/uninstalled', Buffer.from('{"id":9007199254740993001,"myshopify_domain":null}'));
+  t.after(() => { shopQueryStatus = 200; });
+  // The delivery itself never calls Shopify: it records the check and returns. A background check also
+  // starts at once, so the assertions below look at the outcome, not at which run settled it.
+  // The store reinstalled, so Shopify still accepts the current token: the old uninstall changes nothing.
+  shopQueryStatus = 200;
+  await deliver();
+  await reconcileUninstalls();
+  assert.ok((await credential()).encryptedAccessToken);
+  assert.equal((await credential()).uninstallPendingAt, null);
+  // Unreachable, or 403 (which Shopify also sends for other reasons): the check stays pending, the token stays.
+  for (const status of [503, 403]) {
+    shopQueryStatus = status;
+    await deliver();
+    await reconcileUninstalls();
+    assert.ok((await credential()).encryptedAccessToken);
+    assert.ok((await credential()).uninstallPendingAt);
+  }
+  // A reinstall settles the pending check for the old token.
+  shopQueryStatus = 200;
+  await cleanHistory();
+  assert.equal((await credential()).uninstallPendingAt, null);
+  shopQueryStatus = 401;
+  await deliver();
+  await reconcileUninstalls();
+  assert.equal((await credential()).encryptedAccessToken, null);
+});
+
+test('an uninstall recorded while an older check is asking Shopify stays pending', async t => {
+  const { reconcileUninstalls } = await import('./shopify-oauth.js');
+  await cleanHistory();
+  const credential = () => prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } });
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { uninstallPendingAt: new Date('2026-11-20T00:00:00Z') } });
+  const newer = new Date('2026-11-20T00:00:05Z');
+  // Shopify still accepts the token for the older check, while a new uninstall is recorded meanwhile.
+  shopQueryStatus = 200;
+  duringShopQuery = async () => { await prisma.shopifyCredential.update({ where: { integrationId }, data: { uninstallPendingAt: newer } }); };
+  t.after(() => { duringShopQuery = undefined; });
+  await reconcileUninstalls();
+  duringShopQuery = undefined;
+  assert.deepEqual((await credential()).uninstallPendingAt, newer);
+  assert.ok((await credential()).encryptedAccessToken);
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { uninstallPendingAt: null } });
+});
+
+test('an applied shop/redact delivery is remembered after the store is removed and connected again', async () => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const shop = 'removed-store.myshopify.com';
+  const connect = async () => {
+    const integration = await prisma.integration.create({ data: {
+      clientId: 'client-a', platform: 'shopify', sourceAccountId: shop, sourceTimezone: 'UTC', currency: 'USD',
+      shopifyCredential: { create: { encryptedAccessToken: encryptSecret('token') } },
+    } });
+    const at = new Date('2026-11-01T00:00:00Z');
+    await prisma.shopifyOrder.create({ data: {
+      integrationId: integration.id, shopifyId: 'gid://shopify/Order/61', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, currency: 'USD',
+    } });
+    return integration.id;
+  };
+  const body = Buffer.from(JSON.stringify({ shop_id: 2, shop_domain: shop }));
+  const first = await connect();
+  await confirmedErasure(shop, body, 'delivery-removed');
+  assert.equal(await prisma.shopifyOrder.count({ where: { integrationId: first } }), 0);
+  // The store is removed and connected again; Shopify retries the delivery it already applied.
+  await prisma.integration.delete({ where: { id: first } });
+  const second = await connect();
+  await applyShopifyWebhook(shop, 'shop/redact', body, 'delivery-removed');
+  assert.equal(await prisma.shopifyOrder.count({ where: { integrationId: second } }), 1);
+  assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId: second } })).encryptedAccessToken);
+  await prisma.integration.delete({ where: { id: second } });
+});
+
+test('a deferred erasure is settled by the background check once committed', async t => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  await cleanHistory();
+  mockHistory(t, () => ({ orders: connection([historyOrder(81, '2026-11-19T03:00:00Z', connection([]))]) }));
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
+  shopQueryStatus = 401;
+  t.after(() => { shopQueryStatus = 200; });
+  // No direct reconcile here: only the scheduler started by the delivery settles it.
+  await applyShopifyWebhook(SHOP, 'shop/redact', Buffer.from(JSON.stringify({ shop_id: 1, shop_domain: SHOP })), randomUUID());
+  for (let i = 0; i < 50 && (await storedHistory()).length; i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal((await storedHistory()).length, 0);
+  const credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } });
+  assert.deepEqual([credential.encryptedAccessToken, credential.erasurePendingAt], [null, null]);
+});
+
+test('replacing the store app drops pending checks, and a deferred erasure needs Shopify to reject the token', async () => {
+  const { reconcileUninstalls } = await import('./shopify-oauth.js');
+  await cleanHistory();
+  const before = await prisma.shopifyOrder.count({ where: { integrationId } });
+  const credential = () => prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } });
+  // A pending erasure whose token is then removed locally, not revoked by Shopify: nothing is erased.
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { erasurePendingAt: new Date(), encryptedAccessToken: null } });
+  await reconcileUninstalls();
+  assert.equal((await credential()).erasurePendingAt, null);
+  assert.equal(await prisma.shopifyOrder.count({ where: { integrationId } }), before);
+  assert.equal((await credential()).shopErasedAt, null);
+  // Registering a different app for the store clears both pending markers with the token, and applies
+  // the pending erasure of the old installation first.
+  await cleanHistory();
+  const at = new Date('2026-11-01T00:00:00Z');
+  await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/91', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, currency: 'USD' } });
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { erasurePendingAt: new Date(), uninstallPendingAt: new Date() } });
+  await registerShopifyApp({ clientId: 'client-a', shop: SHOP, sourceTimezone: 'UTC', appClientId: 'replacement-app', appClientSecret: 'shpss_replacement' });
+  const replaced = await credential();
+  assert.deepEqual([replaced.encryptedAccessToken, replaced.erasurePendingAt, replaced.uninstallPendingAt], [null, null, null]);
+  assert.equal(await prisma.shopifyOrder.count({ where: { integrationId } }), 0);
+  assert.ok(replaced.shopErasedAt);
+  // Without a pending erasure, replacing the app keeps the stored data.
+  await registerShopifyApp({ clientId: 'client-a', shop: SHOP, sourceTimezone: 'UTC', appClientId: 'app-client-id', appClientSecret: APP_SECRET });
+  await cleanHistory();
+  await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/92', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, currency: 'USD' } });
+  await registerShopifyApp({ clientId: 'client-a', shop: SHOP, sourceTimezone: 'UTC', appClientId: 'replacement-app', appClientSecret: 'shpss_replacement' });
+  assert.equal(await prisma.shopifyOrder.count({ where: { integrationId } }), 1);
+  await prisma.shopifyOrder.deleteMany({ where: { integrationId } });
+  // Restore the app the rest of the file uses.
+  await registerShopifyApp({ clientId: 'client-a', shop: SHOP, sourceTimezone: 'UTC', appClientId: 'app-client-id', appClientSecret: APP_SECRET });
+  await cleanHistory();
+});
+
+test('a reinstall applies an erasure still waiting on the old token before saving the new one', async () => {
+  await cleanHistory();
+  const at = new Date('2026-11-01T00:00:00Z');
+  await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/95', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, currency: 'USD' } });
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { erasurePendingAt: new Date() } });
+  // The same app is installed again, before the background check confirmed the old token revoked.
+  await cleanHistory();
+  assert.equal(await prisma.shopifyOrder.count({ where: { integrationId } }), 0);
+  const credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } });
+  assert.ok(credential.encryptedAccessToken, 'the new installation is connected');
+  assert.deepEqual([credential.erasurePendingAt, credential.shopErasedAt], [null, null]);
+});
+
+test('removing a Shopify store removes its data request alerts', async () => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const { deleteIntegrations } = await import('./integration-removal.js');
+  const shop = 'alerting-store.myshopify.com';
+  const integration = await prisma.integration.create({ data: {
+    clientId: 'client-a', platform: 'shopify', sourceAccountId: shop, sourceTimezone: 'UTC', currency: 'USD',
+    shopifyCredential: { create: {} },
+  } });
+  await applyShopifyWebhook(shop, 'customers/data_request', Buffer.from(JSON.stringify({
+    shop_domain: shop, customer: { id: 5 }, orders_requested: [], data_request: { id: 71 },
+  })));
+  const alert = { clientId: 'client-a', metricType: 'privacy', subjectKey: integration.id + ':71' };
+  assert.equal(await prisma.notification.count({ where: alert }), 1);
+  await prisma.$transaction(db => deleteIntegrations(db, { id: integration.id }));
+  assert.equal(await prisma.notification.count({ where: alert }), 0);
+  assert.equal(await prisma.shopifyDataRequest.count({ where: { integrationId: integration.id } }), 0);
+});
+
+test('one store whose uninstall check fails does not hold up the others', async t => {
+  const { reconcileUninstalls } = await import('./shopify-oauth.js');
+  await cleanHistory();
+  const broken = await prisma.integration.create({ data: {
+    clientId: 'client-a', platform: 'shopify', sourceAccountId: 'broken-store.myshopify.com', sourceTimezone: 'UTC', currency: 'USD',
+    // Not a token this key can decrypt.
+    shopifyCredential: { create: { encryptedAccessToken: 'not-a-sealed-secret', uninstallPendingAt: new Date('2026-11-20T00:00:00Z') } },
+  } });
+  t.after(() => prisma.integration.delete({ where: { id: broken.id } }));
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { uninstallPendingAt: new Date('2026-11-20T00:00:01Z') } });
+  shopQueryStatus = 401;
+  t.after(() => { shopQueryStatus = 200; });
+  await reconcileUninstalls();
+  // The working store is settled; the broken one stays pending for the next attempt.
+  assert.equal((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).encryptedAccessToken, null);
+  assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId: broken.id } })).uninstallPendingAt);
+});
+
+test('a repeated shop/redact delivery never erases a reinstalled store', async t => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  await cleanHistory();
+  const body = Buffer.from(JSON.stringify({ shop_id: 1, shop_domain: SHOP }));
+  await confirmedErasure(SHOP, body, 'delivery-1');
+  // Reinstall and sync new data.
+  await cleanHistory();
+  mockHistory(t, () => ({ orders: connection([historyOrder(51, '2026-11-19T03:00:00Z', connection([]))]) }));
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
+  // Shopify retries the earlier delivery: the new installation keeps its data and token.
+  await applyShopifyWebhook(SHOP, 'shop/redact', body, 'delivery-1');
+  assert.equal((await storedHistory()).length, 1);
+  assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).encryptedAccessToken);
+  // A new erasure delivery still applies once Shopify confirms the token revoked.
+  await confirmedErasure(SHOP, body, 'delivery-2');
+  assert.equal((await storedHistory()).length, 0);
+});
+
+test('a Shopify data request without a customer id is recorded for verification and releases no orders', async t => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  await cleanHistory();
+  await prisma.shopifyRedactedCustomer.deleteMany({ where: { integrationId } });
+  await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
+  mockHistory(t, () => ({ orders: connection([historyOrder(31, '2026-11-19T03:00:00Z', connection([]))]) }));
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
+
+  // Shopify documents requests whose customer record has only an email.
+  const body = { shop_domain: SHOP, customer: { email: 'someone@example.test' }, orders_requested: [31], data_request: { id: 7001 } };
+  assert.equal(await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify(body))), 0);
+  const recorded = await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '7001' } });
+  assert.deepEqual([recorded.customerId, recorded.customerUnidentified, JSON.parse(recorded.requestedOrderIds)], [null, true, []]);
+  const alert = await prisma.notification.findFirstOrThrow({ where: { clientId: 'client-a', metricType: 'privacy' } });
+  assert.match(alert.message, /without a customer ID/);
+  assert.match(alert.message, /Verify the request with the store owner/);
+  assert.doesNotMatch(alert.message, /someone@|31/);
+
+  const exportQuery = 'query($c: ID!, $r: ID!) { shopifyDataRequestExport(clientId: $c, requestKey: $r) }';
+  const exported = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: integrationId + ':7001' })).data!.shopifyDataRequestExport as string);
+  assert.deepEqual(exported.orders, []);
+  assert.match(exported.verify, /confirm the request with the store owner/);
+  assert.doesNotMatch(JSON.stringify(exported), /Order\/31|someone@/);
+});
+
+test('privacy deliveries after a shop erasure write nothing until a verified reinstall', async t => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  await cleanHistory();
+  await prisma.shopifyRedactedCustomer.deleteMany({ where: { integrationId } });
+  await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
+  mockHistory(t, () => ({ orders: connection([historyOrder(41, '2026-11-19T03:00:00Z', connection([]))]) }));
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
+  const send = (topic: string, payload: object) => applyShopifyWebhook(SHOP, topic, Buffer.from(JSON.stringify(payload)), randomUUID());
+  const dataRequest = { shop_domain: SHOP, customer: { id: 456 }, orders_requested: [41], data_request: { id: 8001 } };
+  const counts = async () => [
+    await prisma.shopifyDataRequest.count({ where: { integrationId } }),
+    await prisma.notification.count({ where: { clientId: 'client-a', metricType: 'privacy' } }),
+    await prisma.shopifyRedactedCustomer.count({ where: { integrationId } }),
+    await prisma.shopifyRedactedOrder.count({ where: { integrationId } }),
+  ];
+
+  assert.equal(await send('customers/data_request', dataRequest), 1);
+  await confirmedErasure(SHOP, Buffer.from(JSON.stringify({ shop_id: 1, shop_domain: SHOP })));
+  assert.deepEqual(await counts(), [0, 0, 0, 0]);
+  assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).shopErasedAt);
+
+  // A retry of the same request, a new one, and a late customer redaction all write nothing.
+  assert.equal(await send('customers/data_request', dataRequest), 0);
+  assert.equal(await send('customers/data_request', { ...dataRequest, data_request: { id: 8002 } }), 0);
+  assert.equal(await send('customers/redact', { shop_domain: SHOP, customer: { id: 456 }, orders_to_redact: [41] }), 0);
+  assert.deepEqual(await counts(), [0, 0, 0, 0]);
+
+  // A verified reinstall starts a new lifecycle.
+  await cleanHistory();
+  assert.equal((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).shopErasedAt, null);
+  assert.equal(await send('customers/data_request', { ...dataRequest, data_request: { id: 8003 } }), 0);
+  assert.deepEqual((await counts()).slice(0, 2), [1, 1]);
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
 });
 
 test('an order sync records the Shopify shop id for a store connected before it was recorded at install', async t => {

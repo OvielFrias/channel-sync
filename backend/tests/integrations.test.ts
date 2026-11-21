@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -238,7 +238,7 @@ function signedCallback(params: Record<string, string>, secret: string): URLSear
 
 function webhook(
   base: string, shop: string, topic: string, body: string,
-  secret = 'platform-client-secret', hmac?: string,
+  secret = 'platform-client-secret', hmac?: string, webhookId: string | null = randomUUID(),
 ) {
   return realFetch(`${base}/shopify/webhooks`, {
     method: 'POST',
@@ -247,6 +247,7 @@ function webhook(
       'x-shopify-shop-domain': shop,
       'x-shopify-topic': topic,
       'x-shopify-hmac-sha256': hmac ?? createHmac('sha256', secret).update(body).digest('base64'),
+      ...(webhookId === null ? {} : { 'x-shopify-webhook-id': webhookId }),
     },
     body,
   });
@@ -535,6 +536,10 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
       data: { encryptedAccessToken: encryptSecret('token'), grantedScopes: SHOPIFY_SCOPES },
     });
 
+    // An uninstall clears the token only once Shopify rejects it; this store's Shopify answers 401.
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+      String(input).includes('.myshopify.com/') ? new Response('', { status: 401 }) : realFetch(input, init)) as typeof fetch;
+    after(() => { globalThis.fetch = realFetch; });
     await withOAuthServer(async base => {
       const invalid = await webhook(base, shop, 'app/uninstalled', '{}', 'platform-client-secret', 'bad-signature');
       assert.equal(invalid.status, 401);
@@ -571,7 +576,18 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
       // A signed customer request re-sent under the shop/redact topic header is not a shop erasure.
       assert.equal((await webhook(base, shop, 'shop/redact', customerPayload(shop))).status, 200);
       assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
+      // A signed erasure without Shopify's delivery id is refused, not acknowledged, and changes nothing.
+      for (const webhookId of [null, '  ']) {
+        const refused = await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: shop }), undefined, undefined, webhookId);
+        assert.equal(refused.status, 400);
+        assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
+        assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } })).encryptedAccessToken);
+      }
       assert.equal((await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: shop }))).status, 200);
+      // The store still has a token, so the erasure waits for Shopify to confirm it revoked (401 here).
+      assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
+      const { reconcileUninstalls } = await import('../src/services/shopify-oauth.js');
+      await reconcileUninstalls();
       credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } });
       assert.equal(credential.encryptedAccessToken, null);
       assert.equal(credential.grantedScopes, null);
@@ -588,7 +604,9 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
       }
       assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } })).encryptedAccessToken);
       assert.equal((await webhook(base, shop, 'app/uninstalled', JSON.stringify({ id: 1, myshopify_domain: shop }))).status, 200);
-      // (This store has no recorded Shopify shop id, so its signed domain identifies it.)
+      // (This store has no recorded Shopify shop id, so its signed domain identifies it.) The delivery is
+      // acknowledged first; the token is cleared once Shopify confirms it was revoked.
+      await reconcileUninstalls();
       credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } });
       assert.equal(credential.encryptedAccessToken, null);
       assert.equal(credential.grantedScopes, null);

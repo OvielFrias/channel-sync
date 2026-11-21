@@ -28,6 +28,7 @@ import {
 import { buildAlertFeed } from '@/components/AlertsFeed';
 import { StockAlertBadge } from '@/components/StockAlertBadge';
 import { StockRulesCard } from '@/components/views/StockRulesCard';
+import { OpenDataRequests } from '@/components/OpenDataRequests';
 import { stockAlertsByClient } from '@/lib/stock-alerts';
 
 type RuleKey = 'merFloor' | 'roasDrop' | 'cpaCeiling';
@@ -277,6 +278,8 @@ export function AlertsView() {
           { label: 'No data', value: String(noDataCount) },
         ]}
       />
+
+      <OpenDataRequests />
 
       <PageBody
         aside={

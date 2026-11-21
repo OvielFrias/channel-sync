@@ -225,10 +225,16 @@ export async function registerShopifyApp(input: {
       clientId: appClientId,
       encryptedClientSecret: appClientSecret ? encryptSecret(appClientSecret) : null,
     };
+    // Shopify asked to erase the old installation, which was waiting only to confirm its token revoked.
+    // Replacing the app abandons that installation, so its data is erased now rather than kept.
+    if (!sameApp && existing?.erasurePendingAt) await eraseShop(tx, integration.id, integration.clientId);
     const credential = await tx.shopifyCredential.upsert({
       where: { integrationId: integration.id },
       create: { integrationId: integration.id, ...appCredentials },
-      update: sameApp ? appCredentials : { ...appCredentials, encryptedAccessToken: null, grantedScopes: null },
+      // A new app drops the old token, and with it any uninstall or erasure check that was waiting on it.
+      update: sameApp ? appCredentials : {
+        ...appCredentials, encryptedAccessToken: null, grantedScopes: null, uninstallPendingAt: null, erasurePendingAt: null,
+      },
     });
     await tx.integration.update({ where: { id: integration.id }, data: { credentialRef: credential.id } });
     return integration.id;
@@ -284,14 +290,26 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
   // An operator may disable the store or replace its app while Shopify responds.
   const registration = app.registration;
   // Binds later app/uninstalled webhooks to this store (uninstalledShop). An install still completes without it.
-  const shopifyShopId = await fetchShopId(shop, accessToken);
+  const shopifyShopId = (await shopifyShopQuery(shop, accessToken)).id ?? null;
   if (!shopifyShopId) console.warn('Shopify shop id unavailable at install; uninstall webhooks fall back to the shop domain');
-  const saved = await prisma.shopifyCredential.updateMany({
-    where: {
-      id: registration.id, clientId: registration.clientId, encryptedClientSecret: registration.encryptedClientSecret,
-      integration: { id: registration.integrationId, platform: 'shopify', sourceAccountId: shop, enabled: true },
-    },
-    data: { encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope, ...(shopifyShopId ? { shopifyShopId } : {}) },
+  const where = {
+    id: registration.id, clientId: registration.clientId, encryptedClientSecret: registration.encryptedClientSecret,
+    integration: { id: registration.integrationId, platform: 'shopify', sourceAccountId: shop, enabled: true },
+  };
+  const saved = await prisma.$transaction(async db => {
+    // Shopify only asks to erase a store after an uninstall, and this install proves that installation
+    // ended. So an erasure still waiting to confirm the old token is applied first, in the same
+    // transaction, and the new installation starts from nothing.
+    const pending = await db.shopifyCredential.findFirst({ where: { ...where, erasurePendingAt: { not: null } }, select: { integration: { select: { clientId: true } } } });
+    if (pending) await eraseShop(db, registration.integrationId, pending.integration.clientId);
+    // A verified reinstall starts a new lifecycle: privacy webhooks apply again after a shop erasure.
+    return db.shopifyCredential.updateMany({
+      where,
+      data: {
+        encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope, shopErasedAt: null, uninstallPendingAt: null, erasurePendingAt: null,
+        ...(shopifyShopId ? { shopifyShopId } : {}),
+      },
+    });
   });
   if (!saved.count) throw new ShopifyInstallError('failed', 'Store registration changed during installation. Restart the connection.');
   void startFirstSync([registration.integrationId]);
@@ -441,6 +459,33 @@ async function matchingOrders(db: Db, integrationId: string, customerId: string 
 }
 
 /**
+ * Erases what ChannelSync holds for a store: orders, metrics, markers, data requests and their alerts,
+ * and the token. Keeps the app configuration for reconnection and sets shopErasedAt.
+ */
+async function eraseShop(db: Db, integrationId: string, clientId: string): Promise<number> {
+  const integration = { id: integrationId, client: { id: clientId } };
+  const requests = await db.shopifyDataRequest.findMany({ where: { integrationId: integration.id }, select: { requestId: true } });
+  for (const batch of batches(requests.map(request => dataRequestKey(integration.id, request.requestId)))) {
+    await db.notification.deleteMany({
+      where: { clientId: integration.client.id, metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE, subjectKey: { in: batch } },
+    });
+  }
+  const { count } = await db.metric.deleteMany({ where: { integrationId: integration.id } });
+  await db.shopifyOrder.deleteMany({ where: { integrationId: integration.id } });
+  await db.shopifyOrderSync.deleteMany({ where: { integrationId: integration.id } });
+  await db.shopifyRedactedCustomer.deleteMany({ where: { integrationId: integration.id } });
+  await db.shopifyRedactedOrder.deleteMany({ where: { integrationId: integration.id } });
+  await db.shopifyDataRequest.deleteMany({ where: { integrationId: integration.id } });
+  // The marker holds no customer data. Until a verified reinstall clears it (completeInstall), late
+  // or retried privacy deliveries for this store write nothing (shopErased).
+  await db.shopifyCredential.updateMany({
+    where: { integrationId: integration.id },
+    data: { encryptedAccessToken: null, grantedScopes: null, shopErasedAt: new Date() },
+  });
+  return count;
+}
+
+/**
  * Applies Shopify privacy and app-lifecycle webhooks. Customer redaction removes the customer from
  * stored orders, remembers the customer and the named orders so later syncs leave them out, and
  * scrubs them from recorded data requests. A data request is recorded once per Shopify request and
@@ -449,7 +494,7 @@ async function matchingOrders(db: Db, integrationId: string, customerId: string 
  * stored Shopify data, requests, their alerts and the token, keeping app configuration for
  * reconnection.
  */
-export async function applyShopifyWebhook(shop: string, topic: string, rawBody?: Buffer): Promise<number> {
+export async function applyShopifyWebhook(shop: string, topic: string, rawBody?: Buffer, webhookId?: string): Promise<number> {
   const privacy = privacyTopics.has(topic);
   if (!privacy && topic !== 'app/uninstalled') return 0;
   const payload = privacy ? privacyPayload(shop, topic, rawBody) : null;
@@ -457,32 +502,45 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
 
   const integration = await prisma.integration.findUnique({
     where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
-    select: { id: true, client: { select: { id: true, organizationId: true } }, shopifyCredential: { select: { shopifyShopId: true } } },
+    select: {
+      id: true, client: { select: { id: true, organizationId: true } },
+      shopifyCredential: { select: { shopifyShopId: true, encryptedAccessToken: true } },
+    },
   });
   if (!integration) return 0;
   if (topic === 'app/uninstalled' && !uninstalledShop(shop, rawBody, integration.shopifyCredential?.shopifyShopId ?? null)) return 0;
 
   if (topic === 'shop/redact') {
-    const deleted = await prisma.$transaction(async db => {
-      const requests = await db.shopifyDataRequest.findMany({ where: { integrationId: integration.id }, select: { requestId: true } });
-      for (const batch of batches(requests.map(request => dataRequestKey(integration.id, request.requestId)))) {
-        await db.notification.deleteMany({
-          where: { clientId: integration.client.id, metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE, subjectKey: { in: batch } },
-        });
+    const outcome = await prisma.$transaction(async db => {
+      // Shopify retries a delivery with the same webhook id. One already applied is never applied again,
+      // even after the store reinstalled, when it would erase the new installation's data. Shopify always
+      // sends the id; without one the erasure could not be recognised on a retry, so it is not applied.
+      const deliveryId = webhookId?.trim().slice(0, 200);
+      if (!deliveryId) {
+        console.warn('Ignoring a Shopify shop/redact delivery without a webhook id');
+        return { erased: 0, deferred: false };
       }
-      const { count } = await db.metric.deleteMany({ where: { integrationId: integration.id } });
-      await db.shopifyOrder.deleteMany({ where: { integrationId: integration.id } });
-      await db.shopifyOrderSync.deleteMany({ where: { integrationId: integration.id } });
-      await db.shopifyRedactedCustomer.deleteMany({ where: { integrationId: integration.id } });
-      await db.shopifyRedactedOrder.deleteMany({ where: { integrationId: integration.id } });
-      await db.shopifyDataRequest.deleteMany({ where: { integrationId: integration.id } });
-      await db.shopifyCredential.updateMany({
-        where: { integrationId: integration.id },
-        data: { encryptedAccessToken: null, grantedScopes: null },
-      });
-      return count;
+      // Keyed by the store's domain, not the integration, so the record outlives removing and reconnecting the store.
+      const delivery = { shop, webhookId: deliveryId, topic };
+      if (await db.shopifyWebhookDelivery.findUnique({ where: { shop_webhookId: { shop, webhookId: deliveryId } } })) {
+        console.warn('Ignoring a repeated Shopify shop/redact delivery');
+        return { erased: 0, deferred: false };
+      }
+      await db.shopifyWebhookDelivery.create({ data: delivery });
+      // The delivery id is not signed, so it alone cannot tell a stale erasure of an earlier installation
+      // from one for the store as it is now. Shopify erases after an uninstall, which revokes the token:
+      // with no token stored, the erasure applies now; with one, it waits until Shopify confirms that
+      // token revoked (reconcileUninstalls), and a token Shopify still accepts means the erasure is stale.
+      const credential = await db.shopifyCredential.findUnique({ where: { integrationId: integration.id }, select: { encryptedAccessToken: true } });
+      if (credential?.encryptedAccessToken) {
+        await db.shopifyCredential.update({ where: { integrationId: integration.id }, data: { erasurePendingAt: new Date() } });
+        return { erased: 0, deferred: true };
+      }
+      return { erased: await eraseShop(db, integration.id, integration.client.id), deferred: false };
     });
-    return deleted;
+    // Started once the marker is committed, so the check always sees it.
+    if (outcome.deferred) scheduleUninstallChecks();
+    return outcome.erased;
   }
 
   if (topic === 'customers/redact') {
@@ -491,6 +549,8 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     const orderIds = orderGids(payload!.orders_to_redact);
     if (!customerId && !orderIds.length) return 0;
     return prisma.$transaction(async db => {
+      // After a shop erasure nothing of this store is stored, and a late delivery must not add markers.
+      if (await shopErased(db, integration.id)) return 0;
       if (customerId) {
         const key = { integrationId: integration.id, customerId };
         await db.shopifyRedactedCustomer.upsert({ where: { integrationId_customerId: key }, create: key, update: {} });
@@ -531,23 +591,22 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       return 0;
     }
     const id = shopifyNumericId(payload!.customer?.id);
-    // Shopify always names the customer; without one, ownership of the named orders cannot be checked.
-    if (!id) {
-      console.warn('Ignoring Shopify data request without a customer id');
-      return 0;
-    }
-    const named = `gid://shopify/Customer/${id}`;
+    // Shopify can name the customer by email only. ChannelSync stores no emails, so such a request is
+    // recorded for a manager to verify with the store owner, and releases no order data (the export
+    // lists no orders without a customer id).
+    const named = id ? `gid://shopify/Customer/${id}` : null;
     const key = dataRequestKey(integration.id, requestId);
     try {
       return await prisma.$transaction(async db => {
+        if (await shopErased(db, integration.id)) return 0;
         // A customer or order already redacted is not stored again by a later request.
-        const customerRedacted = !!await db.shopifyRedactedCustomer.findUnique({
+        const customerRedacted = !!named && !!await db.shopifyRedactedCustomer.findUnique({
           where: { integrationId_customerId: { integrationId: integration.id, customerId: named } },
         });
         const customerId = customerRedacted ? null : named;
         const requested: string[] = [];
-        // A request for an erased customer keeps none of the orders it names: they are that customer's.
-        for (const batch of customerRedacted ? [] : batches(orderGids(payload!.orders_requested))) {
+        // A request for an erased or unidentified customer keeps none of the orders it names.
+        for (const batch of customerId ? batches(orderGids(payload!.orders_requested)) : []) {
           // Named in an earlier redaction, or stored and redacted through its customer.
           const redacted = new Set([
             ...(await db.shopifyRedactedOrder.findMany({ where: { integrationId: integration.id, orderId: { in: batch } }, select: { orderId: true } }))
@@ -557,10 +616,10 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
           ]);
           requested.push(...batch.filter(orderId => !redacted.has(orderId)));
         }
-        const matched = await matchingOrders(db, integration.id, customerId, requested, true);
+        const matched = customerId ? await matchingOrders(db, integration.id, customerId, requested, true) : Object.assign([], { conflicts: 0 });
         const held = matched.length;
         await db.shopifyDataRequest.create({
-          data: { integrationId: integration.id, requestId, customerId, requestedOrderIds: JSON.stringify(requested) },
+          data: { integrationId: integration.id, requestId, customerId, requestedOrderIds: JSON.stringify(requested), customerUnidentified: !named },
         });
         await db.notification.create({
           data: {
@@ -569,7 +628,10 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
             severity: 'WARNING',
             title: 'Shopify customer data request',
             // No customer or order IDs here: alerts are listed to the whole client team.
-            message: (held ? `ChannelSync stores ${held} of this customer's orders. ` : 'ChannelSync stores none of this customer\'s orders. ')
+            message: !named
+              ? 'Shopify named this customer without a customer ID, so ChannelSync cannot tell which orders are theirs and the export lists none. '
+                + 'Verify the request with the store owner and answer it within 30 days, then mark it sent.'
+              : (held ? `ChannelSync stores ${held} of this customer's orders. ` : 'ChannelSync stores none of this customer\'s orders. ')
               + (matched.conflicts ? `${matched.conflicts} requested order${matched.conflicts === 1 ? ' is' : 's are'} stored under a different customer and left out; check with the store owner. ` : '')
               + 'A manager downloads the export from this alert, sends it to the store owner within 30 days of the request, then marks it sent.',
             metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE,
@@ -591,12 +653,120 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
   }
 
   if (topic === 'app/uninstalled') {
+    const token = integration.shopifyCredential?.encryptedAccessToken;
+    if (!token) return 0;
+    // Asking Shopify can take longer than its webhook deadline, so the check is recorded here and runs
+    // after the delivery is acknowledged (reconcileUninstalls), with retries and again at startup.
     await prisma.shopifyCredential.updateMany({
-      where: { integrationId: integration.id },
-      data: { encryptedAccessToken: null, grantedScopes: null },
+      where: { integrationId: integration.id, encryptedAccessToken: token },
+      data: { uninstallPendingAt: new Date() },
     });
+    scheduleUninstallChecks();
   }
   return 0;
+}
+
+// Delays between uninstall check attempts; the last repeats while any check is still pending.
+const UNINSTALL_RETRY_MS = [0, 30_000, 5 * 60_000, 30 * 60_000];
+const uninstallLoop: { timer?: NodeJS.Timeout; running: boolean; rerun: boolean } = { running: false, rerun: false };
+
+/**
+ * One loop settles pending uninstall checks: now, then on a capped backoff for as long as any stays
+ * pending, so an unreachable Shopify or a 403 is retried. A request while a pass is running (a new
+ * uninstall) makes the loop run again at once when that pass ends, instead of waiting out a backoff.
+ * Called after an uninstall delivery and at startup.
+ */
+export function scheduleUninstallChecks() {
+  if (uninstallLoop.running) {
+    uninstallLoop.rerun = true;
+    return;
+  }
+  runUninstallLoop(0);
+}
+
+function runUninstallLoop(attempt: number) {
+  clearTimeout(uninstallLoop.timer);
+  uninstallLoop.timer = setTimeout(async () => {
+    uninstallLoop.running = true;
+    try {
+      await reconcileUninstalls();
+    } catch (error) {
+      console.error('Shopify uninstall check failed:', error instanceof Error ? error.message : error);
+    }
+    const pending = await prisma.shopifyCredential.count({ where: { OR: [{ uninstallPendingAt: { not: null } }, { erasurePendingAt: { not: null } }] } }).catch(() => 1);
+    uninstallLoop.running = false;
+    const rerun = uninstallLoop.rerun;
+    uninstallLoop.rerun = false;
+    if (rerun) runUninstallLoop(0);
+    else if (pending) runUninstallLoop(attempt + 1);
+  }, UNINSTALL_RETRY_MS[Math.min(attempt, UNINSTALL_RETRY_MS.length - 1)]).unref();
+}
+
+/**
+ * Settles every pending app/uninstalled. An uninstall can arrive after the store reinstalled, and the
+ * shop id survives a reinstall. Shopify revokes the token on uninstall, so a token Shopify rejects (401)
+ * is cleared, and only that exact token; a token it accepts belongs to a newer installation and is
+ * kept. Anything else leaves the check pending for the next attempt. Returns how many were settled.
+ */
+export async function reconcileUninstalls(): Promise<number> {
+  const pending = await prisma.shopifyCredential.findMany({
+    where: { OR: [{ uninstallPendingAt: { not: null } }, { erasurePendingAt: { not: null } }] },
+    select: {
+      integrationId: true, encryptedAccessToken: true, uninstallPendingAt: true, erasurePendingAt: true,
+      integration: { select: { sourceAccountId: true, clientId: true } },
+    },
+  });
+  let settled = 0;
+  for (const credential of pending) {
+    const token = credential.encryptedAccessToken;
+    // The exact markers checked: an uninstall or erasure recorded while Shopify was being asked stays pending.
+    const where = {
+      integrationId: credential.integrationId, encryptedAccessToken: token,
+      uninstallPendingAt: credential.uninstallPendingAt, erasurePendingAt: credential.erasurePendingAt,
+    };
+    const settle = async (revoked: boolean, confirmedByShopify: boolean) => {
+      if (revoked && confirmedByShopify && credential.erasurePendingAt) {
+        // The installation the erasure was for is gone: erase, with the token, in one transaction.
+        return prisma.$transaction(async db => {
+          if (!(await db.shopifyCredential.updateMany({ where, data: { uninstallPendingAt: null, erasurePendingAt: null } })).count) return 0;
+          await eraseShop(db, credential.integrationId, credential.integration.clientId);
+          return 1;
+        });
+      }
+      const data = revoked
+        ? { encryptedAccessToken: null, grantedScopes: null, uninstallPendingAt: null, erasurePendingAt: null }
+        : { uninstallPendingAt: null, erasurePendingAt: null };
+      if (credential.erasurePendingAt) {
+        console.warn(revoked
+          ? 'Dropping a deferred Shopify shop/redact: the token was removed here, so Shopify cannot confirm the uninstall'
+          : 'Ignoring a Shopify shop/redact: the store is installed again');
+      }
+      return (await prisma.shopifyCredential.updateMany({ where, data })).count;
+    };
+    if (!token) {
+      // Nothing to ask Shopify with. A pending uninstall is moot; a deferred erasure needs a 401 and is dropped.
+      settled += await settle(true, false);
+      continue;
+    }
+    let installation: Awaited<ReturnType<typeof shopifyShopQuery>>;
+    try {
+      installation = await shopifyShopQuery(credential.integration.sourceAccountId, decryptSecret(token));
+    } catch (error) {
+      // One store's failure (say, a token that no longer decrypts) leaves its check pending and the rest go on.
+      console.error('Shopify uninstall check failed for one store:', error instanceof Error ? error.message : error);
+      continue;
+    }
+    if (installation.state === 'unknown') continue;
+    if (installation.state === 'live' && credential.uninstallPendingAt) console.warn('Keeping the Shopify token after app/uninstalled: the store is installed again');
+    settled += await settle(installation.state === 'revoked', true);
+  }
+  return settled;
+}
+
+async function shopErased(db: Db, integrationId: string): Promise<boolean> {
+  const credential = await db.shopifyCredential.findUnique({ where: { integrationId }, select: { shopErasedAt: true } });
+  if (credential?.shopErasedAt) console.warn('Ignoring a Shopify privacy webhook for a store whose data was erased');
+  return !!credential?.shopErasedAt;
 }
 
 /**
@@ -609,7 +779,10 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
   return prisma.$transaction(async db => {
     const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
     if (!request) return '';
-    const matched = await matchingOrders(db, integrationId, request.customerId, JSON.parse(request.requestedOrderIds) as string[], true);
+    // Without a customer id (named by email only, or redacted since) no order can be attributed to the request.
+    const matched = request.customerId
+      ? await matchingOrders(db, integrationId, request.customerId, JSON.parse(request.requestedOrderIds) as string[], true)
+      : Object.assign([], { conflicts: 0 });
     const orders = [];
     for (const batch of batches(matched.map(order => order.id))) {
       orders.push(...await db.shopifyOrder.findMany({
@@ -627,6 +800,11 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
       shop, requestId, receivedAt: request.createdAt.toISOString(), customerId: request.customerId,
       note: 'Shopify order data stored by ChannelSync for this request. ChannelSync does not store customer names, emails or addresses.',
       orders,
+      ...(request.customerId ? {} : {
+        verify: request.customerUnidentified
+          ? 'Shopify named this customer without a customer ID. ChannelSync cannot attribute orders to them; confirm the request with the store owner.'
+          : 'This customer\'s data was redacted, so ChannelSync holds no data it can attribute to them; tell the store owner.',
+      }),
       ...(matched.conflicts ? { ordersLeftOut: `${matched.conflicts} requested order(s) are stored under a different customer and are not included.` } : {}),
     }, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2);
   });
@@ -656,19 +834,24 @@ export class ShopifyDataRequestNotExportedError extends Error {
   constructor() { super('Download the export before marking the request sent'); }
 }
 
-/** The store's numeric Shopify id, read with the new token at install. Null when Shopify does not answer. */
-async function fetchShopId(shop: string, accessToken: string): Promise<string | null> {
+/**
+ * Asks Shopify which shop a token belongs to. 'live' with the numeric shop id when Shopify accepts the
+ * token, 'revoked' on 401 (the token is no longer valid), 'unknown' for anything else, including 403,
+ * which Shopify also returns for reasons other than an uninstall.
+ */
+export async function shopifyShopQuery(shop: string, accessToken: string): Promise<{ state: 'live' | 'revoked' | 'unknown'; id?: string }> {
   try {
     const response = await fetch(`https://${shop}/admin/api/2026-10/graphql.json`, {
       redirect: 'error', method: 'POST', signal: AbortSignal.timeout(15_000),
       headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': accessToken },
       body: JSON.stringify({ query: '{ shop { id } }' }),
     });
-    if (!response.ok) return null;
+    if (response.status === 401) return { state: 'revoked' };
+    if (!response.ok) return { state: 'unknown' };
     const gid = ((await response.json()) as { data?: { shop?: { id?: unknown } } }).data?.shop?.id;
     const match = typeof gid === 'string' ? /^gid:\/\/shopify\/Shop\/([1-9]\d{0,19})$/.exec(gid) : null;
-    return match ? match[1] : null;
+    return match ? { state: 'live', id: match[1] } : { state: 'unknown' };
   } catch {
-    return null;
+    return { state: 'unknown' };
   }
 }

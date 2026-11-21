@@ -89,7 +89,11 @@ async function handleWebhook(req: http.IncomingMessage, res: http.ServerResponse
   if (!isValidShopifyWebhookHmac(rawBody, header(req, 'x-shopify-hmac-sha256'), secret)) {
     return send(res, 401, 'Invalid webhook signature');
   }
-  await applyShopifyWebhook(shop, topic, rawBody);
+  const webhookId = header(req, 'x-shopify-webhook-id')?.trim();
+  // A shop erasure is only applied with Shopify's delivery id (it keeps a retry from erasing a reinstalled
+  // store), so one without it is refused rather than acknowledged as done.
+  if (topic === 'shop/redact' && !webhookId) return send(res, 400, 'Missing webhook id');
+  await applyShopifyWebhook(shop, topic, rawBody, webhookId);
   send(res, 200, 'ok');
 }
 

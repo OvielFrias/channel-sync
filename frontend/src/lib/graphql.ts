@@ -240,6 +240,16 @@ export const SHOPIFY_DATA_REQUEST_EXPORT = gql`
   }
 `;
 
+// Open Shopify customer data requests for the managed organization, oldest first.
+export const OPEN_SHOPIFY_DATA_REQUESTS = gql`
+  query OpenShopifyDataRequests($organizationId: ID, $offset: Int, $limit: Int) {
+    openShopifyDataRequests(organizationId: $organizationId, offset: $offset, limit: $limit) {
+      total
+      items { requestKey clientId clientName receivedAt dueAt exportedAt customerUnidentified }
+    }
+  }
+`;
+
 // Records that a manager sent the export to the store owner and resolves the alert.
 export const MARK_SHOPIFY_DATA_REQUEST_SENT = gql`
   mutation MarkShopifyDataRequestSent($clientId: ID!, $requestKey: ID!) {
