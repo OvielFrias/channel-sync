@@ -116,6 +116,7 @@ beforeEach(() => {
     if (url.endsWith('/admin/oauth/access_token')) return Response.json({ access_token: 'shpat_live_token', scope: scopeGranted });
     if (url.includes('/graphql.json')) {
       const { query } = JSON.parse(String(init?.body)) as { query: string };
+      if (query === '{ shop { id } }') return Response.json({ data: { shop: { id: 'gid://shopify/Shop/9007199254740993001' } } });
       if (query.includes('DailyStats')) {
         return Response.json({ data: { shop: { currencyCode: 'USD' },
           sales: { tableData: { rows: salesRows }, parseErrors: [] }, traffic: { tableData: { rows: trafficRows }, parseErrors: [] } } });
@@ -825,7 +826,7 @@ function historyOrder(id: number, processedAt: string, lineItems: ReturnType<typ
   };
 }
 
-function mockHistory(t: TestContext, respond: (operation: string, variables: Record<string, unknown>) => object | Response) {
+function mockHistory(t: TestContext, respond: (operation: string, variables: Record<string, unknown>) => object | Response, shopId?: string) {
   const original = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     if (!String(input).includes('/graphql.json')) return original(input, init);
@@ -833,7 +834,7 @@ function mockHistory(t: TestContext, respond: (operation: string, variables: Rec
     const { query, variables } = JSON.parse(String(init?.body));
     const operation = /query (\w+)/.exec(query)?.[1];
     if (operation === 'OrderSyncInstallation') {
-      return Response.json({ data: { shop: { createdAt: '2022-01-01T00:00:00Z' },
+      return Response.json({ data: { shop: { createdAt: '2022-01-01T00:00:00Z', ...(shopId ? { id: shopId } : {}) },
         currentAppInstallation: { accessScopes: scopeGranted.split(',').map(handle => ({ handle })) } } });
     }
     assert.ok(operation);
@@ -1121,18 +1122,22 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   const dataRequest = { shop_domain: SHOP, customer: { id: 456 }, orders_requested: [21, 23], data_request: { id: 9001 } };
   // No request id, no signed store, or a redaction body: nothing is recorded.
   assert.equal(await send('customers/data_request', { ...dataRequest, data_request: {} }), 0);
+  // Without a customer, ownership of the named orders cannot be checked, so the request is not recorded.
+  for (const customer of [null, {}, { id: 'abc' }]) assert.equal(await send('customers/data_request', { ...dataRequest, customer }), 0);
   assert.equal(await send('customers/data_request', { ...dataRequest, shop_domain: undefined }), 0);
   assert.equal(await send('customers/data_request', { shop_domain: SHOP, customer: { id: 456 }, orders_to_redact: [21] }), 0);
   assert.equal(await prisma.shopifyDataRequest.count(), 0);
 
-  assert.equal(await send('customers/data_request', dataRequest), 3);
+  // Order 23 is named but stored under customer 789, so it is not part of customer 456's data.
+  assert.equal(await send('customers/data_request', dataRequest), 2);
   // Shopify retries the delivery; the request is recorded and raised once.
   assert.equal(await send('customers/data_request', dataRequest), 0);
   assert.equal(await prisma.shopifyDataRequest.count({ where: { integrationId } }), 1);
   const alerts = await prisma.notification.findMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
   assert.equal(alerts.length, 1);
   assert.equal(alerts[0].organizationId, 'org-move-fwd');
-  assert.match(alerts[0].message, /stores 3 of this customer's orders/);
+  assert.match(alerts[0].message, /stores 2 of this customer's orders/);
+  assert.match(alerts[0].message, /1 requested order is stored under a different customer and left out/);
   assert.doesNotMatch(alerts[0].message + alerts[0].title, /456|9001|21|23|myshopify/);
 
   const exportQuery = 'query($c: ID!, $r: ID!) { shopifyDataRequestExport(clientId: $c, requestKey: $r) }';
@@ -1148,12 +1153,21 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   assert.equal(exported.requestId, '9001');
   assert.equal(exported.customerId, 'gid://shopify/Customer/456');
   assert.deepEqual(exported.orders.map((row: { shopifyId: string }) => row.shopifyId).sort(),
-    ['gid://shopify/Order/21', 'gid://shopify/Order/22', 'gid://shopify/Order/23']);
+    ['gid://shopify/Order/21', 'gid://shopify/Order/22']);
+  assert.match(exported.ordersLeftOut, /^1 requested order/);
+  assert.doesNotMatch(JSON.stringify(exported), /Order\/23|Customer\/789/);
   const withLines = exported.orders.find((row: { shopifyId: string }) => row.shopifyId === 'gid://shopify/Order/21');
   assert.equal(withLines.lines.length, 1);
   assert.equal(withLines.lines[0].id, undefined, 'no internal row ids');
   const recorded = await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId } });
-  assert.ok(recorded.exportedAt, 'the download records the request as fulfilled');
+  assert.ok(recorded.exportedAt, 'the download is recorded');
+  // Downloading does not close the request: a manager marks it sent after delivering it.
+  assert.equal(recorded.sentAt, null);
+  assert.equal((await prisma.notification.findFirstOrThrow({ where: { id: alerts[0].id } })).resolvedAt, null);
+  const markSent = 'mutation($c: ID!, $r: ID!) { markShopifyDataRequestSent(clientId: $c, requestKey: $r) }';
+  assert.ok((await request(markSent, 'member', { c: 'client-a', r: key })).errors?.length, 'analysts cannot close it');
+  assert.equal((await request(markSent, 'admin', { c: 'client-a', r: key })).data?.markShopifyDataRequestSent, true);
+  assert.ok((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId } })).sentAt);
   assert.ok((await prisma.notification.findFirstOrThrow({ where: { id: alerts[0].id } })).resolvedAt);
 
   // Redaction scrubs the request, and the export follows: first one order, then the customer and
@@ -1176,6 +1190,8 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   await send('customers/redact', { shop_domain: SHOP, customer: null, orders_to_redact: [22] });
   assert.equal(await send('customers/data_request', { shop_domain: SHOP, customer: { id: 456 }, orders_requested: [21, 22, 99], data_request: { id: 9002 } }), 0);
   const late = await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '9002' } });
+  const early = await request('mutation($c: ID!, $r: ID!) { markShopifyDataRequestSent(clientId: $c, requestKey: $r) }', 'admin', { c: 'client-a', r: integrationId + ':9002' });
+  assert.match(early.errors?.[0]?.message ?? '', /Download the export/);
   // The customer is erased, so none of the orders the request names are kept, not even unsynced 99.
   assert.deepEqual([late.customerId, JSON.parse(late.requestedOrderIds)], [null, []]);
   // For a customer not erased, only the redacted orders are dropped. Their one stored order, 23, is redacted.
@@ -1189,4 +1205,79 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   await send('shop/redact', { shop_id: 1, shop_domain: SHOP });
   assert.equal(await prisma.shopifyDataRequest.count({ where: { integrationId } }), 0);
   assert.equal(await prisma.notification.count({ where: { clientId: 'client-a', metricType: 'privacy' } }), 0);
+});
+
+test('Shopify IDs above the safe integer range reach storage exactly', async t => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  await cleanHistory();
+  await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
+  const big = '9007199254740993123';
+  const bigger = '9007199254740993125';
+  const date = '2026-11-19T03:00:00Z';
+  const order = historyOrder(0, date, connection([]));
+  order.id = 'gid://shopify/Order/' + big;
+  mockHistory(t, () => ({ orders: connection([order]) }));
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
+
+  // Raw signed JSON with bare numbers: JSON.parse would round these to 9007199254740994000-ish values.
+  const raw = (text: string) => Buffer.from(text);
+  assert.equal(await applyShopifyWebhook(SHOP, 'customers/data_request', raw(
+    `{"shop_domain":"${SHOP}","customer":{"id":456},"orders_requested":[${big}],"data_request":{"id":${bigger}}}`,
+  )), 1);
+  const recorded = await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: bigger } });
+  assert.deepEqual(JSON.parse(recorded.requestedOrderIds), ['gid://shopify/Order/' + big]);
+
+  assert.equal(await applyShopifyWebhook(SHOP, 'customers/redact', raw(
+    `{"shop_domain":"${SHOP}","customer":null,"orders_to_redact":[${big},${bigger}]}`,
+  )), 1);
+  assert.deepEqual((await prisma.shopifyRedactedOrder.findMany({ where: { integrationId }, orderBy: { orderId: 'asc' } })).map(row => row.orderId),
+    ['gid://shopify/Order/' + big, 'gid://shopify/Order/' + bigger]);
+  assert.deepEqual((await storedHistory()).map(row => [row.shopifyId, row.customerRedacted]), [['gid://shopify/Order/' + big, true]]);
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
+});
+
+test('app/uninstalled must name the store by the Shopify shop id recorded at install', async () => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  await cleanHistory();
+  const credential = () => prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } });
+  // The install read the shop id, exactly, from Shopify.
+  assert.equal((await credential()).shopifyShopId, '9007199254740993001');
+  const uninstall = (text: string) => applyShopifyWebhook(SHOP, 'app/uninstalled', Buffer.from(text));
+  // Another store's id, no id, or a privacy body: the token stays. The domain is null, as Shopify can send it.
+  for (const text of [
+    `{"id":9007199254740993002,"myshopify_domain":null}`, '{"myshopify_domain":null}', '{}',
+    `{"id":9007199254740993001,"myshopify_domain":"other.myshopify.com"}`,
+    `{"id":9007199254740993001,"shop_domain":"${SHOP}"}`,
+  ]) {
+    await uninstall(text);
+    assert.ok((await credential()).encryptedAccessToken, text);
+  }
+  await uninstall(`{"id":9007199254740993001,"myshopify_domain":null}`);
+  assert.equal((await credential()).encryptedAccessToken, null);
+
+  // A store installed before the id was recorded needs its exact signed domain; a null domain is
+  // never enough, since the shop header is unsigned.
+  await cleanHistory();
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { shopifyShopId: null } });
+  for (const text of [`{"id":1,"myshopify_domain":"other.myshopify.com"}`, `{"id":1,"myshopify_domain":null}`, `{"id":1}`]) {
+    await uninstall(text);
+    assert.ok((await credential()).encryptedAccessToken, text);
+  }
+  await uninstall(`{"id":1,"myshopify_domain":"${SHOP}"}`);
+  assert.equal((await credential()).encryptedAccessToken, null);
+});
+
+test('an order sync records the Shopify shop id for a store connected before it was recorded at install', async t => {
+  const { syncShopifyOrderHistory } = await import('./shopify-order-sync.js');
+  await cleanHistory();
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { shopifyShopId: null } });
+  mockHistory(t, () => ({ orders: connection([]) }), 'gid://shopify/Shop/4242');
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-20T02:00:00Z'));
+  assert.equal((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).shopifyShopId, '4242');
+  // A recorded id is never replaced by a later sync.
+  mockHistory(t, () => ({ orders: connection([]) }), 'gid://shopify/Shop/9999');
+  await syncShopifyOrderHistory(integrationId, new Date('2026-11-21T02:00:00Z'));
+  assert.equal((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).shopifyShopId, '4242');
 });

@@ -1,25 +1,35 @@
 import { useState } from 'react';
 import { useApolloClient } from '@apollo/client/react';
-import { Download } from 'lucide-react';
-import { SHOPIFY_DATA_REQUEST_EXPORT } from '@/lib/graphql';
+import { Check, Download } from 'lucide-react';
+import { GET_NOTIFICATIONS, MARK_SHOPIFY_DATA_REQUEST_SENT, SHOPIFY_DATA_REQUEST_EXPORT } from '@/lib/graphql';
 
 /** The metricType of a Shopify customer data request alert. Its subjectKey identifies the store and request. */
 export const DATA_REQUEST_METRIC_TYPE = 'privacy';
 
+type State = 'idle' | 'loading' | 'marking' | 'forbidden' | 'not-downloaded' | 'error';
+
+const errorCodes = (error: unknown) =>
+  ((error as { errors?: { extensions?: { code?: unknown } }[] }).errors ?? []).map(each => each.extensions?.code);
+
 /**
  * Downloads what ChannelSync stores for one Shopify customer data request, for a manager to send to
- * the store owner. The server refuses anyone who does not manage the client.
+ * the store owner, and marks it sent, which resolves the alert. Downloading alone leaves the request
+ * open. Both stay available after a reload or a failed attempt; the server refuses marking a request
+ * sent before its export was downloaded, and refuses anyone who does not manage the client.
  */
 export function DataRequestDownload({ clientId, requestKey }: { clientId: string; requestKey: string }) {
   const client = useApolloClient();
-  const [state, setState] = useState<'idle' | 'loading' | 'forbidden' | 'error'>('idle');
+  const [state, setState] = useState<State>('idle');
+  // Kept apart from the download's progress, so downloading again keeps the confirmation.
+  const [sent, setSent] = useState(false);
+  const variables = { clientId, requestKey };
 
   async function download() {
     setState('loading');
     try {
       const { data } = await client.query<{ shopifyDataRequestExport: string }>({
         // no-cache: customer data goes straight to the file and is never kept in Apollo's cache.
-        query: SHOPIFY_DATA_REQUEST_EXPORT, variables: { clientId, requestKey }, fetchPolicy: 'no-cache',
+        query: SHOPIFY_DATA_REQUEST_EXPORT, variables, fetchPolicy: 'no-cache',
       });
       if (!data?.shopifyDataRequestExport) throw new Error('empty export');
       const url = URL.createObjectURL(new Blob([data.shopifyDataRequestExport], { type: 'application/json' }));
@@ -30,24 +40,52 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
       URL.revokeObjectURL(url);
       setState('idle');
     } catch (error) {
-      const codes = (error as { errors?: { extensions?: { code?: unknown } }[] }).errors?.map(each => each.extensions?.code) ?? [];
-      setState(codes.includes('FORBIDDEN') ? 'forbidden' : 'error');
+      setState(errorCodes(error).includes('FORBIDDEN') ? 'forbidden' : 'error');
+    }
+  }
+
+  async function markSent() {
+    setState('marking');
+    try {
+      const { data } = await client.mutate<{ markShopifyDataRequestSent: boolean }>({
+        mutation: MARK_SHOPIFY_DATA_REQUEST_SENT, variables, refetchQueries: [GET_NOTIFICATIONS],
+      });
+      // false: the request is gone, e.g. removed by a shop redaction since the alert was listed.
+      if (data?.markShopifyDataRequestSent !== true) throw new Error('request not marked');
+      setSent(true);
+      setState('idle');
+    } catch (error) {
+      const codes = errorCodes(error);
+      setState(codes.includes('FORBIDDEN') ? 'forbidden' : codes.includes('BAD_USER_INPUT') ? 'not-downloaded' : 'error');
     }
   }
 
   return (
-    <span className="flex items-center gap-2 px-3 pb-2.5 pl-8 text-xs">
+    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 pb-2.5 pl-8 text-xs">
       <button
         type="button"
         onClick={() => void download()}
-        disabled={state === 'loading'}
+        disabled={state === 'loading' || state === 'marking'}
         className="inline-flex items-center gap-1 text-accent-blue underline-offset-4 hover:underline disabled:opacity-50"
       >
         <Download className="size-3" aria-hidden />
         {state === 'loading' ? 'Preparing…' : 'Download customer data'}
       </button>
-      {state === 'forbidden' && <span role="alert" className="text-destructive">Only client managers can download this.</span>}
-      {state === 'error' && <span role="alert" className="text-destructive">The download failed. Try again.</span>}
+      {!sent && (
+        <button
+          type="button"
+          onClick={() => void markSent()}
+          disabled={state === 'marking' || state === 'loading'}
+          className="inline-flex items-center gap-1 text-accent-blue underline-offset-4 hover:underline disabled:opacity-50"
+        >
+          <Check className="size-3" aria-hidden />
+          {state === 'marking' ? 'Saving…' : 'Mark as sent to store owner'}
+        </button>
+      )}
+      {sent && <span className="text-muted-foreground">Marked as sent.</span>}
+      {state === 'forbidden' && <span role="alert" className="text-destructive">Only client managers can do this.</span>}
+      {state === 'not-downloaded' && <span role="alert" className="text-destructive">Download the export first, then mark it sent.</span>}
+      {state === 'error' && <span role="alert" className="text-destructive">That did not work. Try again.</span>}
     </span>
   );
 }

@@ -240,6 +240,13 @@ export const SHOPIFY_DATA_REQUEST_EXPORT = gql`
   }
 `;
 
+// Records that a manager sent the export to the store owner and resolves the alert.
+export const MARK_SHOPIFY_DATA_REQUEST_SENT = gql`
+  mutation MarkShopifyDataRequestSent($clientId: ID!, $requestKey: ID!) {
+    markShopifyDataRequestSent(clientId: $clientId, requestKey: $requestKey)
+  }
+`;
+
 export const GET_NOTIFICATIONS = gql`
   query GetNotifications($first: Int, $filter: NotificationFilter) {
     notifications(first: $first, filter: $filter) {

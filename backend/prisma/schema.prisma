@@ -312,6 +312,8 @@ model ShopifyCredential {
   encryptedClientSecret String?
   // Null until the merchant finishes the OAuth install.
   encryptedAccessToken  String?
+  // Shopify's numeric shop id, read at install. Binds app/uninstalled webhooks to this store.
+  shopifyShopId         String?
   grantedScopes         String?
   createdAt             DateTime    @default(now())
   updatedAt             DateTime    @updatedAt
@@ -348,8 +350,9 @@ model ShopifyDataRequest {
   customerId        String?
   // JSON array of the orders Shopify named, as gid://shopify/Order/<id>.
   requestedOrderIds String
-  // When the export was first downloaded, which records the request as fulfilled.
+  // When the export was last downloaded, and when a manager marked it sent to the store owner.
   exportedAt        DateTime?
+  sentAt            DateTime?
   createdAt         DateTime    @default(now())
   integration       Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 

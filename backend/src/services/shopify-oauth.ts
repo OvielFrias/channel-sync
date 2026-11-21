@@ -283,12 +283,15 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
   if (missing.length) throw new ShopifyInstallError('missing_scopes', 'Store did not grant ' + missing.join(', '));
   // An operator may disable the store or replace its app while Shopify responds.
   const registration = app.registration;
+  // Binds later app/uninstalled webhooks to this store (uninstalledShop). An install still completes without it.
+  const shopifyShopId = await fetchShopId(shop, accessToken);
+  if (!shopifyShopId) console.warn('Shopify shop id unavailable at install; uninstall webhooks fall back to the shop domain');
   const saved = await prisma.shopifyCredential.updateMany({
     where: {
       id: registration.id, clientId: registration.clientId, encryptedClientSecret: registration.encryptedClientSecret,
       integration: { id: registration.integrationId, platform: 'shopify', sourceAccountId: shop, enabled: true },
     },
-    data: { encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope },
+    data: { encryptedAccessToken: encryptSecret(accessToken), grantedScopes: scope, ...(shopifyShopId ? { shopifyShopId } : {}) },
   });
   if (!saved.count) throw new ShopifyInstallError('failed', 'Store registration changed during installation. Restart the connection.');
   void startFirstSync([registration.integrationId]);
@@ -311,11 +314,23 @@ type PrivacyPayload = {
   data_request?: { id?: unknown } | null;
 };
 
-// Shopify sends numeric IDs; anything else is ignored rather than trusted.
+/**
+ * Parses a signed webhook body, keeping every number as its exact source text. Shopify IDs can pass
+ * Number.MAX_SAFE_INTEGER, and JSON.parse would round them before they could be checked.
+ */
+export function parseSignedJson(rawBody: Buffer | undefined): unknown {
+  if (!rawBody) return null;
+  try {
+    return JSON.parse(rawBody.toString(), (_key, value, context?: { source?: string }) =>
+      typeof value === 'number' && context?.source !== undefined ? context.source : value);
+  } catch {
+    return null;
+  }
+}
+
+// Shopify sends numeric IDs, read as their source text by parseSignedJson; anything else is ignored.
 function shopifyNumericId(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
-  if (typeof value === 'string' && /^\d{1,20}$/.test(value)) return value;
-  return null;
+  return typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value) ? value : null;
 }
 
 function orderGids(value: unknown): string[] {
@@ -349,12 +364,7 @@ const has = (payload: PrivacyPayload, key: keyof PrivacyPayload) => Object.hasOw
  * re-sent as shop/redact.
  */
 function privacyPayload(shop: string, topic: string, rawBody: Buffer | undefined): PrivacyPayload | null {
-  let parsed: unknown = null;
-  try {
-    if (rawBody) parsed = JSON.parse(rawBody.toString());
-  } catch {
-    parsed = null;
-  }
+  const parsed = parseSignedJson(rawBody);
   const payload = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as PrivacyPayload : null;
   const shaped = payload && payload.shop_domain === shop && (
     topic === 'shop/redact'
@@ -370,39 +380,64 @@ function privacyPayload(shop: string, topic: string, rawBody: Buffer | undefined
 }
 
 /**
- * app/uninstalled sends the Shop resource. Its signed myshopify_domain binds the delivery to this
- * store, since stores on the platform app share one signing secret and the shop header is unsigned.
+ * app/uninstalled sends the Shop resource, and stores on the platform app share one signing secret
+ * while the shop header is unsigned. So the signed body must name this store: by the Shopify shop id
+ * recorded at install or by the next order sync, or, until then, by an exact myshopify_domain. A
+ * delivery naming neither (Shopify can send the domain as null) is ignored for a store with no
+ * recorded id; Shopify revokes the token itself on uninstall, so the stored copy is only stale.
  */
-function uninstalledShop(shop: string, rawBody: Buffer | undefined): boolean {
-  let parsed: unknown = null;
-  try {
-    if (rawBody) parsed = JSON.parse(rawBody.toString());
-  } catch {
-    parsed = null;
+function uninstalledShop(shop: string, rawBody: Buffer | undefined, recordedShopId: string | null): boolean {
+  const parsed = parseSignedJson(rawBody);
+  const body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  // A privacy body re-sent under this topic is not an uninstall.
+  const privacyKeys = ['shop_domain', 'customer', 'orders_to_redact', 'orders_requested', 'data_request'];
+  if (!body || privacyKeys.some(key => Object.hasOwn(body, key))) {
+    console.warn('Ignoring Shopify app/uninstalled webhook whose signed body is not a shop');
+    return false;
   }
-  const signed = !!parsed && typeof parsed === 'object' && (parsed as { myshopify_domain?: unknown }).myshopify_domain === shop
-    // A privacy body re-sent under this topic is not an uninstall.
-    && !['shop_domain', 'customer', 'orders_to_redact', 'orders_requested', 'data_request'].some(key => Object.hasOwn(parsed as object, key));
-  if (!signed) console.warn('Ignoring Shopify app/uninstalled webhook whose signed body does not name its store');
-  return signed;
+  const id = shopifyNumericId(body.id);
+  // The Shop resource always carries its id.
+  if (!id) {
+    console.warn('Ignoring Shopify app/uninstalled webhook without a shop id');
+    return false;
+  }
+  const domain = typeof body.myshopify_domain === 'string' ? body.myshopify_domain : null;
+  const named = recordedShopId ? id === recordedShopId : domain === shop;
+  if (!named || (domain !== null && domain !== shop)) {
+    console.warn('Ignoring Shopify app/uninstalled webhook whose signed body names another store');
+    return false;
+  }
+  return true;
 }
 
 type Db = Prisma.TransactionClient;
 
-/** Stored orders of this integration for a customer and/or a list of order IDs, leaving out redacted orders. */
-async function matchingOrders(db: Db, integrationId: string, customerId: string | null, orderIds: string[]) {
+/**
+ * Stored orders of this integration for a customer and/or a list of order IDs, leaving out redacted
+ * orders. With `ownedBy`, an order named by ID that is stored under a different customer, or under
+ * any customer when the request names none, is left out and counted in `conflicts`, so a data
+ * request never returns another customer's order.
+ */
+async function matchingOrders(db: Db, integrationId: string, customerId: string | null, orderIds: string[], ownedBy = false) {
   const found = new Map<string, { id: string; shopifyId: string }>();
+  let conflicts = 0;
   if (customerId) {
     for (const order of await db.shopifyOrder.findMany({ where: { integrationId, customerId, customerRedacted: false }, select: { id: true, shopifyId: true } })) {
       found.set(order.id, order);
     }
   }
   for (const batch of batches(orderIds)) {
-    for (const order of await db.shopifyOrder.findMany({ where: { integrationId, shopifyId: { in: batch }, customerRedacted: false }, select: { id: true, shopifyId: true } })) {
-      found.set(order.id, order);
+    for (const order of await db.shopifyOrder.findMany({
+      where: { integrationId, shopifyId: { in: batch }, customerRedacted: false }, select: { id: true, shopifyId: true, customerId: true },
+    })) {
+      if (ownedBy && order.customerId !== null && order.customerId !== customerId) {
+        if (!found.has(order.id)) conflicts++;
+        continue;
+      }
+      found.set(order.id, { id: order.id, shopifyId: order.shopifyId });
     }
   }
-  return [...found.values()];
+  return Object.assign([...found.values()], { conflicts });
 }
 
 /**
@@ -419,13 +454,13 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
   if (!privacy && topic !== 'app/uninstalled') return 0;
   const payload = privacy ? privacyPayload(shop, topic, rawBody) : null;
   if (privacy && !payload) return 0;
-  if (topic === 'app/uninstalled' && !uninstalledShop(shop, rawBody)) return 0;
 
   const integration = await prisma.integration.findUnique({
     where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } },
-    select: { id: true, client: { select: { id: true, organizationId: true } } },
+    select: { id: true, client: { select: { id: true, organizationId: true } }, shopifyCredential: { select: { shopifyShopId: true } } },
   });
   if (!integration) return 0;
+  if (topic === 'app/uninstalled' && !uninstalledShop(shop, rawBody, integration.shopifyCredential?.shopifyShopId ?? null)) return 0;
 
   if (topic === 'shop/redact') {
     const deleted = await prisma.$transaction(async db => {
@@ -496,12 +531,17 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       return 0;
     }
     const id = shopifyNumericId(payload!.customer?.id);
-    const named = id ? `gid://shopify/Customer/${id}` : null;
+    // Shopify always names the customer; without one, ownership of the named orders cannot be checked.
+    if (!id) {
+      console.warn('Ignoring Shopify data request without a customer id');
+      return 0;
+    }
+    const named = `gid://shopify/Customer/${id}`;
     const key = dataRequestKey(integration.id, requestId);
     try {
       return await prisma.$transaction(async db => {
         // A customer or order already redacted is not stored again by a later request.
-        const customerRedacted = !!named && !!await db.shopifyRedactedCustomer.findUnique({
+        const customerRedacted = !!await db.shopifyRedactedCustomer.findUnique({
           where: { integrationId_customerId: { integrationId: integration.id, customerId: named } },
         });
         const customerId = customerRedacted ? null : named;
@@ -517,7 +557,8 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
           ]);
           requested.push(...batch.filter(orderId => !redacted.has(orderId)));
         }
-        const held = (await matchingOrders(db, integration.id, customerId, requested)).length;
+        const matched = await matchingOrders(db, integration.id, customerId, requested, true);
+        const held = matched.length;
         await db.shopifyDataRequest.create({
           data: { integrationId: integration.id, requestId, customerId, requestedOrderIds: JSON.stringify(requested) },
         });
@@ -529,7 +570,8 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
             title: 'Shopify customer data request',
             // No customer or order IDs here: alerts are listed to the whole client team.
             message: (held ? `ChannelSync stores ${held} of this customer's orders. ` : 'ChannelSync stores none of this customer\'s orders. ')
-              + 'A manager downloads the export from this alert and sends it to the store owner within 30 days of the request.',
+              + (matched.conflicts ? `${matched.conflicts} requested order${matched.conflicts === 1 ? ' is' : 's are'} stored under a different customer and left out; check with the store owner. ` : '')
+              + 'A manager downloads the export from this alert, sends it to the store owner within 30 days of the request, then marks it sent.',
             metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE,
             metricKey: SHOPIFY_DATA_REQUEST_METRIC_KEY,
             subjectKey: key,
@@ -559,14 +601,15 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
 
 /**
  * Everything ChannelSync stores for one data request, as the JSON a manager sends the store owner.
- * Built from what is stored now, so data redacted since the request is not included. The first
- * download records the request as fulfilled and resolves its alert.
+ * Built from what is stored now, so data redacted since the request is not included. Downloading
+ * records exportedAt only; the request stays open until a manager marks it sent
+ * (markShopifyDataRequestSent).
  */
 export async function shopifyDataRequestExport(integrationId: string, requestId: string, shop: string): Promise<string> {
   return prisma.$transaction(async db => {
     const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
     if (!request) return '';
-    const matched = await matchingOrders(db, integrationId, request.customerId, JSON.parse(request.requestedOrderIds) as string[]);
+    const matched = await matchingOrders(db, integrationId, request.customerId, JSON.parse(request.requestedOrderIds) as string[], true);
     const orders = [];
     for (const batch of batches(matched.map(order => order.id))) {
       orders.push(...await db.shopifyOrder.findMany({
@@ -579,17 +622,53 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
         },
       }));
     }
-    if (!request.exportedAt) {
-      await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date() } });
-      await db.notification.updateMany({
-        where: { metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE, subjectKey: dataRequestKey(integrationId, requestId), resolvedAt: null },
-        data: { resolvedAt: new Date() },
-      });
-    }
+    await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date() } });
     return JSON.stringify({
       shop, requestId, receivedAt: request.createdAt.toISOString(), customerId: request.customerId,
       note: 'Shopify order data stored by ChannelSync for this request. ChannelSync does not store customer names, emails or addresses.',
       orders,
+      ...(matched.conflicts ? { ordersLeftOut: `${matched.conflicts} requested order(s) are stored under a different customer and are not included.` } : {}),
     }, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2);
   });
+}
+
+/**
+ * Records that a manager sent the export to the store owner, and resolves the request's alert.
+ * Refused until an export has been downloaded. Returns false for an unknown request.
+ */
+export async function markShopifyDataRequestSent(integrationId: string, requestId: string): Promise<boolean> {
+  return prisma.$transaction(async db => {
+    const key = { integrationId_requestId: { integrationId, requestId } };
+    const request = await db.shopifyDataRequest.findUnique({ where: key });
+    if (!request) return false;
+    if (!request.exportedAt) throw new ShopifyDataRequestNotExportedError();
+    const now = new Date();
+    if (!request.sentAt) await db.shopifyDataRequest.update({ where: key, data: { sentAt: now } });
+    await db.notification.updateMany({
+      where: { metricType: SHOPIFY_DATA_REQUEST_METRIC_TYPE, subjectKey: dataRequestKey(integrationId, requestId), resolvedAt: null },
+      data: { resolvedAt: now },
+    });
+    return true;
+  });
+}
+
+export class ShopifyDataRequestNotExportedError extends Error {
+  constructor() { super('Download the export before marking the request sent'); }
+}
+
+/** The store's numeric Shopify id, read with the new token at install. Null when Shopify does not answer. */
+async function fetchShopId(shop: string, accessToken: string): Promise<string | null> {
+  try {
+    const response = await fetch(`https://${shop}/admin/api/2026-10/graphql.json`, {
+      redirect: 'error', method: 'POST', signal: AbortSignal.timeout(15_000),
+      headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': accessToken },
+      body: JSON.stringify({ query: '{ shop { id } }' }),
+    });
+    if (!response.ok) return null;
+    const gid = ((await response.json()) as { data?: { shop?: { id?: unknown } } }).data?.shop?.id;
+    const match = typeof gid === 'string' ? /^gid:\/\/shopify\/Shop\/([1-9]\d{0,19})$/.exec(gid) : null;
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
 }

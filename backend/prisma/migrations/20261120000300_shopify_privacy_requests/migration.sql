@@ -15,8 +15,12 @@ CREATE TABLE "ShopifyDataRequest" (
     "customerId" TEXT,
     "requestedOrderIds" TEXT NOT NULL,
     "exportedAt" DATETIME,
+    "sentAt" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     PRIMARY KEY ("integrationId", "requestId"),
     CONSTRAINT "ShopifyDataRequest_integrationId_fkey" FOREIGN KEY ("integrationId") REFERENCES "Integration" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
+
+-- AlterTable
+ALTER TABLE "ShopifyCredential" ADD COLUMN "shopifyShopId" TEXT;

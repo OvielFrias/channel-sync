@@ -588,6 +588,7 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
       }
       assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } })).encryptedAccessToken);
       assert.equal((await webhook(base, shop, 'app/uninstalled', JSON.stringify({ id: 1, myshopify_domain: shop }))).status, 200);
+      // (This store has no recorded Shopify shop id, so its signed domain identifies it.)
       credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } });
       assert.equal(credential.encryptedAccessToken, null);
       assert.equal(credential.grantedScopes, null);

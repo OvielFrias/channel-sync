@@ -794,7 +794,7 @@ export const typeDefs = /* GraphQL */ `
     clientShopifyProducts(clientId: ID!): [ShopifyProduct!]!
     """
     The orders ChannelSync stores for one Shopify customer data request, as JSON to send the store owner.
-    Managers only. The first download records the request as fulfilled and resolves its alert.
+    Managers only. Downloading records exportedAt; the request stays open until markShopifyDataRequestSent.
     """
     shopifyDataRequestExport(clientId: ID!, "The alert's subjectKey." requestKey: ID!): String!
     # One email's stored content for its preview, or null when it has not been read.
@@ -829,6 +829,11 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type Mutation {
+    """
+    Records that a manager sent a Shopify data request's export to the store owner and resolves its alert.
+    Managers only, after the export was downloaded.
+    """
+    markShopifyDataRequestSent(clientId: ID!, "The alert's subjectKey." requestKey: ID!): Boolean!
     createClient(name: String!, reportingTimezone: String!, organizationId: ID): Client!
     updateClient(id: ID!, name: String!, reportingTimezone: String!): Client!
     setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!

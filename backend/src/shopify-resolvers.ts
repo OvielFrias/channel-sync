@@ -4,7 +4,8 @@ import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient
 import { safeIntegration } from './client-resolvers.js';
 import { stripInvisible } from './services/email-text.js';
 import {
-  isValidShopDomain, normalizeShopDomain, platformAppConfigured, parseDataRequestKey, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
+  isValidShopDomain, normalizeShopDomain, platformAppConfigured, markShopifyDataRequestSent, parseDataRequestKey, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
+  ShopifyDataRequestNotExportedError,
 } from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
 import { fetchInventoryPage, fetchProducts } from './services/shopify-inventory.js';
@@ -31,16 +32,21 @@ export function decimalText(scaled: bigint, scale: number): string {
   return (scaled < 0n ? '-' : '') + digits.slice(0, digits.length - scale) + (fraction ? '.' + fraction : '');
 }
 
+/** A data request of a client the caller manages, by its alert's subjectKey. */
+async function managedDataRequest(ctx: Context, clientId: string, requestKey: string) {
+  const client = await managedClient(ctx, clientId);
+  const key = parseDataRequestKey(requestKey);
+  // The store must belong to this client, so a key from another client's alert finds nothing.
+  const request = key && await prisma.shopifyDataRequest.findFirst({
+    where: { integrationId: key.integrationId, requestId: key.requestId, integration: { clientId: client.id, platform: 'shopify' } },
+    select: { integrationId: true, requestId: true, integration: { select: { sourceAccountId: true } } },
+  });
+  return request || forbidden();
+}
+
 export const shopifyQueries = {
   shopifyDataRequestExport: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
-    const client = await managedClient(ctx, args.clientId);
-    const key = parseDataRequestKey(args.requestKey);
-    // The store must belong to this client, so a key from another client's alert finds nothing.
-    const request = key && await prisma.shopifyDataRequest.findFirst({
-      where: { integrationId: key.integrationId, requestId: key.requestId, integration: { clientId: client.id, platform: 'shopify' } },
-      select: { integrationId: true, requestId: true, integration: { select: { sourceAccountId: true } } },
-    });
-    if (!request) return forbidden();
+    const request = await managedDataRequest(ctx, args.clientId, args.requestKey);
     return shopifyDataRequestExport(request.integrationId, request.requestId, request.integration.sourceAccountId);
   },
   // Admin-only setup values for the Shopify Dev Dashboard. Never contains a secret.
@@ -166,6 +172,15 @@ async function managedShopifyIntegration(ctx: Context, integrationId: string) {
 }
 
 export const shopifyMutations = {
+  markShopifyDataRequestSent: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
+    const request = await managedDataRequest(ctx, args.clientId, args.requestKey);
+    try {
+      return await markShopifyDataRequestSent(request.integrationId, request.requestId);
+    } catch (error) {
+      if (error instanceof ShopifyDataRequestNotExportedError) return badInput(error.message);
+      throw error;
+    }
+  },
   // Browser-only onboarding: an admin stores either per-store custom app
   // credentials or a reference to the agency-wide platform app. Secrets are
   // write-only, encrypted at rest, and never included in the returned projection.
