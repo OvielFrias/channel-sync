@@ -959,10 +959,26 @@ async function dataRequestFile(db: Db, request: StoredDataRequest, shop: string)
       })) refundAmounts.set(metric.sourceKey, { value: decimalString(metric.valueScaled, metric.scale), currency: metric.currency });
     }
     // Every array in a stable order, so the same stored records always give the same file and revision.
+    // Refund amounts stored for these orders before their refund details were (the metrics sync saved the
+    // amount, the order history sync has not stored the refund yet): listed by refund, without details.
+    const detailed = new Set(refundKeys);
+    const amountsOnly = new Map<string, { refundId: string; amount: { value: string; currency: string } }[]>();
+    for (const batch of batches(orders.map(order => 'order:' + order.shopifyId.split('/').pop()))) {
+      for (const metric of await db.metric.findMany({
+        where: { integrationId, metricKey: 'refund_amount', isMock: false, parentKey: { in: batch } },
+        select: { sourceKey: true, parentKey: true, valueScaled: true, scale: true, currency: true },
+      })) {
+        if (detailed.has(metric.sourceKey) || !metric.parentKey) continue;
+        const list = amountsOnly.get(metric.parentKey) ?? [];
+        list.push({ refundId: 'gid://shopify/Refund/' + metric.sourceKey.slice('refund:'.length), amount: { value: decimalString(metric.valueScaled, metric.scale), currency: metric.currency } });
+        amountsOnly.set(metric.parentKey, list);
+      }
+    }
     const withTotals = orders.map(order => ({
       ...order,
       lines: canonical(order.lines),
       totals: canonical(totals.get('order:' + order.shopifyId.split('/').pop()) ?? []),
+      refundAmountsWithoutDetails: canonical(amountsOnly.get('order:' + order.shopifyId.split('/').pop()) ?? []),
       refunds: [...order.refunds].sort((a, b) => compareText(a.shopifyId, b.shopifyId)).map(refund => ({
         ...refund, lines: canonical(refund.lines), amount: refundAmounts.get('refund:' + refund.shopifyId.split('/').pop()) ?? null,
       })),

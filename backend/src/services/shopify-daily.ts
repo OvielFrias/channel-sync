@@ -122,16 +122,16 @@ export function shopifyDailyBatch(
     platform: 'shopify', isMock: context.isMock, observations };
 }
 
-interface Refund { id: string; createdAt: string; totalRefundedSet: { shopMoney: { amount: string; currencyCode: string } } }
+interface Refund { id: string; createdAt: string; totalRefundedSet: { shopMoney: { amount: string; currencyCode: string } }; orderId?: string }
 interface RefundsResponse { orders: {
-  nodes: Array<{ refunds: Refund[] }>;
+  nodes: Array<{ id?: string; refunds: Refund[] }>;
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
 } }
 
 const REFUNDS_QUERY = `#graphql
   query Refunds($first: Int!, $after: String, $search: String) {
     orders(first: $first, after: $after, query: $search, sortKey: UPDATED_AT) {
-      nodes { refunds { id createdAt totalRefundedSet { shopMoney { amount currencyCode } } } }
+      nodes { id refunds { id createdAt totalRefundedSet { shopMoney { amount currencyCode } } } }
       pageInfo { hasNextPage endCursor }
     }
   }`;
@@ -141,7 +141,8 @@ export async function fetchRefundsPage(integrationId: string, since: string, aft
   const { orders } = await shopifyGraphql<RefundsResponse>(integrationId, REFUNDS_QUERY, {
     first: 50, after, search: `updated_at:>='${since}'`,
   });
-  const refunds = orders.nodes.flatMap(order => order.refunds).filter(refund => refund.createdAt >= since);
+  const refunds = orders.nodes.flatMap(order => order.refunds.map(refund => ({ ...refund, orderId: order.id })))
+    .filter(refund => refund.createdAt >= since);
   return { refunds, nextCursor: orders.pageInfo.hasNextPage ? orders.pageInfo.endCursor : null };
 }
 
@@ -151,6 +152,7 @@ export function shopifyRefundBatches(context: BatchContext, refunds: Refund[]): 
     metricKey: 'refund_amount', granularity: 'event', attributionKey: 'none', periodStart: refund.createdAt,
     sourceKey: 'refund:' + refund.id.split('/').pop(),
     value: refund.totalRefundedSet.shopMoney.amount, currency: refund.totalRefundedSet.shopMoney.currencyCode,
+    ...(refund.orderId && /^gid:\/\/shopify\/Order\/[1-9]\d{0,19}$/.test(refund.orderId) ? { parentKey: 'order:' + refund.orderId.split('/').pop() } : {}),
   }));
   const batches: MetricBatch[] = [];
   for (let i = 0; i < observations.length; i += 500) {

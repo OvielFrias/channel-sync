@@ -794,8 +794,8 @@ export const RUN_MARKOV = gql`
 `;
 
 export const GET_DATASETS = gql`
-  query GetDatasets {
-    datasets {
+  query GetDatasets($offset: Int, $limit: Int) {
+    datasets(offset: $offset, limit: $limit) {
       id
       name
       dataJson

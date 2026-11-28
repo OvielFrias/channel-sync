@@ -30,6 +30,9 @@ function parseNumbers(str: string): number[] {
 
 type LabTab = 'regression' | 'statistics' | 'markov';
 
+// The server's page limit for saved datasets.
+const DATASET_PAGE = 100;
+
 export function MathLabView() {
   // Calculations are mutations, which presentation mode blocks.
   const { on: presenting } = useDemoMode();
@@ -54,7 +57,11 @@ export function MathLabView() {
   const [createDataset] = useMutation(CREATE_DATASET);
   const [deleteDataset] = useMutation(DELETE_DATASET);
 
-  const { data: dsData, refetch: refetchDatasets } = useQuery<{ datasets: Dataset[] }>(GET_DATASETS);
+  // Saved datasets a page at a time, newest first (accounts from before the limit can hold more than a page).
+  const [datasetOffset, setDatasetOffset] = useState(0);
+  const { data: dsData, refetch: refetchDatasets } = useQuery<{ datasets: Dataset[] }>(GET_DATASETS, {
+    variables: { offset: datasetOffset, limit: DATASET_PAGE },
+  });
   const { data: jobsData, refetch: refetchJobs } = useQuery<{ jobs: AnalysisJob[] }>(GET_JOBS);
 
   const datasets = dsData?.datasets ?? [];
@@ -221,6 +228,26 @@ export function MathLabView() {
                     <pre className="mt-1 truncate font-mono text-xs text-muted-foreground">{d.dataJson}</pre>
                   </div>
                 ))}
+              </div>
+            )}
+            {(datasetOffset > 0 || datasets.length === DATASET_PAGE) && (
+              <div className="mt-3 flex justify-between text-xs">
+                <button
+                  type="button"
+                  disabled={datasetOffset === 0}
+                  onClick={() => setDatasetOffset(Math.max(0, datasetOffset - DATASET_PAGE))}
+                  className="text-accent-blue underline-offset-4 hover:underline disabled:opacity-50"
+                >
+                  Newer
+                </button>
+                <button
+                  type="button"
+                  disabled={datasets.length < DATASET_PAGE}
+                  onClick={() => setDatasetOffset(datasetOffset + DATASET_PAGE)}
+                  className="text-accent-blue underline-offset-4 hover:underline disabled:opacity-50"
+                >
+                  Older
+                </button>
               </div>
             )}
           </Section>

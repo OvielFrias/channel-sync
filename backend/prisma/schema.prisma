@@ -292,6 +292,9 @@ model Metric {
   // for a total over the n closed source days from periodStart to periodEnd.
   sourceKey      String
   attributionKey String
+  // For a Shopify refund event (refund:<id>), the order it refunds as order:<id>, so a customer data
+  // export finds a refund amount stored before its refund details were.
+  parentKey      String?
   valueScaled    BigInt
   scale          Int
   unit           String
@@ -302,6 +305,7 @@ model Metric {
 
   @@unique([integrationId, metricKey, granularity, sourceKey, attributionKey, currency, isMock], name: "metricIdentity")
   @@index([integrationId, metricKey, periodStart])
+  @@index([integrationId, parentKey])
 }
 
 // Per-store custom-distribution Shopify apps store their client ID and encrypted

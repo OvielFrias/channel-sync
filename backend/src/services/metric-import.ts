@@ -54,6 +54,8 @@ export interface MetricObservation {
   attributionKey: string;
   value: string; // Decimal text: do not pass money through JavaScript Number.
   currency?: string;
+  // Shopify refund events only: the refunded order, as order:<numeric id>.
+  parentKey?: string;
 }
 export interface MetricBatch {
   integrationId: string;
@@ -115,6 +117,10 @@ function normalize(row: MetricObservation, sourceTimezone: string, platform: str
   if (isAttributed(row.metricKey) ? attributionKey === 'none' : attributionKey !== 'none') {
     throw new Error('Only attributed conversion metrics use an attribution configuration');
   }
+  const parentKey = row.parentKey ?? null;
+  if (parentKey !== null && !(platform === 'shopify' && row.metricKey === 'refund_amount' && /^order:[1-9]\d{0,19}$/.test(parentKey))) {
+    throw new Error('Only a Shopify refund names its order, as order:<id>');
+  }
   const periodStart = instant(row.periodStart);
   let periodEnd: Date | null = null;
   if (row.granularity === 'day') {
@@ -143,7 +149,7 @@ function normalize(row: MetricObservation, sourceTimezone: string, platform: str
     throw new Error('Unsupported granularity for platform');
   }
   return {
-    metricKey: row.metricKey, granularity: row.granularity, sourceKey, attributionKey,
+    metricKey: row.metricKey, granularity: row.granularity, sourceKey, attributionKey, parentKey,
     periodStart, periodEnd, currency, valueScaled: scaledDecimal(row.value, definition.scale, 'signed' in definition),
     scale: definition.scale, unit: definition.unit,
   };
@@ -194,7 +200,7 @@ export async function importMetrics(batch: MetricBatch): Promise<{ imported: num
         where: { metricIdentity: identity },
         create: { ...identity, ...row },
         update: { valueScaled: row.valueScaled, periodStart: row.periodStart,
-          periodEnd: row.periodEnd, importedAt: new Date() },
+          periodEnd: row.periodEnd, importedAt: new Date(), ...(row.parentKey ? { parentKey: row.parentKey } : {}) },
       });
     }
     return { imported: rows.length };

@@ -2519,6 +2519,40 @@ test('an order joining the manager review list after a download keeps that downl
   await prisma.metric.deleteMany({ where: { integrationId } });
 });
 
+test('a refund amount stored before its refund details is in the export, by its order', async () => {
+  const { applyShopifyWebhook, shopifyDataRequestExport } = await import('./shopify-oauth.js');
+  const { importMetrics } = await import('./metric-import.js');
+  const { shopifyRefundBatches } = await import('./shopify-daily.js');
+  await cleanHistory();
+  await prisma.shopifyRedactedCustomer.deleteMany({ where: { integrationId } });
+  await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
+  const at = new Date('2026-11-19T03:00:00Z');
+  await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/9801', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, customerId: 'gid://shopify/Customer/9800', currency: 'USD' } });
+  // The metrics sync stored refund 9803 of order 9801; no refund row exists yet.
+  const token = (await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).encryptedAccessToken;
+  for (const batch of shopifyRefundBatches({ integrationId, sourceAccountId: SHOP, isMock: false }, [{
+    id: 'gid://shopify/Refund/9803', createdAt: '2026-11-19T05:00:00Z', orderId: 'gid://shopify/Order/9801',
+    totalRefundedSet: { shopMoney: { amount: '4.50', currencyCode: 'USD' } },
+  }])) await importMetrics({ ...batch, shopifyToken: token });
+  // Another order's refund is not listed.
+  for (const batch of shopifyRefundBatches({ integrationId, sourceAccountId: SHOP, isMock: false }, [{
+    id: 'gid://shopify/Refund/9804', createdAt: '2026-11-19T05:00:00Z', orderId: 'gid://shopify/Order/9899',
+    totalRefundedSet: { shopMoney: { amount: '7.00', currencyCode: 'USD' } },
+  }])) await importMetrics({ ...batch, shopifyToken: token });
+  await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 9800 }, orders_requested: [], data_request: { id: 9802 } })));
+  const exported = JSON.parse(await shopifyDataRequestExport(integrationId, '9802'));
+  assert.deepEqual(exported.orders[0].refundAmountsWithoutDetails, [{ refundId: 'gid://shopify/Refund/9803', amount: { value: '4.5', currency: 'USD' } }]);
+  assert.doesNotMatch(JSON.stringify(exported), /9804|"7"/);
+  // A refund name for anything but a Shopify refund is refused at import.
+  await assert.rejects(importMetrics({ integrationId, platform: 'shopify', sourceAccountId: SHOP, isMock: false, shopifyToken: token, observations: [{
+    metricKey: 'refund_amount', granularity: 'event', attributionKey: 'none', periodStart: '2026-11-19T05:00:00Z', sourceKey: 'refund:9805', value: '1', currency: 'USD', parentKey: 'customer:1',
+  }] }), /names its order/);
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
+  await prisma.metric.deleteMany({ where: { integrationId } });
+  await prisma.shopifyOrder.deleteMany({ where: { integrationId } });
+});
+
 test('a data export includes the stored order totals', async () => {
   const { applyShopifyWebhook, shopifyDataRequestExport } = await import('./shopify-oauth.js');
   const { importMetrics } = await import('./metric-import.js');
