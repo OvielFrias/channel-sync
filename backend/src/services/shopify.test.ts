@@ -656,8 +656,19 @@ test('one organization cannot take every inventory scan slot', async t => {
     await Promise.allSettled(busy);
     ids.forEach(invalidateInventoryScans);
   }
-  // Once those scans end, the organization is admitted again.
-  await readInventoryScan(ids[MAX_SCANS_PER_ORGANIZATION], versions.get(ids[MAX_SCANS_PER_ORGANIZATION])!, 'org-busy');
+  // Once those scans end, every slot is free again, including one whose scan was aborted.
+  ids.forEach(invalidateInventoryScans);
+  const hold = deferred<void>();
+  globalThis.fetch = async () => { await hold.promise; return variantPage([]); };
+  const refill = ids.slice(0, MAX_SCANS_PER_ORGANIZATION).map(id => readInventoryScan(id, versions.get(id)!, 'org-busy'));
+  await assert.rejects(readInventoryScan(ids[4], versions.get(ids[4])!, 'org-busy'), /already has inventory scans running/);
+  invalidateInventoryScans(ids[0]);
+  await assert.rejects(refill[0], /connection changed/);
+  hold.resolve();
+  await Promise.all(refill.slice(1));
+  ids.forEach(invalidateInventoryScans);
+  globalThis.fetch = async () => variantPage([]);
+  await Promise.all(ids.slice(0, MAX_SCANS_PER_ORGANIZATION).map(id => readInventoryScan(id, versions.get(id)!, 'org-busy')));
   ids.forEach(invalidateInventoryScans);
 });
 
@@ -681,6 +692,30 @@ test('inventory read before a connection change is not returned after it', async
   await prisma.shopifyCredential.update({ where: { integrationId: id }, data: { encryptedAccessToken: encryptSecret('replacement-token') } });
   resume.resolve();
   assert.match((await pending).errors?.[0]?.message ?? '', /connection changed/);
+  globalThis.fetch = base;
+});
+
+test('an unrelated write to the store during an inventory read does not refuse it', async t => {
+  const shop = 'inventory-unrelated.myshopify.com';
+  const id = await registerInventoryStore(shop);
+  t.after(() => prisma.integration.delete({ where: { id } }));
+  await completeInstall(signedCallback({ shop, code: 'abc', timestamp: '1' }));
+  const base = globalThis.fetch;
+  const read = deferred<void>();
+  const resume = deferred<void>();
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await base(input, init);
+    read.resolve();
+    await resume.promise;
+    return response;
+  }) as typeof fetch;
+  const pending = inventoryRequest(id, { stock: null });
+  await read.promise;
+  // An order sync sets the currency and backfills the shop id; the installation is the same.
+  await prisma.integration.update({ where: { id }, data: { currency: 'EUR' } });
+  await prisma.shopifyCredential.update({ where: { integrationId: id }, data: { shopifyShopId: '42' } });
+  resume.resolve();
+  assert.equal((await pending).errors, undefined);
   globalThis.fetch = base;
 });
 
@@ -2184,6 +2219,10 @@ test('a requested order stored without a customer is for the manager to check, n
   // The alert does not count it as the customer's.
   const alert = await prisma.notification.findFirstOrThrow({ where: { clientId: 'client-a', metricType: 'privacy', subjectKey: integrationId + ':8102' } });
   assert.doesNotMatch(alert.message, /stores 1 of this customer/);
+  // Redacting that order, which the file already left out, keeps the download valid.
+  const { markShopifyDataRequestSent } = await import('./shopify-oauth.js');
+  await applyShopifyWebhook(SHOP, 'customers/redact', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: null, orders_to_redact: [8101] })), randomUUID());
+  assert.equal(await markShopifyDataRequestSent(integrationId, '8102', JSON.parse(file).exportRevision), true);
   await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
   await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
   await prisma.metric.deleteMany({ where: { integrationId } });
@@ -2218,19 +2257,36 @@ test('the same stored records give the same file whatever order they were writte
   await prisma.shopifyRedactedCustomer.deleteMany({ where: { integrationId } });
   await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
   const at = new Date('2026-11-19T03:00:00Z');
-  const write = async (ids: number[]) => {
+  const write = async (ids: number[], reversed: boolean) => {
     await prisma.shopifyOrder.deleteMany({ where: { integrationId } });
-    // Tied timestamps: only the order id tells them apart.
+    const turn = <T>(rows: T[]) => reversed ? [...rows].reverse() : rows;
+    // Tied timestamps: only the order id tells them apart. Lines and refunds are written in turn too.
     for (const id of ids) {
-      await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/' + id, createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, customerId: 'gid://shopify/Customer/8300', currency: 'USD' } });
+      const order = await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/' + id, createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, customerId: 'gid://shopify/Customer/8300', currency: 'USD' } });
+      const lines = new Map<number, string>();
+      for (const n of turn([1, 2])) {
+        lines.set(n, (await prisma.shopifyOrderLine.create({ data: {
+          orderId: order.id, shopifyId: 'gid://shopify/LineItem/' + id + n, quantity: n, discountedSubtotal: n + '.00', isGiftCard: false, unitCost: null, costSource: 'none',
+        } })).id);
+      }
+      for (const n of turn([1, 2])) {
+        await prisma.shopifyRefund.create({ data: {
+          orderId: order.id, shopifyId: 'gid://shopify/Refund/' + id + n, processedAt: at, standaloneAmount: '0', shippingAmount: '0', taxAmount: '0',
+          lines: { create: turn([1, 2]).map(k => ({ sourceKey: 'line:' + k, shopifyId: null, orderLineId: lines.get(k)!, quantity: 1, subtotal: k + '.00' })) },
+        } });
+      }
     }
   };
-  await write([8303, 8301, 8302]);
+  await write([8303, 8301, 8302], false);
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 8300 }, orders_requested: [], data_request: { id: 8304 } })));
   const first = JSON.parse(await shopifyDataRequestExport(integrationId, '8304', SHOP));
   assert.deepEqual(first.orders.map((order: { shopifyId: string }) => order.shopifyId), ['gid://shopify/Order/8301', 'gid://shopify/Order/8302', 'gid://shopify/Order/8303']);
-  // Written again in another order: the file downloaded earlier still matches and can be marked sent.
-  await write([8302, 8303, 8301]);
+  assert.deepEqual(first.orders[0].lines.map((line: { shopifyId: string }) => line.shopifyId), ['gid://shopify/LineItem/83011', 'gid://shopify/LineItem/83012']);
+  assert.deepEqual(first.orders[0].refunds.map((refund: { shopifyId: string }) => refund.shopifyId), ['gid://shopify/Refund/83011', 'gid://shopify/Refund/83012']);
+  assert.deepEqual(first.orders[0].refunds[0].lines.map((line: { sourceKey: string }) => line.sourceKey), ['line:1', 'line:2']);
+  // Written again in the opposite order: the file downloaded earlier still matches and can be marked sent.
+  await write([8302, 8303, 8301], true);
+  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '8304', SHOP)).exportRevision, first.exportRevision);
   assert.equal(await markShopifyDataRequestSent(integrationId, '8304', first.exportRevision), true);
   await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
   await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });

@@ -101,7 +101,7 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
       {sent && <span className="text-muted-foreground">Marked as sent.</span>}
       {review.length > 0 && (
         <span className="basis-full text-muted-foreground">
-          Not in the file: ChannelSync holds totals for requested {review.length === 1 ? 'order' : 'orders'}{' '}
+          Not in the file: ChannelSync holds data for requested {review.length === 1 ? 'order' : 'orders'}{' '}
           {review.map(id => id.split('/').pop()).join(', ')} but cannot confirm {review.length === 1 ? 'it belongs' : 'they belong'} to this customer. Check with the store owner.
         </span>
       )}

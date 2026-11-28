@@ -101,7 +101,7 @@ describe('DataRequestDownload', () => {
     const user = userEvent.setup();
     render(<DataRequestDownload clientId="c1" requestKey="int-1:9001" />);
     await user.click(screen.getByRole('button', { name: /Download customer data/ }));
-    expect(screen.getByText(/Not in the file: ChannelSync holds totals for requested order 7901/)).toBeInTheDocument();
+    expect(screen.getByText(/Not in the file: ChannelSync holds data for requested order 7901/)).toBeInTheDocument();
     expect(clicked?.download).toBe('shopify-data-request-9001.json');
   });
 

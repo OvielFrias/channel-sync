@@ -679,10 +679,9 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
         if (customerMatches || kept.length !== requested.length) {
           await db.shopifyDataRequest.update({
             where: { integrationId_requestId: { integrationId: integration.id, requestId: request.requestId } },
-            data: {
-              customerId: customerMatches ? null : request.customerId, requestedOrderIds: JSON.stringify(kept),
-              ...(request.sentAt ? {} : { exportedAt: null, exportRevision: null }),
-            },
+            // The download is kept: markShopifyDataRequestSent rebuilds the file and refuses it only if
+            // its content changed (an order already left out of it changes nothing).
+            data: { customerId: customerMatches ? null : request.customerId, requestedOrderIds: JSON.stringify(kept) },
           });
         }
       }

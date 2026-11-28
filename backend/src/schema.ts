@@ -848,8 +848,9 @@ export const typeDefs = /* GraphQL */ `
     """
     shopifyDataRequestExport(clientId: ID!, "The alert's subjectKey." requestKey: ID!): String!
     """
-    Requested orders ChannelSync holds totals for but cannot confirm belong to the customer, for the
-    manager to check with the store owner. Managers only; never in the export file.
+    Requested orders ChannelSync holds data for but cannot confirm belong to the customer (stored without
+    a customer, or held only as totals), for the manager to check with the store owner. Managers only;
+    never in the export file.
     """
     shopifyDataRequestReview(clientId: ID!, "The alert's subjectKey." requestKey: ID!): [String!]!
     """

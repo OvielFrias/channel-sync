@@ -122,9 +122,12 @@ export const shopifyQueries = {
       ? await readInventoryView(integration.id, connection, integration.client, args, first, inventoryCursor(args.after))
       : await fetchInventoryPage(integration.id, { first, after: args.after });
     // The store may have been disconnected, erased or given a new app (or the caller lost access) while
-    // Shopify was read: inventory of that installation is not returned then.
+    // Shopify was read: inventory of that installation is not returned then. Only the installation's
+    // identity is compared, so an unrelated write (an order sync setting the currency) does not refuse it.
+    const identity = (row: NonNullable<typeof integration>) =>
+      JSON.stringify([row.clientId, row.sourceAccountId, row.shopifyCredential?.id ?? null, row.shopifyCredential?.encryptedAccessToken ?? null]);
     const now = await readIntegration();
-    if (!now || inventoryConnectionVersion(now) !== connection) {
+    if (!now || identity(now) !== identity(integration)) {
       throw new Error('Shopify connection changed during the inventory scan. Reload inventory to try again.');
     }
     if (!ctx.mcp) return page;
