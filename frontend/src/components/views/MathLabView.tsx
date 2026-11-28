@@ -59,7 +59,7 @@ export function MathLabView() {
 
   // Saved datasets a page at a time, newest first (accounts from before the limit can hold more than a page).
   const [datasetOffset, setDatasetOffset] = useState(0);
-  const { data: dsData, refetch: refetchDatasets } = useQuery<{ datasets: Dataset[] }>(GET_DATASETS, {
+  const { data: dsData, loading: datasetsLoading, error: datasetsError, refetch: refetchDatasets } = useQuery<{ datasets: Dataset[] }>(GET_DATASETS, {
     variables: { offset: datasetOffset, limit: DATASET_PAGE + 1 },
     // Every page comes from the server: a page cached before a save or delete would offer pages that
     // no longer exist.
@@ -207,7 +207,14 @@ export function MathLabView() {
               </Button>
             </form>
 
-            {datasets.length === 0 ? (
+            {datasetsError ? (
+              <p role="alert" className="py-4 text-xs text-destructive">
+                Saved datasets could not be loaded.{' '}
+                <button type="button" onClick={() => void refetchDatasets()} className="underline underline-offset-4">Try again</button>
+              </p>
+            ) : datasetsLoading && !dsData ? (
+              <p className="py-4 text-xs text-muted-foreground">Loading saved datasets…</p>
+            ) : datasets.length === 0 ? (
               <p className="py-4 text-xs text-muted-foreground">No datasets saved yet.</p>
             ) : (
               <div className="mt-4 divide-y">
