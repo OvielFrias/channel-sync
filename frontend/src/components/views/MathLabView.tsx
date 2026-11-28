@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, useEffect } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
-import { RUN_STATS, RUN_REGRESSION, RUN_MARKOV, GET_DATASETS, CREATE_DATASET, GET_JOBS } from '../../lib/graphql';
+import { RUN_STATS, RUN_REGRESSION, RUN_MARKOV, GET_DATASETS, CREATE_DATASET, DELETE_DATASET, GET_JOBS } from '../../lib/graphql';
 import type { StatsResult, RegressionResult, MarkovResult, Dataset, AnalysisJob } from '../../types';
 import { useDemoMode } from '@/context/DemoModeContext';
 import { cn } from '@/lib/utils';
@@ -30,6 +30,9 @@ function parseNumbers(str: string): number[] {
 
 type LabTab = 'regression' | 'statistics' | 'markov';
 
+// Saved datasets shown per page; one more is asked for, to know whether an older page exists.
+const DATASET_PAGE = 50;
+
 export function MathLabView() {
   // Calculations are mutations, which presentation mode blocks.
   const { on: presenting } = useDemoMode();
@@ -52,11 +55,25 @@ export function MathLabView() {
   const [runReg, { loading: regLoading }] = useMutation<{ runRegression: RegressionResult }>(RUN_REGRESSION);
   const [runMarkov, { loading: markovLoading }] = useMutation<{ runMarkov: MarkovResult }>(RUN_MARKOV);
   const [createDataset] = useMutation(CREATE_DATASET);
+  const [deleteDataset] = useMutation(DELETE_DATASET);
 
-  const { data: dsData, refetch: refetchDatasets } = useQuery<{ datasets: Dataset[] }>(GET_DATASETS);
+  // Saved datasets a page at a time, newest first (accounts from before the limit can hold more than a page).
+  const [datasetOffset, setDatasetOffset] = useState(0);
+  const { data: dsData, loading: datasetsLoading, error: datasetsError, refetch: refetchDatasets } = useQuery<{ datasets: Dataset[] }>(GET_DATASETS, {
+    variables: { offset: datasetOffset, limit: DATASET_PAGE + 1 },
+    // Every page comes from the server: a page cached before a save or delete would offer pages that
+    // no longer exist.
+    fetchPolicy: 'network-only',
+  });
   const { data: jobsData, refetch: refetchJobs } = useQuery<{ jobs: AnalysisJob[] }>(GET_JOBS);
 
-  const datasets = dsData?.datasets ?? [];
+  const datasetPage = dsData?.datasets ?? [];
+  const datasets = datasetPage.slice(0, DATASET_PAGE);
+  const olderDatasets = datasetPage.length > DATASET_PAGE;
+  // A page emptied by deleting its last dataset steps back to the newer page.
+  useEffect(() => {
+    if (dsData && datasetPage.length === 0 && datasetOffset > 0) setDatasetOffset(Math.max(0, datasetOffset - DATASET_PAGE));
+  }, [dsData, datasetPage.length, datasetOffset]);
   const jobs = jobsData?.jobs ?? [];
 
   const handleStats = async () => {
@@ -190,7 +207,14 @@ export function MathLabView() {
               </Button>
             </form>
 
-            {datasets.length === 0 ? (
+            {datasetsError ? (
+              <p role="alert" className="py-4 text-xs text-destructive">
+                Saved datasets could not be loaded.{' '}
+                <button type="button" onClick={() => void refetchDatasets()} className="underline underline-offset-4">Try again</button>
+              </p>
+            ) : datasetsLoading && !dsData ? (
+              <p className="py-4 text-xs text-muted-foreground">Loading saved datasets…</p>
+            ) : datasets.length === 0 ? (
               <p className="py-4 text-xs text-muted-foreground">No datasets saved yet.</p>
             ) : (
               <div className="mt-4 divide-y">
@@ -198,13 +222,48 @@ export function MathLabView() {
                   <div key={d.id} className="py-3 first:pt-0">
                     <div className="flex items-baseline justify-between gap-3">
                       <span className="min-w-0 truncate text-sm font-medium">{d.name}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
+                      <span className="flex shrink-0 items-baseline gap-2 text-xs text-muted-foreground">
                         {new Date(d.createdAt).toLocaleString()}
+                        <button
+                          type="button"
+                          aria-label={`Delete dataset ${d.name}`}
+                          onClick={async () => {
+                            try {
+                              await deleteDataset({ variables: { id: d.id } });
+                              await refetchDatasets();
+                            } catch (err) {
+                              setDsError((err as Error).message || 'Could not delete dataset.');
+                            }
+                          }}
+                          className="text-destructive underline-offset-4 hover:underline"
+                        >
+                          Delete
+                        </button>
                       </span>
                     </div>
                     <pre className="mt-1 truncate font-mono text-xs text-muted-foreground">{d.dataJson}</pre>
                   </div>
                 ))}
+              </div>
+            )}
+            {(datasetOffset > 0 || olderDatasets) && (
+              <div className="mt-3 flex justify-between text-xs">
+                <button
+                  type="button"
+                  disabled={datasetOffset === 0}
+                  onClick={() => setDatasetOffset(Math.max(0, datasetOffset - DATASET_PAGE))}
+                  className="text-accent-blue underline-offset-4 hover:underline disabled:opacity-50"
+                >
+                  Newer
+                </button>
+                <button
+                  type="button"
+                  disabled={!olderDatasets}
+                  onClick={() => setDatasetOffset(datasetOffset + DATASET_PAGE)}
+                  className="text-accent-blue underline-offset-4 hover:underline disabled:opacity-50"
+                >
+                  Older
+                </button>
               </div>
             )}
           </Section>

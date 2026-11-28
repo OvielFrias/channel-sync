@@ -43,7 +43,7 @@ function markBadInput(error: GraphQLError) {
 
 // Validation has already run, so every fragment spread names a fragment and none is cyclic.
 // Like the executor, this reads each fragment once: spreading it again adds no fields.
-function rootFields(selectionSet: SelectionSetNode, fragments: Fragments, spread = new Set<string>()): FieldNode[] {
+export function rootFields(selectionSet: SelectionSetNode, fragments: Fragments, spread = new Set<string>()): FieldNode[] {
   return selectionSet.selections.flatMap(selection => {
     if (selection.kind === Kind.FIELD) return [selection];
     if (selection.kind === Kind.INLINE_FRAGMENT) return rootFields(selection.selectionSet, fragments, spread);
@@ -54,13 +54,13 @@ function rootFields(selectionSet: SelectionSetNode, fragments: Fragments, spread
 }
 
 // How many fields deep the selection goes. A fragment's depth is worked out once, however often it is spread.
-function depth(selectionSet: SelectionSetNode | undefined, fragments: Fragments, known = new Map<string, number>()): number {
+export function selectionDepth(selectionSet: SelectionSetNode | undefined, fragments: Fragments, known = new Map<string, number>()): number {
   if (!selectionSet) return 0;
   return selectionSet.selections.reduce((deepest, selection) => {
-    if (selection.kind === Kind.FIELD) return Math.max(deepest, 1 + depth(selection.selectionSet, fragments, known));
-    if (selection.kind === Kind.INLINE_FRAGMENT) return Math.max(deepest, depth(selection.selectionSet, fragments, known));
+    if (selection.kind === Kind.FIELD) return Math.max(deepest, 1 + selectionDepth(selection.selectionSet, fragments, known));
+    if (selection.kind === Kind.INLINE_FRAGMENT) return Math.max(deepest, selectionDepth(selection.selectionSet, fragments, known));
     const name = selection.name.value;
-    if (!known.has(name)) known.set(name, depth(fragments.get(name)!.selectionSet, fragments, known));
+    if (!known.has(name)) known.set(name, selectionDepth(fragments.get(name)!.selectionSet, fragments, known));
     return Math.max(deepest, known.get(name)!);
   }, 0);
 }
@@ -110,7 +110,7 @@ export const mcpAllowlist: ApolloServerPlugin<Context> = {
         if (scans > 1) {
           throw refusal('Claude can request at most one full-store Shopify inventory scan per operation, aliases included.', 'BAD_USER_INPUT', 400);
         }
-        if (depth(operation.selectionSet, fragments) > MAX_DEPTH) {
+        if (selectionDepth(operation.selectionSet, fragments) > MAX_DEPTH) {
           throw refusal(`Claude can ask for fields at most ${MAX_DEPTH} levels deep.`, 'BAD_USER_INPUT', 400);
         }
       },

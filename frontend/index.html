@@ -7,20 +7,7 @@
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#1f1f1f" media="(prefers-color-scheme: dark)" />
     <title>ChannelSync — Multi-Client Marketing Intelligence</title>
-    <script>
-      (function () {
-        try {
-          var theme = localStorage.getItem('theme');
-          if (theme !== 'light' && theme !== 'dark' && theme !== 'system') theme = 'light';
-          var isDark =
-            theme === 'dark' ||
-            (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          document.documentElement.classList.toggle('dark', isDark);
-        } catch (e) {
-          document.documentElement.classList.remove('dark');
-        }
-      })();
-    </script>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>

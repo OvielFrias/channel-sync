@@ -1,5 +1,7 @@
 import { Prisma } from '../../generated/client.js';
+import { GraphQLError } from 'graphql';
 import { prisma } from '../prisma.js';
+import { clientDataRevision } from './client-data-revision.js';
 import { decimalText } from '../shopify-resolvers.js';
 import { actualMetaRoas, breakEven, Decimal, fixedExpenses, stockRunway, type MetaMoney } from './business-health.js';
 import { addDays, localMidnightInstant, storeDate } from './shopify-daily.js';
@@ -13,7 +15,11 @@ import { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
 
 type HealthClient = { id: string; reportingTimezone: string };
 type Range = { from: string; to: string };
-type ReadOptions = { inventoryReads?: StoreInventoryReads; syncedMeta?: ReadonlySet<string>; skipInventory?: boolean; failedShopifyOrders?: ReadonlySet<string> };
+type ReadOptions = {
+  inventoryReads?: StoreInventoryReads; syncedMeta?: ReadonlySet<string>; skipInventory?: boolean; failedShopifyOrders?: ReadonlySet<string>;
+  // Set by refreshBusinessHealthSnapshot: inventory read under another revision is not used.
+  dataRevision?: number;
+};
 
 export const BUSINESS_HEALTH_FORMULA_VERSION = 2;
 
@@ -153,6 +159,9 @@ export async function fetchClientBusinessHealth(
       if (options.inventoryReads) {
         const inventory = options.inventoryReads.get(store.id);
         if (inventory?.status !== 'fulfilled') throw inventory?.reason ?? new Error('No inventory from this stock check');
+        if (options.dataRevision !== undefined && inventory.dataRevision !== options.dataRevision) {
+          throw new Error('Inventory was read before the client\'s data changed');
+        }
         items = inventory.value;
       } else {
         items = await fetchStoreInventory(store.id, true);
@@ -229,7 +238,13 @@ type CacRead = ReturnType<typeof calculateCac> | null;
 type TabRead = HealthRead & { computedAt: string | null; defaultCac?: CacRead };
 const cache = new Map<string, { clientId: string; expiresAt: number; health: TabRead }>();
 
+// Bumped whenever a client's stored data changes underneath a read (such as a shop erasure), so a read
+// or refresh that started before it never stores what it computed.
+const generations = new Map<string, number>();
+const generation = (clientId: string) => generations.get(clientId) ?? 0;
+
 export function invalidateBusinessHealthReads(clientId: string) {
+  generations.set(clientId, generation(clientId) + 1);
   for (const [key, entry] of cache) {
     if (entry.clientId === clientId) cache.delete(key);
   }
@@ -239,7 +254,9 @@ export async function refreshBusinessHealthSnapshot(
   client: HealthClient, now: Date, options: ReadOptions, range = closedBusinessHealthRange(client, now, 30),
 ) {
   return serializeBusinessHealthRead(client.id, async () => {
-    const { breakEvenInputs, ...health } = await fetchClientBusinessHealth(client, range, now, options);
+    const startedGeneration = generation(client.id);
+    const startedRevision = await clientDataRevision(prisma, client.id);
+    const { breakEvenInputs, ...health } = await fetchClientBusinessHealth(client, range, now, { ...options, dataRevision: startedRevision });
     const defaultCac = await readBusinessHealthCac(client, health, defaultPaybackDays, now).catch(error => {
       console.error(`Business health CAC read failed for client ${client.id}:`, error);
       return undefined;
@@ -252,13 +269,22 @@ export async function refreshBusinessHealthSnapshot(
       belowBreakEven: health.belowBreakEven, isEstimate: health.isEstimate,
       breakEvenInputs: breakEvenInputs ?? Prisma.DbNull,
     };
-    await prisma.businessHealthSnapshot.upsert({
-      where: { clientId: client.id },
-      create: { clientId: client.id, ...data },
-      update: data,
+    // Neither stored nor returned when source data was removed since this refresh started (a shop
+    // erasure, a deleted integration): what it read may include that data. The revision is compared in
+    // the write's transaction, so a removal commits either before it (and is seen) or after it (and
+    // deletes the snapshot). null tells the caller (alerts) to use nothing from this run.
+    if (generation(client.id) !== startedGeneration) return null;
+    const written = await prisma.$transaction(async db => {
+      if (await clientDataRevision(db, client.id) !== startedRevision) return false;
+      await db.businessHealthSnapshot.upsert({
+        where: { clientId: client.id },
+        create: { clientId: client.id, ...data },
+        update: data,
+      });
+      return true;
     });
     invalidateBusinessHealthReads(client.id);
-    return health;
+    return written ? health : null;
   });
 }
 
@@ -274,7 +300,20 @@ export async function readScheduledBusinessHealthSnapshot(client: HealthClient, 
   return { health: snapshot.read as HealthRead, computedAt: snapshot.computedAt };
 }
 
+/**
+ * Business Health for a range. Discarded and read again when the client's source data was removed while
+ * it was read, so a read that loaded data before a shop erasure is never returned after it.
+ */
 export async function readClientBusinessHealth(client: HealthClient, range: Range, now = new Date()): Promise<TabRead> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const revision = await clientDataRevision(prisma, client.id);
+    const health = await readClientBusinessHealthOnce(client, range, now, revision);
+    if (await clientDataRevision(prisma, client.id) === revision) return health;
+  }
+  throw new GraphQLError('Business Health changed while it was read. Reload to try again.');
+}
+
+async function readClientBusinessHealthOnce(client: HealthClient, range: Range, now: Date, revision: number): Promise<TabRead> {
   const scheduledRange = closedBusinessHealthRange(client, now, 30);
   if (range.from === scheduledRange.from && range.to === scheduledRange.to) {
     const snapshot = await readScheduledBusinessHealthSnapshot(client, now);
@@ -295,12 +334,16 @@ export async function readClientBusinessHealth(client: HealthClient, range: Rang
     return { ...health, computedAt: null };
   }
 
-  const key = JSON.stringify([client.id, client.reportingTimezone, scheduledRange.to, range.from, range.to]);
+  // The revision is part of the key, so an entry cached before a removal (by this or another process)
+  // is never a hit after it.
+  const key = JSON.stringify([client.id, revision, client.reportingTimezone, scheduledRange.to, range.from, range.to]);
   return serializeBusinessHealthRead(client.id, async () => {
     const cached = cache.get(key);
     if (cached && cached.expiresAt > Date.now()) return cached.health;
+    const startedGeneration = generation(client.id);
     const { breakEvenInputs: _, ...read } = await fetchClientBusinessHealth(client, range, now);
     const health = { ...read, computedAt: new Date().toISOString() };
+    if (generation(client.id) !== startedGeneration) return health;
     cache.delete(key);
     cache.set(key, { clientId: client.id, health, expiresAt: Date.now() + CACHE_TTL_MS });
     if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);

@@ -7,6 +7,11 @@ x-mcp-urls: &mcp-urls
   MCP_ISSUER_URL: ${MCP_ISSUER_URL:-https://${CHANNELSYNC_DOMAIN:-localhost}}
   MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-https://${CHANNELSYNC_DOMAIN:-localhost}/mcp}
 
+# No process in these containers needs to gain privileges through setuid binaries or file capabilities.
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+
 services:
   backend:
     image: ${CHANNELSYNC_BACKEND_IMAGE:-ghcr.io/tonesdev/channel-sync-backend:${CHANNELSYNC_VERSION:-latest}}
@@ -25,6 +30,7 @@ services:
     volumes:
       - production-data:/data
     restart: unless-stopped
+    <<: *hardening
     init: true
 
   frontend:
@@ -38,6 +44,7 @@ services:
       backend:
         condition: service_healthy
     restart: unless-stopped
+    <<: *hardening
 
   # Apollo MCP Server for Claude. Reachable only through Caddy on /mcp: no published ports, and
   # no env_file, so it never sees the app's secrets. The mcp profile keeps it out of a bare `up`, so
@@ -55,6 +62,7 @@ services:
     cpus: 0.5
     pids_limit: 128
     restart: unless-stopped
+    <<: *hardening
 
   # Optional TLS proxy, enabled with COMPOSE_PROFILES=caddy. Skip it if you run your own proxy.
   caddy:
@@ -83,6 +91,7 @@ services:
         aliases:
           - ${CHANNELSYNC_DOMAIN:-localhost}
     restart: unless-stopped
+    <<: *hardening
 
 volumes:
   production-data:

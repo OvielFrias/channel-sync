@@ -6,6 +6,9 @@ const CACHE_LIMIT = 64;
 const SCAN_DEADLINE_MS = 60_000;
 const MAX_ACTIVE_SCANS = 2;
 const MAX_QUEUED_SCANS = 8;
+// Scans one organization may have running or waiting, so it cannot fill the queue for everyone else.
+export const MAX_SCANS_PER_ORGANIZATION = 3;
+const organizationScans = new Map<string, number>();
 
 type ScanResult = Awaited<ReturnType<typeof scanStoreVariants>> & { generation: string };
 type CompletedScan = { connection: string; expiresAt: number; result: ScanResult; timer: NodeJS.Timeout };
@@ -51,7 +54,7 @@ function scheduleScan(integrationId: string, connection: string, controller: Abo
   }).finally(() => clearTimeout(timer));
 }
 
-export async function readInventoryScan(integrationId: string, connection: string): Promise<ScanResult> {
+export async function readInventoryScan(integrationId: string, connection: string, organizationId: string): Promise<ScanResult> {
   const cached = completed.get(integrationId);
   if (cached?.connection === connection && cached.expiresAt > Date.now()) return cached.result;
 
@@ -59,6 +62,9 @@ export async function readInventoryScan(integrationId: string, connection: strin
   const existing = inFlight.get(key);
   if (existing && !existing.controller.signal.aborted) return existing.read;
   if (queue.length >= MAX_QUEUED_SCANS) throw new Error('Shopify inventory scans are busy. Try again shortly.');
+  const ownScans = organizationScans.get(organizationId) ?? 0;
+  if (ownScans >= MAX_SCANS_PER_ORGANIZATION) throw new Error('This organization already has inventory scans running. Try again shortly.');
+  organizationScans.set(organizationId, ownScans + 1);
 
   const controller = new AbortController();
   const read = scheduleScan(integrationId, connection, controller).then(inventory => {
@@ -74,6 +80,9 @@ export async function readInventoryScan(integrationId: string, connection: strin
     return result;
   }).finally(() => {
     if (inFlight.get(key)?.controller === controller) inFlight.delete(key);
+    const left = (organizationScans.get(organizationId) ?? 1) - 1;
+    if (left > 0) organizationScans.set(organizationId, left);
+    else organizationScans.delete(organizationId);
   });
   inFlight.set(key, { integrationId, controller, read });
   return read;

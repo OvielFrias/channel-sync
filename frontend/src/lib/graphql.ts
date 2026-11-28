@@ -233,6 +233,31 @@ export const GET_CLIENT_NOTES = gql`
   }
 `;
 
+// What ChannelSync stores for one Shopify customer data request, as JSON for the store owner. Managers only.
+// With its revision and the orders for the manager to check (never in the file), read together.
+export const SHOPIFY_DATA_REQUEST_DOWNLOAD = gql`
+  query ShopifyDataRequestDownload($clientId: ID!, $requestKey: ID!) {
+    shopifyDataRequestDownload(clientId: $clientId, requestKey: $requestKey) { file exportRevision ordersToReview }
+  }
+`;
+
+// Open Shopify customer data requests for the managed organization, oldest first.
+export const OPEN_SHOPIFY_DATA_REQUESTS = gql`
+  query OpenShopifyDataRequests($organizationId: ID, $offset: Int, $limit: Int) {
+    openShopifyDataRequests(organizationId: $organizationId, offset: $offset, limit: $limit) {
+      total
+      items { requestKey clientId clientName receivedAt dueAt exportedAt customerUnidentified }
+    }
+  }
+`;
+
+// Records that a manager sent the export to the store owner and resolves the alert.
+export const MARK_SHOPIFY_DATA_REQUEST_SENT = gql`
+  mutation MarkShopifyDataRequestSent($clientId: ID!, $requestKey: ID!, $exportRevision: String!) {
+    markShopifyDataRequestSent(clientId: $clientId, requestKey: $requestKey, exportRevision: $exportRevision)
+  }
+`;
+
 export const GET_NOTIFICATIONS = gql`
   query GetNotifications($first: Int, $filter: NotificationFilter) {
     notifications(first: $first, filter: $filter) {
@@ -769,13 +794,19 @@ export const RUN_MARKOV = gql`
 `;
 
 export const GET_DATASETS = gql`
-  query GetDatasets {
-    datasets {
+  query GetDatasets($offset: Int, $limit: Int) {
+    datasets(offset: $offset, limit: $limit) {
       id
       name
       dataJson
       createdAt
     }
+  }
+`;
+
+export const DELETE_DATASET = gql`
+  mutation DeleteDataset($id: ID!) {
+    deleteDataset(id: $id)
   }
 `;
 

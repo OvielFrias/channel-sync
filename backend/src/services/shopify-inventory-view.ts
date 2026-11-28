@@ -133,12 +133,12 @@ function pageInventory(
 }
 
 export async function readInventoryView(
-  integrationId: string, connection: string, client: { id: string; reportingTimezone: string },
+  integrationId: string, connection: string, client: { id: string; reportingTimezone: string; organizationId: string },
   options: InventoryViewOptions, first: number, cursor: ReturnType<typeof inventoryCursor>,
 ) {
   const now = new Date();
   const [inventory, snapshot] = await Promise.all([
-    readInventoryScan(integrationId, connection),
+    readInventoryScan(integrationId, connection, client.organizationId),
     readScheduledBusinessHealthSnapshot(client, now),
   ]);
   const runway = new Map(snapshot?.health.runwayAvailable ? snapshot.health.stockRunway.map(row => [row.variantId, row]) : []);

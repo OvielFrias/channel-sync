@@ -1,5 +1,24 @@
 import { bqnEval } from './bqn.js';
 
+// Every input is stored with its result, and a Markov matrix grows with the square of its states,
+// so the Math Lab takes bounded input.
+export const MAX_MATH_VALUES = 10_000;
+export const MAX_MARKOV_STATES = 100;
+export const MAX_MARKOV_STATE_LENGTH = 100;
+export const MAX_DATASET_NAME_LENGTH = 200;
+export const MAX_DATASET_JSON_BYTES = 256 * 1024;
+
+/** Why the input is refused, or null when it is within the Math Lab limits. */
+export function mathInputProblem(input: { values?: unknown[]; sequence?: string[] }): string | null {
+  const values = input.values ?? input.sequence ?? [];
+  if (values.length > MAX_MATH_VALUES) return `At most ${MAX_MATH_VALUES} values per run`;
+  if (input.sequence) {
+    if (input.sequence.some(state => state.length > MAX_MARKOV_STATE_LENGTH)) return `States can be at most ${MAX_MARKOV_STATE_LENGTH} characters`;
+    if (new Set(input.sequence).size > MAX_MARKOV_STATES) return `At most ${MAX_MARKOV_STATES} distinct states per run`;
+  }
+  return null;
+}
+
 export interface RegressionResult {
   slope: number;
   intercept: number;

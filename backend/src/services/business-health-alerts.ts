@@ -1,6 +1,7 @@
 import { Prisma } from '../../generated/client.js';
 import { prisma } from '../prisma.js';
 import { refreshBusinessHealthSnapshot } from './client-business-health.js';
+import { alertTransaction, clientDataRevision } from './client-data-revision.js';
 import type { StoreInventoryReads } from './shopify-inventory.js';
 
 export const BUSINESS_HEALTH_METRIC_TYPE = 'business_health';
@@ -14,8 +15,19 @@ type Crossing = {
   message: string;
 };
 
+/** Applies one series' crossings, only while the client's data revision is still `revision`. */
 async function reconcile(
-  client: Client, metricKey: string, crossings: Crossing[], now: Date,
+  client: Client, metricKey: string, crossings: Crossing[], now: Date, revision: number,
+) {
+  return alertTransaction(async db => {
+    // Source data removed since the read: nothing from it is written (the removal cleared its alerts).
+    if (await clientDataRevision(db, client.id) !== revision) return { opened: 0, resolved: 0 };
+    return reconcileSeries(db, client, metricKey, crossings, now);
+  });
+}
+
+async function reconcileSeries(
+  prisma: Prisma.TransactionClient, client: Client, metricKey: string, crossings: Crossing[], now: Date,
 ) {
   const series = { clientId: client.id, metricType: BUSINESS_HEALTH_METRIC_TYPE, metricKey };
   const open = await prisma.notification.findMany({
@@ -98,12 +110,15 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
       const enabled = (type: RuleType) => client.stockAlertRules.find(rule => rule.type === type)?.enabled ?? true;
       const runwayEnabled = enabled('STOCK_RUNWAY');
       const roasEnabled = enabled('BREAK_EVEN_ROAS');
+      const revision = await clientDataRevision(prisma, client.id);
       const health = await refreshBusinessHealthSnapshot(client, now, options, options.comparisonRanges?.get(client.id));
+      // Source data was removed during the refresh: nothing it read is used.
+      if (!health) continue;
 
       if (health.hasShopify && !health.runwayAvailable) totals.failed++;
 
       const apply = async (metricKey: string, crossings: Crossing[]) => {
-        const result = await reconcile(client, metricKey, crossings, now);
+        const result = await reconcile(client, metricKey, crossings, now, revision);
         totals.opened += result.opened;
         totals.resolved += result.resolved;
       };
@@ -131,6 +146,7 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
         }] : [];
         await apply('break_even_roas', crossings);
       }
+
     } catch (error) {
       totals.failed++;
       console.error(`Business health alerts failed for client ${client.id}:`, error);

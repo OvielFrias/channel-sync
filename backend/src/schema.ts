@@ -39,6 +39,19 @@ export const typeDefs = /* GraphQL */ `
     lastUsedAt: String
   }
 
+  """
+  One download of a Shopify customer data request, read in one transaction.
+  file: the JSON for the store owner. exportRevision: pass it to markShopifyDataRequestSent.
+  ordersToReview: requested orders ChannelSync holds data for but cannot confirm belong to the customer
+  (stored without a customer, or held only as totals), for the manager to check with the store owner;
+  never in the file.
+  """
+  type ShopifyDataRequestDownload {
+    file: String!
+    exportRevision: String!
+    ordersToReview: [String!]!
+  }
+
   type Dataset {
     id: String!
     name: String!
@@ -783,6 +796,26 @@ export const typeDefs = /* GraphQL */ `
     resolved: Boolean
   }
 
+  """One page of open Shopify data requests, oldest first, and how many are open in all."""
+  type ShopifyDataRequestPage {
+    items: [ShopifyDataRequestSummary!]!
+    total: Int!
+  }
+
+  """A Shopify customer data request awaiting an answer. Holds no customer or order IDs."""
+  type ShopifyDataRequestSummary {
+    "Pass as requestKey to shopifyDataRequestDownload and markShopifyDataRequestSent."
+    requestKey: ID!
+    clientId: ID!
+    clientName: String!
+    receivedAt: String!
+    "30 days after Shopify sent the request."
+    dueAt: String!
+    exportedAt: String
+    "Shopify named the customer without an ID; verify the request with the store owner."
+    customerUnidentified: Boolean!
+  }
+
   type Query {
     clients(organizationId: ID, limit: Int, after: ID): [Client!]!
     clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
@@ -806,7 +839,8 @@ export const typeDefs = /* GraphQL */ `
     connectedApps: [ConnectedApp!]!
     # The URL to add as a custom connector in Claude, or null while MCP sign-in is off.
     mcpConnectorUrl: String
-    datasets: [Dataset!]!
+    "Newest first, at most 100 per page."
+    datasets(offset: Int = 0, limit: Int = 100): [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
     appSettings: AppSettings!
@@ -821,6 +855,17 @@ export const typeDefs = /* GraphQL */ `
     clientEmailInsights(clientId: ID!, metric: EmailInsightMetric = REVENUE_PER_RECIPIENT): [EmailInsights!]!
     # Live from every Shopify store the client has connected, never stored.
     clientShopifyProducts(clientId: ID!): [ShopifyProduct!]!
+    """
+    The orders ChannelSync stores for one Shopify customer data request, as JSON to send the store owner.
+    Managers only. Downloading records exportedAt and the file's exportRevision; the request stays open
+    until markShopifyDataRequestSent names that revision.
+    """
+    shopifyDataRequestDownload(clientId: ID!, "The alert's subjectKey." requestKey: ID!): ShopifyDataRequestDownload!
+    """
+    Shopify customer data requests not yet marked sent, oldest first, for an organization the caller
+    manages. Independent of notifications, so an open request stays reachable until it is answered.
+    """
+    openShopifyDataRequests(organizationId: ID, offset: Int = 0, limit: Int = 50): ShopifyDataRequestPage!
     # One email's stored content for its preview, or null when it has not been read.
     emailActivityContent(activityId: ID!): String
     """
@@ -856,6 +901,12 @@ export const typeDefs = /* GraphQL */ `
   }
 
   type Mutation {
+    """
+    Records that a manager sent a Shopify data request's export to the store owner and resolves its alert.
+    Managers only, with the exportRevision of the latest download: a file downloaded before a later
+    download (for example after a redaction) is refused.
+    """
+    markShopifyDataRequestSent(clientId: ID!, "The alert's subjectKey." requestKey: ID!, "The exportRevision in the file that was sent." exportRevision: String!): Boolean!
     createClient(name: String!, reportingTimezone: String!, organizationId: ID): Client!
     updateClient(id: ID!, name: String!, reportingTimezone: String!): Client!
     setClientMembership(clientId: ID!, userId: ID!, assigned: Boolean!): Boolean!
@@ -887,7 +938,10 @@ export const typeDefs = /* GraphQL */ `
     createOrganizationInvite(email: String!, role: OrganizationRole!, organizationId: ID): CreatedOrganizationInvite!
     revokeOrganizationInvite(id: ID!): Boolean!
     acceptOrganizationInvite(token: String!): Organization!
+    "Refused when 100 datasets are already saved."
     createDataset(name: String!, dataJson: String!): Dataset!
+    "Deletes one of the caller's saved datasets; false when it is not theirs or does not exist."
+    deleteDataset(id: ID!): Boolean!
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!

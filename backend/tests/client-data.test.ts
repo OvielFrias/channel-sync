@@ -287,7 +287,8 @@ test('source-day validation accepts DST 23/25-hour days and rejects fixed wrong 
 });
 
 test('refunds remain separate events; corrected dates update instead of duplicating', async () => {
-  const batch = { integrationId: 'shop-a', platform: 'shopify' as const, sourceAccountId: 'shop-a', isMock: false,
+  // shop-a has no installation, so its writes name no token (shopifyToken: null).
+  const batch = { integrationId: 'shop-a', platform: 'shopify' as const, sourceAccountId: 'shop-a', isMock: false, shopifyToken: null,
     observations: ['refund:1', 'refund:2'].map(sourceKey => ({
       metricKey: 'refund_amount' as const, granularity: 'event' as const, sourceKey,
       periodStart: '2026-09-29T12:00:00Z', attributionKey: 'none', value: '10', currency: 'USD',
@@ -311,7 +312,7 @@ test('existing personal datasets/jobs remain owned and refresh still works', asy
 
 
 test('one series cannot mix event and daily grain; missing rows are not erased', async () => {
-  const event = { integrationId: 'shop-a', platform: 'shopify' as const, sourceAccountId: 'shop-a', isMock: false,
+  const event = { integrationId: 'shop-a', platform: 'shopify' as const, sourceAccountId: 'shop-a', isMock: false, shopifyToken: null,
     observations: [{ metricKey: 'order_revenue' as const, granularity: 'event' as const,
       sourceKey: 'order:1', periodStart: '2026-09-29T12:00:00Z', attributionKey: 'none', value: '15', currency: 'USD' }] };
   await importMetrics(event);

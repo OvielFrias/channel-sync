@@ -1,6 +1,7 @@
 import { prisma } from '../prisma.js';
 import { fetchStoreInventory, type ShopifyInventoryItem, type StoreInventoryReads } from './shopify-inventory.js';
 import { serializeBusinessHealthRead } from './client-business-health.js';
+import { alertTransaction, clientDataRevision } from './client-data-revision.js';
 
 // Low-stock alerts are opened and closed here, once per scheduled check.
 
@@ -85,16 +86,17 @@ export async function checkStockAlerts(
     const rules = new Map(client.stockAlertRules.flatMap(rule => rule.thresholdUnits == null ? [] : [[rule.productKey, rule.thresholdUnits]]));
     const inventory = new Map<string, ShopifyInventoryItem>();
     let readable = true;
+    const revision = await clientDataRevision(prisma, client.id);
     const readInventory = async () => {
       for (const integration of client.integrations) {
         try {
           const items = await fetchStoreInventory(integration.id, !!options.inventoryReads);
-          options.inventoryReads?.set(integration.id, { status: 'fulfilled', value: items });
+          options.inventoryReads?.set(integration.id, { status: 'fulfilled', value: items, dataRevision: revision });
           for (const item of items) {
             if (!inventory.has(item.variantId)) inventory.set(item.variantId, item);
           }
         } catch (error) {
-          options.inventoryReads?.set(integration.id, { status: 'rejected', reason: error });
+          options.inventoryReads?.set(integration.id, { status: 'rejected', reason: error, dataRevision: revision });
           readable = false;
           result.failed++;
           console.error(`Stock check failed for client ${client.id}:`, error instanceof Error ? error.message : error);
@@ -107,6 +109,12 @@ export async function checkStockAlerts(
     // Without a store to read there is no evidence either way, so its alerts stay untouched.
     if (!readable || !client.integrations.length) continue;
     result.clientsChecked++;
+    // The alerts are written in one transaction, and only while no source data was removed since the
+    // inventory was read: an erasure meanwhile leaves no alert naming the erased store's products.
+    const counts = await alertTransaction(async prisma => {
+    const counts = { opened: 0, refreshed: 0, resolved: 0 };
+    if (await clientDataRevision(prisma, client.id) !== revision) return counts;
+    const result = counts;
 
     const open = await prisma.notification.findMany({
       where: { clientId: client.id, metricType: STOCK_METRIC_TYPE, metricKey: STOCK_METRIC_KEY, resolvedAt: null },
@@ -115,6 +123,11 @@ export async function checkStockAlerts(
       },
     });
     const openByVariant = new Map(open.map(row => [row.subjectKey ?? '', row]));
+    const pastOccurrences = new Map((await prisma.notification.groupBy({
+      by: ['subjectKey'],
+      where: { clientId: client.id, metricType: STOCK_METRIC_TYPE, metricKey: STOCK_METRIC_KEY, resolvedAt: { not: null } },
+      _count: { _all: true },
+    })).map(row => [row.subjectKey ?? '', row._count._all]));
     // An alert whose variant left the store's catalogue (or whose rule is gone) can never be
     // restocked, so it is resolved with the rest.
     for (const row of open) {
@@ -158,12 +171,7 @@ export async function checkStockAlerts(
       }
 
       // Each past resolution of this variant bumps the occurrence, so no key is ever reused.
-      const previous = await prisma.notification.count({
-        where: {
-          clientId: client.id, metricType: STOCK_METRIC_TYPE, metricKey: STOCK_METRIC_KEY,
-          subjectKey: item.variantId, resolvedAt: { not: null },
-        },
-      });
+      const previous = pastOccurrences.get(item.variantId) ?? 0;
       try {
         await prisma.notification.create({
           data: {
@@ -189,6 +197,11 @@ export async function checkStockAlerts(
         if ((error as { code?: string }).code !== 'P2002') throw error;
       }
     }
+    return counts;
+    });
+    result.opened += counts.opened;
+    result.refreshed += counts.refreshed;
+    result.resolved += counts.resolved;
   }
   return result;
 }

@@ -66,6 +66,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 const DAY = '2026-06-01';
 await prisma.user.createMany({ data: ['owner-a', 'analyst-a', 'owner-big'].map(id => ({ id, email: id + '@example.test', passwordHash: 'x' })) });
+// A live Claude grant per user: resolvers that run long check it again before answering.
+await prisma.oAuthClient.create({ data: { id: 'claude', name: 'Claude', redirectUris: '[]' } });
+await prisma.oAuthGrant.createMany({ data: ['owner-a', 'analyst-a', 'owner-big'].map(userId => ({
+  id: 'grant-' + userId, userId, clientId: 'claude', scope: 'mcp', expiresAt: new Date(Date.now() + 86_400_000),
+})) });
 await prisma.organization.createMany({ data: [{ id: 'org-a', name: 'Agency A' }, { id: 'org-big', name: 'Agency Big' }] });
 await prisma.organizationMembership.createMany({ data: [
   { userId: 'owner-a', organizationId: 'org-a', role: 'OWNER' },
@@ -90,7 +95,7 @@ const email = await prisma.emailActivity.create({ data: {
     + '<p style="display:none">Hidden preheader</p><p>20% off the fie\ufeffld jacket</p>',
 } });
 
-const claude = (userId: string): Context => ({ userId, mcp: { grantId: 'grant-1', clientId: 'claude' } });
+const claude = (userId: string): Context => ({ userId, mcp: { grantId: 'grant-' + userId, clientId: 'claude' } });
 const app = (userId: string): Context => ({ userId });
 
 type Result = { status: number | undefined; data?: Record<string, any> | null; errors?: { message: string; extensions: { code: string } }[] };
@@ -421,7 +426,7 @@ test('an answer over 1 MB is replaced with an error for a Claude token', async (
 
 test('app logins are not affected by the list or the limits', async () => {
   const apps = await request('{ connectedApps { id } }', app('owner-a'));
-  assert.deepEqual([apps.errors, apps.data], [undefined, { connectedApps: [] }]);
+  assert.deepEqual([apps.errors, apps.data], [undefined, { connectedApps: [{ id: 'grant-owner-a' }] }]);
   assert.equal((await request('{ __schema { queryType { name } } }', app('owner-a'))).data!.__schema.queryType.name, 'Query');
   const check = await request('mutation { runStockAlertCheck { opened } }', app('owner-a'));
   assert.equal(check.errors, undefined);

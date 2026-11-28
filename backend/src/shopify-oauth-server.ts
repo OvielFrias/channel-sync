@@ -2,7 +2,7 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import {
   applyShopifyWebhook, buildAuthorizeUrl, completeInstall, isValidShopDomain,
-  isValidShopifyWebhookHmac, ShopifyInstallError, shopifyWebhookSecret, StoreNotRegisteredError,
+  isValidShopifyWebhookHmac, ShopifyInstallError, shopifyDeliveryId, shopifyWebhookSecret, StoreNotRegisteredError,
 } from './services/shopify-oauth.js';
 import { completeMetaOAuth } from './services/meta-oauth.js';
 import { frontendPublicUrl } from './services/public-url.js';
@@ -71,7 +71,8 @@ async function handleWebhook(req: http.IncomingMessage, res: http.ServerResponse
   }
   const shop = header(req, 'x-shopify-shop-domain') ?? '';
   if (!isValidShopDomain(shop)) return send(res, 200, 'ok');
-  const secret = await shopifyWebhookSecret(shop);
+  const topic = header(req, 'x-shopify-topic') ?? '';
+  const secret = await shopifyWebhookSecret(shop, topic);
   // Unknown stores (and stores without any configured app) get a 200 without
   // revealing whether we know them.
   if (!secret) {
@@ -80,17 +81,20 @@ async function handleWebhook(req: http.IncomingMessage, res: http.ServerResponse
   }
   let rawBody: Buffer;
   try {
-  rawBody = await readRawBody(req);
-} catch (error) {
-  if (error instanceof WebhookTooLargeError) return send(res, 413, 'Webhook body too large');
-  throw error;
-}
-if (!isValidShopifyWebhookHmac(rawBody, header(req, 'x-shopify-hmac-sha256'), secret)) {
-  return send(res, 401, 'Invalid webhook signature');
-}
-const topic = header(req, 'x-shopify-topic') ?? '';
-await applyShopifyWebhook(shop, topic, rawBody);
-send(res, 200, 'ok');
+    rawBody = await readRawBody(req);
+  } catch (error) {
+    if (error instanceof WebhookTooLargeError) return send(res, 413, 'Webhook body too large');
+    throw error;
+  }
+  if (!isValidShopifyWebhookHmac(rawBody, header(req, 'x-shopify-hmac-sha256'), secret)) {
+    return send(res, 401, 'Invalid webhook signature');
+  }
+  const webhookId = header(req, 'x-shopify-webhook-id')?.trim();
+  // Erasures are only applied with Shopify's delivery id (it keeps a retry from erasing a reinstalled store
+  // or storing redacted IDs again), so one without it is refused rather than acknowledged as done.
+  if ((topic === 'shop/redact' || topic === 'customers/redact') && !shopifyDeliveryId(webhookId)) return send(res, 400, 'Missing or invalid webhook id');
+  await applyShopifyWebhook(shop, topic, rawBody, webhookId);
+  send(res, 200, 'ok');
 }
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse) {

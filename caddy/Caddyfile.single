@@ -1,6 +1,10 @@
 # Single-box mode: one domain serves the SPA, and the API routes go to the backend.
 {$CHANNELSYNC_DOMAIN} {
-	header Strict-Transport-Security "max-age=31536000"
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		# The frontend container sets the browser protections for the web app.
+		-Server
+	}
 
 	@graphql path /graphql
 	handle @graphql {

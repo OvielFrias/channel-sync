@@ -1,6 +1,12 @@
 # API-only mode: no SPA. The frontend is hosted elsewhere (for example Vercel).
 {$CHANNELSYNC_DOMAIN} {
-	header Strict-Transport-Security "max-age=31536000"
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
 
 	@graphql path /graphql
 	handle @graphql {

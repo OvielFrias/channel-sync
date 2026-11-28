@@ -8,9 +8,10 @@ import { stockAlertQueries, stockAlertMutations } from './stock-alert-resolvers.
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
 import { businessHealthFields, businessHealthQueries, businessHealthMutations } from './business-health-resolvers.js';
 import { oauthQueries, oauthMutations } from './oauth-resolvers.js';
-import { loginSucceeded, throttleLogin } from './rate-limit.js';
+import { loginSucceeded, retryAfter, throttleLogin } from './rate-limit.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
+import { Prisma } from '../generated/client.js';
 import {
   hashPassword,
   hashToken,
@@ -19,7 +20,9 @@ import {
   verifyPassword,
 } from './auth.js';
 import type { Context } from './context.js';
-import { descriptiveStats, linearRegression, markovChain } from './services/math.js';
+import {
+  descriptiveStats, linearRegression, markovChain, mathInputProblem, MAX_DATASET_JSON_BYTES, MAX_DATASET_NAME_LENGTH,
+} from './services/math.js';
 import { actor, admin, badInput, clientScope, emailRe } from './access.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
 import { onboardingQueries, onboardingMutations } from './onboarding-resolvers.js';
@@ -27,6 +30,45 @@ import { onboardingQueries, onboardingMutations } from './onboarding-resolvers.j
 function needAuth(ctx: Context): string {
   if (!ctx.userId) throw new GraphQLError('Unauthorized', { extensions: { code: 'UNAUTHENTICATED' } });
   return ctx.userId;
+}
+
+// Math Lab runs and saved datasets per user per minute; each one writes a row.
+const MATH_RUNS_PER_MINUTE = 30;
+// Saved datasets are bounded per user: a save at the limit is refused (never deleting one). The run
+// history keeps only the newest jobs.
+const MAX_SAVED_DATASETS = 100;
+const KEEP_JOBS = 200;
+
+function mathUser(ctx: Context, input: Parameters<typeof mathInputProblem>[0] = {}): string {
+  const uid = needAuth(ctx);
+  const problem = mathInputProblem(input);
+  if (problem) badInput(problem);
+  const wait = retryAfter('math:' + uid, MATH_RUNS_PER_MINUTE, 60_000);
+  if (wait) {
+    throw new GraphQLError(`Too many Math Lab runs. Try again in ${wait} seconds.`, { extensions: { code: 'TOO_MANY_REQUESTS' } });
+  }
+  return uid;
+}
+
+const NEWEST_FIRST = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
+
+/**
+ * Deletes a user's rows past the newest `keep`, newest by (createdAt, id). One statement over the
+ * (userId, createdAt, id) index: the cutoff row is found and compared in SQL, so pruning never lists
+ * old rows or moves their timestamps through JavaScript, however long the history is.
+ */
+function pruneNewest(db: Prisma.TransactionClient, table: 'AnalysisJob', userId: string, keep: number) {
+  const name = Prisma.raw(`"${table}"`);
+  return db.$executeRaw`DELETE FROM ${name} WHERE "userId" = ${userId} AND ("createdAt", "id") <= (
+    SELECT "createdAt", "id" FROM ${name} WHERE "userId" = ${userId} ORDER BY "createdAt" DESC, "id" DESC LIMIT 1 OFFSET ${keep})`;
+}
+
+// The insert and the prune commit together; id breaks ties between rows created in the same millisecond.
+async function recordJob(userId: string, type: string, input: unknown, output: unknown) {
+  await prisma.$transaction(async db => {
+    await db.analysisJob.create({ data: { userId, type, inputJson: JSON.stringify(input), outputJson: JSON.stringify(output) } });
+    await pruneNewest(db, 'AnalysisJob', userId, KEEP_JOBS);
+  });
 }
 
 function toUser(u: { id: string; email: string; createdAt: Date; role: string }) {
@@ -94,9 +136,13 @@ export const resolvers = {
       const u = await prisma.user.findUnique({ where: { id: ctx.userId } });
       return u ? toUser(u) : null;
     },
-    datasets: async (_: unknown, __: unknown, ctx: Context) => {
+    datasets: async (_: unknown, args: { offset?: number | null; limit?: number | null }, ctx: Context) => {
       const uid = needAuth(ctx);
-      const rows = await prisma.dataset.findMany({ where: { userId: uid }, orderBy: { createdAt: 'desc' } });
+      const offset = args.offset ?? 0;
+      const limit = args.limit ?? MAX_SAVED_DATASETS;
+      if (!Number.isInteger(offset) || offset < 0) badInput('offset must be 0 or more');
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SAVED_DATASETS) badInput(`limit must be 1 to ${MAX_SAVED_DATASETS}`);
+      const rows = await prisma.dataset.findMany({ where: { userId: uid }, orderBy: NEWEST_FIRST, skip: offset, take: limit });
       return rows.map((d: { createdAt: Date }) => ({ ...d, createdAt: d.createdAt.toISOString() }));
     },
     jobs: async (_: unknown, __: unknown, ctx: Context) => {
@@ -192,36 +238,42 @@ export const resolvers = {
       return true;
     },
     createDataset: async (_: unknown, args: { name: string; dataJson: string }, ctx: Context) => {
-      const uid = needAuth(ctx);
-      JSON.parse(args.dataJson);
-      const d = await prisma.dataset.create({ data: { userId: uid, name: args.name, dataJson: args.dataJson } });
+      const uid = mathUser(ctx);
+      const name = args.name.trim();
+      if (!name || name.length > MAX_DATASET_NAME_LENGTH) badInput(`Dataset names are 1 to ${MAX_DATASET_NAME_LENGTH} characters`);
+      if (Buffer.byteLength(args.dataJson) > MAX_DATASET_JSON_BYTES) badInput(`Datasets can be at most ${MAX_DATASET_JSON_BYTES / 1024} KB`);
+      try { JSON.parse(args.dataJson); } catch { badInput('Dataset data must be JSON'); }
+      const d = await prisma.$transaction(async db => {
+        if (await db.dataset.count({ where: { userId: uid } }) >= MAX_SAVED_DATASETS) {
+          badInput(`You can keep ${MAX_SAVED_DATASETS} saved datasets. Delete one to save another.`);
+        }
+        return db.dataset.create({ data: { userId: uid, name, dataJson: args.dataJson } });
+      });
       return { ...d, createdAt: d.createdAt.toISOString() };
     },
-    runRegression: async (_: unknown, args: { x: number[]; y: number[] }, ctx: Context) => {
+    deleteDataset: async (_: unknown, args: { id: string }, ctx: Context) => {
       const uid = needAuth(ctx);
+      return (await prisma.dataset.deleteMany({ where: { id: args.id, userId: uid } })).count > 0;
+    },
+    runRegression: async (_: unknown, args: { x: number[]; y: number[] }, ctx: Context) => {
+      const uid = mathUser(ctx, { values: args.x });
       if (args.x.length !== args.y.length || args.x.length < 2) throw new GraphQLError('x and y min length 2, equal');
       const out = await linearRegression(args.x, args.y);
-      await prisma.analysisJob.create({
-        data: { userId: uid, type: 'REGRESSION', inputJson: JSON.stringify(args), outputJson: JSON.stringify(out) },
-      });
+      await recordJob(uid, 'REGRESSION', args, out);
       return out;
     },
     runStats: async (_: unknown, args: { values: number[] }, ctx: Context) => {
-      const uid = needAuth(ctx);
+      const uid = mathUser(ctx, { values: args.values });
       if (args.values.length === 0) throw new GraphQLError('values required');
       const out = await descriptiveStats(args.values);
-      await prisma.analysisJob.create({
-        data: { userId: uid, type: 'STATS', inputJson: JSON.stringify(args), outputJson: JSON.stringify(out) },
-      });
+      await recordJob(uid, 'STATS', args, out);
       return out;
     },
     runMarkov: async (_: unknown, args: { sequence: string[] }, ctx: Context) => {
-      const uid = needAuth(ctx);
+      const uid = mathUser(ctx, { sequence: args.sequence });
       if (args.sequence.length < 2) throw new GraphQLError('sequence min 2');
       const out = markovChain(args.sequence);
-      await prisma.analysisJob.create({
-        data: { userId: uid, type: 'MARKOV', inputJson: JSON.stringify(args), outputJson: JSON.stringify(out) },
-      });
+      await recordJob(uid, 'MARKOV', args, out);
       return { states: out.states, matrix: out.matrix, nextFromLast: JSON.stringify(out.nextFromLast) };
     },
     seedDemoData: async (_: unknown, __: unknown, ctx: Context) => {

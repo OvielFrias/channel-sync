@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -238,7 +238,7 @@ function signedCallback(params: Record<string, string>, secret: string): URLSear
 
 function webhook(
   base: string, shop: string, topic: string, body: string,
-  secret = 'platform-client-secret', hmac?: string,
+  secret = 'platform-client-secret', hmac?: string, webhookId: string | null = randomUUID(),
 ) {
   return realFetch(`${base}/shopify/webhooks`, {
     method: 'POST',
@@ -247,6 +247,7 @@ function webhook(
       'x-shopify-shop-domain': shop,
       'x-shopify-topic': topic,
       'x-shopify-hmac-sha256': hmac ?? createHmac('sha256', secret).update(body).digest('base64'),
+      ...(webhookId === null ? {} : { 'x-shopify-webhook-id': webhookId }),
     },
     body,
   });
@@ -522,6 +523,41 @@ test('OAuth callback keeps plain-text responses without a frontend URL', async (
   });
 });
 
+test('connecting a store of another organization is refused before Shopify is asked about it', async () => {
+  const shop = 'pending-erasure.myshopify.com';
+  await withEnv({ ...setPlatformApp(), SHOPIFY_OAUTH_PUBLIC_URL: 'https://oauth.example.test' }, async () => {
+    noErrors(await connectStore('operator-a', { clientId: 'client-a', shop, sourceTimezone: 'UTC' }));
+    const integration = await prisma.integration.findUniqueOrThrow({ where: { platform_sourceAccountId: { platform: 'shopify', sourceAccountId: shop } } });
+    await prisma.shopifyCredential.update({ where: { integrationId: integration.id }, data: { encryptedAccessToken: encryptSecret('token'), erasurePendingAt: new Date() } });
+    let shopifyCalls = 0;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('.myshopify.com/')) { shopifyCalls++; return new Response('', { status: 503 }); }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      // Another organization's owner, and a non-manager, are refused without a call to the store.
+      for (const [user, clientId] of [['owner-b', 'client-b'], ['owner-a', 'client-a']]) {
+        const result = await connectStore(user, { clientId, shop, sourceTimezone: 'UTC' });
+        assert.equal(result.errors?.[0]?.extensions?.code, 'FORBIDDEN', user);
+      }
+      assert.equal(shopifyCalls, 0);
+      // Saving the same app (here, the platform app again) does not replace the token: no call, nothing changes.
+      noErrors(await connectStore('operator-a', { clientId: 'client-a', shop, sourceTimezone: 'Europe/Paris' }));
+      assert.equal(shopifyCalls, 0);
+      const kept = await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId: integration.id } });
+      assert.ok(kept.encryptedAccessToken);
+      assert.ok(kept.erasurePendingAt);
+      // The store's own manager changing the app reaches the check; Shopify does not answer, so nothing changes.
+      const unconfirmed = await connectStore('operator-a', { clientId: 'client-a', shop, sourceTimezone: 'UTC', appClientId: 'new-app', appClientSecret: 'shpss_new' });
+      assert.match(unconfirmed.errors?.[0]?.message ?? '', /could not confirm/);
+      assert.equal(shopifyCalls, 1);
+      assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId: integration.id } })).erasurePendingAt);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
 test('webhooks verify HMAC and apply uninstall and compliance topics', async () => {
   const shop = 'webhook-store.myshopify.com';
   await withEnv({ ...setPlatformApp(), SHOPIFY_OAUTH_PUBLIC_URL: 'https://oauth.example.test' }, async () => {
@@ -535,12 +571,21 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
       data: { encryptedAccessToken: encryptSecret('token'), grantedScopes: SHOPIFY_SCOPES },
     });
 
+    // An uninstall clears the token only once Shopify rejects it; this store's Shopify answers 401.
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+      String(input).includes('.myshopify.com/') ? new Response('', { status: 401 }) : realFetch(input, init)) as typeof fetch;
+    after(() => { globalThis.fetch = realFetch; });
     await withOAuthServer(async base => {
       const invalid = await webhook(base, shop, 'app/uninstalled', '{}', 'platform-client-secret', 'bad-signature');
       assert.equal(invalid.status, 401);
 
       const unknown = await webhook(base, 'unknown-hook.myshopify.com', 'app/uninstalled', '{}', 'platform-client-secret', 'bad-signature');
       assert.equal(unknown.status, 200);
+      // Privacy webhooks for stores never connected here are still verified with the platform secret.
+      const forged = await webhook(base, 'unknown-hook.myshopify.com', 'shop/redact', '{}', 'platform-client-secret', 'bad-signature');
+      assert.equal(forged.status, 401);
+      const genuine = await webhook(base, 'unknown-hook.myshopify.com', 'shop/redact', '{}', 'platform-client-secret');
+      assert.equal(genuine.status, 200);
 
       await setToken();
       assert.equal((await webhook(base, shop, 'customers/data_request', '{"customer":{}}')).status, 200);
@@ -553,19 +598,57 @@ test('webhooks verify HMAC and apply uninstall and compliance topics', async () 
         attributionKey: 'none', periodStart: new Date('2026-10-01T00:00:00Z'), periodEnd: new Date('2026-10-02T00:00:00Z'),
         valueScaled: 3n, scale: 0, unit: 'count', isMock: false, currency: '',
       } });
-      assert.equal((await webhook(base, shop, 'shop/redact', '{"shop_id":1}')).status, 200);
+      await prisma.integration.update({ where: { id: integration.id }, data: { enabled: false } });
+      const customerPayload = (domain: string) => JSON.stringify({ shop_domain: domain, customer: { id: 456 }, orders_to_redact: [] });
+      const wrongShop = 'other-store.myshopify.com';
+      assert.equal((await webhook(base, shop, 'customers/redact', customerPayload(wrongShop))).status, 200);
+      assert.equal((await webhook(base, shop, 'customers/redact', customerPayload(shop), 'platform-client-secret', 'bad-signature')).status, 401);
+      assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId: integration.id } }), 0);
+      assert.equal((await webhook(base, shop, 'customers/redact', customerPayload(shop))).status, 200);
+      assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId: integration.id } }), 1);
+
+      assert.equal((await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: wrongShop }))).status, 200);
+      // A signed customer request re-sent under the shop/redact topic header is not a shop erasure.
+      assert.equal((await webhook(base, shop, 'shop/redact', customerPayload(shop))).status, 200);
+      assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
+      for (const webhookId of [null, '  ', 'x'.repeat(129), 'not valid']) {
+        const refused = await webhook(base, shop, 'customers/redact', customerPayload(shop), undefined, undefined, webhookId);
+        assert.equal(refused.status, 400);
+      }
+      // A signed erasure without Shopify's delivery id is refused, not acknowledged, and changes nothing.
+      for (const webhookId of [null, '  ']) {
+        const refused = await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: shop }), undefined, undefined, webhookId);
+        assert.equal(refused.status, 400);
+        assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
+        assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } })).encryptedAccessToken);
+      }
+      assert.equal((await webhook(base, shop, 'shop/redact', JSON.stringify({ shop_domain: shop }))).status, 200);
+      // The store still has a token, so the erasure waits for Shopify to confirm it revoked (401 here).
+      assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 1);
+      const { reconcileUninstalls } = await import('../src/services/shopify-oauth.js');
+      await reconcileUninstalls();
       credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } });
       assert.equal(credential.encryptedAccessToken, null);
       assert.equal(credential.grantedScopes, null);
       assert.equal(await prisma.metric.count({ where: { integrationId: integration.id } }), 0);
+      assert.equal(await prisma.shopifyRedactedCustomer.count({ where: { integrationId: integration.id } }), 0);
 
+      await prisma.integration.update({ where: { id: integration.id }, data: { enabled: true } });
       await setToken();
-      assert.equal((await webhook(base, shop, 'app/uninstalled', '{}')).status, 200);
+      assert.equal((await webhook(base, shop, 'some/unknown-topic', 'not JSON')).status, 200);
+      assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } })).encryptedAccessToken);
+      // The uninstall must name this store in its signed body; a privacy body or another store's is ignored.
+      for (const body of ['{}', JSON.stringify({ myshopify_domain: 'other-store.myshopify.com' }), JSON.stringify({ shop_domain: shop, myshopify_domain: shop })]) {
+        assert.equal((await webhook(base, shop, 'app/uninstalled', body)).status, 200);
+      }
+      assert.ok((await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } })).encryptedAccessToken);
+      assert.equal((await webhook(base, shop, 'app/uninstalled', JSON.stringify({ id: 1, myshopify_domain: shop }))).status, 200);
+      // (This store has no recorded Shopify shop id, so its signed domain identifies it.) The delivery is
+      // acknowledged first; the token is cleared once Shopify confirms it was revoked.
+      await reconcileUninstalls();
       credential = await prisma.shopifyCredential.findUniqueOrThrow({ where: { id: credentialId } });
       assert.equal(credential.encryptedAccessToken, null);
       assert.equal(credential.grantedScopes, null);
-
-      assert.equal((await webhook(base, shop, 'some/unknown-topic', '{}')).status, 200);
 
       const tooLarge = await webhook(base, shop, 'app/uninstalled', 'x'.repeat(1024 * 1024 + 1));
       assert.equal(tooLarge.status, 413);

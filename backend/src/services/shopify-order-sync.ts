@@ -18,7 +18,7 @@ const LINES = `nodes { ${LINE_FIELDS} } ${PAGE_INFO}`;
 const INSTALLATION_QUERY = `#graphql
   query OrderSyncInstallation {
     currentAppInstallation { accessScopes { handle } }
-    shop { createdAt currencyCode }
+    shop { id createdAt currencyCode }
   }`;
 
 const ORDERS_QUERY = `#graphql
@@ -182,9 +182,16 @@ async function storeOrder(
       where, include: { lines: { select: { shopifyId: true, variantId: true, productId: true, unitCost: true } } },
     });
     if (existing && existing.shopifyUpdatedAt > shopifyUpdatedAt) return;
-    const customerId = existing?.customerRedacted ? null : order.customer?.id ?? null;
+    const customerId = order.customer?.id ?? null;
+    // A customers/redact webhook names the customer, the orders, or both; either keeps the customer off this order.
+    const customerRedacted = existing?.customerRedacted
+      || !!await db.shopifyRedactedOrder.findUnique({ where: { integrationId_orderId: { integrationId, orderId: order.id } } })
+      || (customerId !== null && !!await db.shopifyRedactedCustomer.findUnique({
+        where: { integrationId_customerId: { integrationId, customerId } },
+      }));
+    const data = { ...orderData, customerId: customerRedacted ? null : customerId, customerRedacted };
     const saved = await db.shopifyOrder.upsert({
-      where, create: { integrationId, shopifyId: order.id, ...orderData, customerId }, update: { ...orderData, customerId },
+      where, create: { integrationId, shopifyId: order.id, ...data }, update: data,
     });
     const orderId = saved.id;
     const previousLines = new Map(existing?.lines.map(line => [line.shopifyId, line]));
@@ -260,14 +267,19 @@ async function connectedInstallation(db: Prisma.TransactionClient, integrationId
 
 export async function syncShopifyOrderHistory(integrationId: string, now = new Date()) {
   const credential = await prisma.shopifyCredential.findUniqueOrThrow({
-    where: { integrationId }, select: { encryptedAccessToken: true, grantedScopes: true },
+    where: { integrationId }, select: { encryptedAccessToken: true, grantedScopes: true, shopifyShopId: true },
   });
   const token = credential.encryptedAccessToken;
   if (!token) throw new Error('Shopify store is not connected');
   const { currentAppInstallation, shop } = await shopifyGraphql<{
     currentAppInstallation: { accessScopes: Array<{ handle: string }> };
-    shop: { createdAt: string; currencyCode: string };
+    shop: { id?: string; createdAt: string; currencyCode: string };
   }>(integrationId, INSTALLATION_QUERY, {}, undefined, REQUEST_OPTIONS);
+  // Stores connected before the shop id was recorded at install get it here; it binds uninstall webhooks.
+  const shopId = /^gid:\/\/shopify\/Shop\/([1-9]\d{0,19})$/.exec(shop.id ?? '')?.[1];
+  if (shopId && !credential.shopifyShopId) {
+    await prisma.shopifyCredential.updateMany({ where: { integrationId, encryptedAccessToken: token, shopifyShopId: null }, data: { shopifyShopId: shopId } });
+  }
   const scopes = currentAppInstallation.accessScopes.map(scope => scope.handle).join(',');
   const readAllOrdersGranted = hasShopifyAllOrders(scopes);
   if (readAllOrdersGranted !== hasShopifyAllOrders(credential.grantedScopes)) {

@@ -48,9 +48,10 @@ export function inventoryConnectionVersion(integration: {
   shopifyCredential: { id: string; updatedAt: Date; encryptedAccessToken: string | null } | null;
 }) {
   const credential = integration.shopifyCredential;
+  // The installation's identity only: an unrelated write (an order sync setting the currency or shop id)
+  // keeps it. Disabling, re-enabling and every token change invalidate scans explicitly as well.
   return createHash('sha256').update(JSON.stringify([
-    integration.clientId, integration.sourceAccountId, integration.updatedAt,
-    credential?.id, credential?.updatedAt, credential?.encryptedAccessToken,
+    integration.clientId, integration.sourceAccountId, credential?.id, credential?.encryptedAccessToken,
   ])).digest('base64url');
 }
 

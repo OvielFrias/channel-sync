@@ -69,6 +69,16 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   clientEmailInsights: ['EmailInsights', args => demoEmailInsights(args.clientId, args.metric ?? undefined)],
   clientShopifyProducts: ['ShopifyProduct', args => demoShopifyProducts(args.clientId)],
   emailActivityContent: ['String', args => demoEmailContent(args.activityId)],
+  // Sample only: presentation mode shows no data request alerts, so nothing offers this download.
+  // Sample only: the open-requests list is hidden while presenting, like the download.
+  openShopifyDataRequests: ['ShopifyDataRequestPage', () => ({ total: 1, items: demoClients.slice(0, 1).map(client => ({
+    requestKey: `${client.id}-shopify:1001`, clientId: client.id, clientName: client.name, receivedAt: `${today()}T00:00:00.000Z`,
+    dueAt: new Date(Date.parse(`${today()}T00:00:00Z`) + 30 * 86_400_000).toISOString(), exportedAt: null, customerUnidentified: false,
+  })) })],
+  shopifyDataRequestDownload: ['ShopifyDataRequestDownload', args => ({
+    file: JSON.stringify({ requestId: String(args.requestKey).split(':').pop(), customerId: null, orders: [], exportRevision: 'demo' }),
+    exportRevision: 'demo', ordersToReview: ['gid://shopify/Order/1002'],
+  })],
   shopifySetup: ['ShopifySetup', () => demoShopifySetup],
   metrics: ['Metric', args => demoMetrics(args)],
   organizations: ['Organization', () => demoOrganizations],
