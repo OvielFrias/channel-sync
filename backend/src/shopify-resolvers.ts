@@ -102,26 +102,31 @@ export const shopifyQueries = {
   // Live stock per variant straight from Shopify, never stored. Same access rule as shopifyOrders.
   shopifyInventory: async (_: unknown, args: InventoryViewOptions & { integrationId: string; first?: number; after?: string }, ctx: Context) => {
     const user = await actor(ctx);
-    const integration = await prisma.integration.findFirst({
+    const readIntegration = () => prisma.integration.findFirst({
       where: { id: args.integrationId, platform: 'shopify', enabled: true, client: clientScope(user) },
       select: {
         id: true, clientId: true, sourceAccountId: true, updatedAt: true,
-        client: { select: { id: true, reportingTimezone: true } },
+        client: { select: { id: true, reportingTimezone: true, organizationId: true } },
         shopifyCredential: { select: { id: true, updatedAt: true, encryptedAccessToken: true } },
       },
     });
+    const integration = await readIntegration();
     if (!integration) return forbidden();
+    const connection = inventoryConnectionVersion(integration);
     const first = boundedInt(args.first ?? 50, 'first', 50);
     const wholeStore = usesInventoryScan(args);
     if (wholeStore && !integration.shopifyCredential?.encryptedAccessToken) {
       throw new Error('Shopify store is not connected yet: finish the app install first');
     }
     const page = wholeStore
-      ? await readInventoryView(
-        integration.id, inventoryConnectionVersion(integration),
-        integration.client, args, first, inventoryCursor(args.after),
-      )
+      ? await readInventoryView(integration.id, connection, integration.client, args, first, inventoryCursor(args.after))
       : await fetchInventoryPage(integration.id, { first, after: args.after });
+    // The store may have been disconnected, erased or given a new app (or the caller lost access) while
+    // Shopify was read: inventory of that installation is not returned then.
+    const now = await readIntegration();
+    if (!now || inventoryConnectionVersion(now) !== connection) {
+      throw new Error('Shopify connection changed during the inventory scan. Reload inventory to try again.');
+    }
     if (!ctx.mcp) return page;
     return { ...page, items: page.items.map(item => ({
       ...item, productTitle: stripInvisible(item.productTitle), variantTitle: stripInvisible(item.variantTitle),

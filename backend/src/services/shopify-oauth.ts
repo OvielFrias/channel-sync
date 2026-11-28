@@ -512,9 +512,10 @@ type Db = Prisma.TransactionClient;
 
 /**
  * Stored orders of this integration for a customer and/or a list of order IDs, leaving out redacted
- * orders. With `ownedBy`, an order named by ID that is stored under a different customer, or under
- * any customer when the request names none, is left out and counted in `conflicts`, so a data
- * request never returns another customer's order.
+ * orders. With `ownedBy`, an order named by ID is kept only when it is stored under exactly this
+ * customer: one under a different customer is counted in `conflicts`, and one stored without a
+ * customer is left out too (shopifyDataRequestReview lists it for a manager), so a data request never
+ * returns an order that may be someone else's.
  */
 async function matchingOrders(db: Db, integrationId: string, customerId: string | null, orderIds: string[], ownedBy = false) {
   const found = new Map<string, { id: string; shopifyId: string }>();
@@ -528,8 +529,8 @@ async function matchingOrders(db: Db, integrationId: string, customerId: string 
     for (const order of await db.shopifyOrder.findMany({
       where: { integrationId, shopifyId: { in: batch }, customerRedacted: false }, select: { id: true, shopifyId: true, customerId: true },
     })) {
-      if (ownedBy && order.customerId !== null && order.customerId !== customerId) {
-        if (!found.has(order.id)) conflicts++;
+      if (ownedBy && (customerId === null || order.customerId !== customerId)) {
+        if (!found.has(order.id) && order.customerId !== null) conflicts++;
         continue;
       }
       found.set(order.id, { id: order.id, shopifyId: order.shopifyId });
@@ -607,12 +608,12 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       const deliveryId = shopifyDeliveryId(webhookId);
       if (!deliveryId) {
         console.warn('Ignoring a Shopify shop/redact delivery without a valid webhook id');
-        return { erased: 0, deferred: false };
+        return { erased: 0, deferred: false, applied: false };
       }
       // Keyed by the store's domain, not the integration, so the record outlives removing and reconnecting the store.
       if (!await recordReceipt(db, shop, 'delivery', deliveryId, topic)) {
         console.warn('Ignoring a repeated Shopify shop/redact delivery');
-        return { erased: 0, deferred: false };
+        return { erased: 0, deferred: false, applied: false };
       }
       // The delivery id is not signed, so it alone cannot tell a stale erasure of an earlier installation
       // from one for the store as it is now. Shopify erases after an uninstall, which revokes the token:
@@ -621,14 +622,14 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       const credential = await db.shopifyCredential.findUnique({ where: { integrationId: integration.id }, select: { encryptedAccessToken: true } });
       if (credential?.encryptedAccessToken) {
         await db.shopifyCredential.update({ where: { integrationId: integration.id }, data: { erasurePendingAt: new Date() } });
-        return { erased: 0, deferred: true };
+        return { erased: 0, deferred: true, applied: false };
       }
-      return { erased: await eraseShop(db, integration.id, integration.client.id), deferred: false };
+      return { erased: await eraseShop(db, integration.id, integration.client.id), deferred: false, applied: true };
     });
     // Started once the marker is committed, so the check always sees it.
     if (outcome.deferred) scheduleUninstallChecks();
-    // An erasure cleared the token: scans of the old installation stop and their results are dropped.
-    else invalidateInventoryScans(integration.id);
+    // Only an erasure that was applied (and committed) stops scans; an ignored retry leaves a new installation's alone.
+    if (outcome.applied) invalidateInventoryScans(integration.id);
     return outcome.erased;
   }
 
@@ -664,11 +665,8 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       for (const batch of batches(orders.map(order => order.id))) {
         await db.shopifyOrder.updateMany({ where: { id: { in: batch } }, data: { customerId: null, customerRedacted: true } });
       }
-      // A file downloaded before this redaction may hold what it removed: open requests need a fresh
-      // export before they can be marked sent (markShopifyDataRequestSent requires exportedAt).
-      if (orders.length) {
-        await db.shopifyDataRequest.updateMany({ where: { integrationId: integration.id, sentAt: null, exportedAt: { not: null } }, data: { exportedAt: null, exportRevision: null } });
-      }
+      // A file downloaded before this redaction that held what it removed no longer matches the data,
+      // so markShopifyDataRequestSent refuses it; files of other requests stay valid.
       // Recorded data requests keep no trace of the customer or these orders.
       const redactedOrders = new Set([...orderIds, ...orders.map(order => order.shopifyId)]);
       const requests = await db.shopifyDataRequest.findMany({ where: { integrationId: integration.id } });
@@ -895,6 +893,9 @@ type StoredDataRequest = {
 
 const exportJson = (value: unknown, space?: number) =>
   JSON.stringify(value, (_, each) => typeof each === 'bigint' ? each.toString() : each, space);
+const compareText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+/** Rows sorted by their whole content, an order that does not depend on how they were stored. */
+const canonical = <T>(rows: T[]) => rows.map(row => [exportJson(row), row] as const).sort((a, b) => compareText(a[0], b[0])).map(([, row]) => row);
 
 /**
  * The file for one data request as stored now, and its revision: the same content gives the same
@@ -941,11 +942,15 @@ async function dataRequestFile(db: Db, request: StoredDataRequest, shop: string)
         select: { sourceKey: true, valueScaled: true, scale: true, currency: true },
       })) refundAmounts.set(metric.sourceKey, { value: decimalString(metric.valueScaled, metric.scale), currency: metric.currency });
     }
+    // Every array in a stable order, so the same stored records always give the same file and revision.
     const withTotals = orders.map(order => ({
       ...order,
-      totals: totals.get('order:' + order.shopifyId.split('/').pop()) ?? [],
-      refunds: order.refunds.map(refund => ({ ...refund, amount: refundAmounts.get('refund:' + refund.shopifyId.split('/').pop()) ?? null })),
-    }));
+      lines: canonical(order.lines),
+      totals: canonical(totals.get('order:' + order.shopifyId.split('/').pop()) ?? []),
+      refunds: [...order.refunds].sort((a, b) => compareText(a.shopifyId, b.shopifyId)).map(refund => ({
+        ...refund, lines: canonical(refund.lines), amount: refundAmounts.get('refund:' + refund.shopifyId.split('/').pop()) ?? null,
+      })),
+    })).sort((a, b) => compareText(a.processedAt.toISOString(), b.processedAt.toISOString()) || compareText(a.shopifyId, b.shopifyId));
     const content = {
       shop, requestId, receivedAt: request.createdAt.toISOString(), customerId: request.customerId,
       note: 'Shopify order data stored by ChannelSync for this request. ChannelSync does not store customer names, emails or addresses.',
@@ -979,8 +984,8 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
 }
 
 /**
- * Requested orders ChannelSync holds totals for but no order details (their history sync failed), so
- * it cannot confirm they belong to the customer. For the manager only: they are not in the file, since
+ * Requested orders ChannelSync cannot confirm belong to the customer: held only as totals (their history
+ * sync failed), or stored without a customer. For the manager only: they are not in the file, since
  * forwarding their IDs would confirm ChannelSync holds data for orders that may be someone else's.
  */
 export async function shopifyDataRequestReview(integrationId: string, requestId: string): Promise<string[]> {
@@ -989,16 +994,19 @@ export async function shopifyDataRequestReview(integrationId: string, requestId:
     if (!request?.customerId) return [];
     const needsReview: string[] = [];
     for (const batch of batches(JSON.parse(request.requestedOrderIds) as string[])) {
+      const rows = await db.shopifyOrder.findMany({ where: { integrationId, shopifyId: { in: batch } }, select: { shopifyId: true, customerId: true, customerRedacted: true } });
       const stored = new Set([
-        ...(await db.shopifyOrder.findMany({ where: { integrationId, shopifyId: { in: batch } }, select: { shopifyId: true } })).map(row => row.shopifyId),
+        ...rows.map(row => row.shopifyId),
         ...(await db.shopifyRedactedOrder.findMany({ where: { integrationId, orderId: { in: batch } }, select: { orderId: true } })).map(row => row.orderId),
       ]);
+      // Stored without a customer (and not redacted): ChannelSync cannot tell whose order it is.
+      const customerless = new Set(rows.filter(row => row.customerId === null && !row.customerRedacted).map(row => row.shopifyId));
       const missing = batch.filter(orderId => !stored.has(orderId));
       const withMetrics = new Set((await db.metric.findMany({
         where: { integrationId, isMock: false, sourceKey: { in: missing.map(orderId => 'order:' + orderId.split('/').pop()) } },
         select: { sourceKey: true }, distinct: ['sourceKey'],
       })).map(metric => metric.sourceKey));
-      needsReview.push(...missing.filter(orderId => withMetrics.has('order:' + orderId.split('/').pop())));
+      needsReview.push(...batch.filter(orderId => customerless.has(orderId) || (missing.includes(orderId) && withMetrics.has('order:' + orderId.split('/').pop()))));
     }
     return needsReview;
   });
