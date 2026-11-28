@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, useEffect } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { RUN_STATS, RUN_REGRESSION, RUN_MARKOV, GET_DATASETS, CREATE_DATASET, DELETE_DATASET, GET_JOBS } from '../../lib/graphql';
 import type { StatsResult, RegressionResult, MarkovResult, Dataset, AnalysisJob } from '../../types';
@@ -30,8 +30,8 @@ function parseNumbers(str: string): number[] {
 
 type LabTab = 'regression' | 'statistics' | 'markov';
 
-// The server's page limit for saved datasets.
-const DATASET_PAGE = 100;
+// Saved datasets shown per page; one more is asked for, to know whether an older page exists.
+const DATASET_PAGE = 50;
 
 export function MathLabView() {
   // Calculations are mutations, which presentation mode blocks.
@@ -60,11 +60,17 @@ export function MathLabView() {
   // Saved datasets a page at a time, newest first (accounts from before the limit can hold more than a page).
   const [datasetOffset, setDatasetOffset] = useState(0);
   const { data: dsData, refetch: refetchDatasets } = useQuery<{ datasets: Dataset[] }>(GET_DATASETS, {
-    variables: { offset: datasetOffset, limit: DATASET_PAGE },
+    variables: { offset: datasetOffset, limit: DATASET_PAGE + 1 },
   });
   const { data: jobsData, refetch: refetchJobs } = useQuery<{ jobs: AnalysisJob[] }>(GET_JOBS);
 
-  const datasets = dsData?.datasets ?? [];
+  const datasetPage = dsData?.datasets ?? [];
+  const datasets = datasetPage.slice(0, DATASET_PAGE);
+  const olderDatasets = datasetPage.length > DATASET_PAGE;
+  // A page emptied by deleting its last dataset steps back to the newer page.
+  useEffect(() => {
+    if (dsData && datasetPage.length === 0 && datasetOffset > 0) setDatasetOffset(Math.max(0, datasetOffset - DATASET_PAGE));
+  }, [dsData, datasetPage.length, datasetOffset]);
   const jobs = jobsData?.jobs ?? [];
 
   const handleStats = async () => {
@@ -230,7 +236,7 @@ export function MathLabView() {
                 ))}
               </div>
             )}
-            {(datasetOffset > 0 || datasets.length === DATASET_PAGE) && (
+            {(datasetOffset > 0 || olderDatasets) && (
               <div className="mt-3 flex justify-between text-xs">
                 <button
                   type="button"
@@ -242,7 +248,7 @@ export function MathLabView() {
                 </button>
                 <button
                   type="button"
-                  disabled={datasets.length < DATASET_PAGE}
+                  disabled={!olderDatasets}
                   onClick={() => setDatasetOffset(datasetOffset + DATASET_PAGE)}
                   className="text-accent-blue underline-offset-4 hover:underline disabled:opacity-50"
                 >

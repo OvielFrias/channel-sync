@@ -1060,10 +1060,12 @@ async function reviewOrders(db: Db, request: StoredDataRequest): Promise<string[
       // Stored without a customer (and not redacted): ChannelSync cannot tell whose order it is.
       const customerless = new Set(rows.filter(row => row.customerId === null && !row.customerRedacted).map(row => row.shopifyId));
       const missing = batch.filter(orderId => !stored.has(orderId));
+      // Held as the order's own totals, or as a refund of it (a refund metric names its order).
+      const missingKeys = missing.map(orderId => 'order:' + orderId.split('/').pop());
       const withMetrics = new Set((await db.metric.findMany({
-        where: { integrationId, isMock: false, sourceKey: { in: missing.map(orderId => 'order:' + orderId.split('/').pop()) } },
-        select: { sourceKey: true }, distinct: ['sourceKey'],
-      })).map(metric => metric.sourceKey));
+        where: { integrationId, isMock: false, OR: [{ sourceKey: { in: missingKeys } }, { parentKey: { in: missingKeys } }] },
+        select: { sourceKey: true, parentKey: true },
+      })).map(metric => metric.sourceKey.startsWith('order:') ? metric.sourceKey : metric.parentKey ?? ''));
       needsReview.push(...batch.filter(orderId => customerless.has(orderId) || (missing.includes(orderId) && withMetrics.has('order:' + orderId.split('/').pop()))));
     }
     return needsReview;

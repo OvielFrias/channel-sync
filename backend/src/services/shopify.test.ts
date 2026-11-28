@@ -2543,6 +2543,13 @@ test('a refund amount stored before its refund details is in the export, by its 
   const exported = JSON.parse(await shopifyDataRequestExport(integrationId, '9802'));
   assert.deepEqual(exported.orders[0].refundAmountsWithoutDetails, [{ refundId: 'gid://shopify/Refund/9803', amount: { value: '4.5', currency: 'USD' } }]);
   assert.doesNotMatch(JSON.stringify(exported), /9804|"7"/);
+  // A request naming order 9899, held only as its refund (no order row, no order totals), is flagged
+  // for the manager, and the refund stays out of the file.
+  const { shopifyDataRequestDownload } = await import('./shopify-oauth.js');
+  await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 9800 }, orders_requested: [9899], data_request: { id: 9805 } })));
+  const flagged = (await shopifyDataRequestDownload(integrationId, '9805'))!;
+  assert.deepEqual(flagged.ordersToReview, ['gid://shopify/Order/9899']);
+  assert.doesNotMatch(flagged.file, /9899|9804/);
   // A refund name for anything but a Shopify refund is refused at import.
   await assert.rejects(importMetrics({ integrationId, platform: 'shopify', sourceAccountId: SHOP, isMock: false, shopifyToken: token, observations: [{
     metricKey: 'refund_amount', granularity: 'event', attributionKey: 'none', periodStart: '2026-11-19T05:00:00Z', sourceKey: 'refund:9805', value: '1', currency: 'USD', parentKey: 'customer:1',
