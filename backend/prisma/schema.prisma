@@ -380,6 +380,9 @@ model ShopifyDataRequest {
   exportedAt        DateTime?
   // A digest of the last downloaded export; marking sent must name it, so an older file cannot be.
   exportRevision    String?
+  // The manager's review list at that download (JSON order ids, a subset of requestedOrderIds). Marking
+  // sent is refused when an order has joined the list since; one leaving it changes nothing.
+  exportReviewIds   String?
   sentAt            DateTime?
   createdAt         DateTime    @default(now())
   integration       Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)

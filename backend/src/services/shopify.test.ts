@@ -2489,6 +2489,32 @@ test('a download whose access check fails inside the read releases and records n
   await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
 });
 
+test('an order joining the manager review list after a download keeps that download from closing the request', async () => {
+  const { applyShopifyWebhook, shopifyDataRequestDownload, markShopifyDataRequestSent, ShopifyDataRequestNotExportedError } = await import('./shopify-oauth.js');
+  const { importMetrics } = await import('./metric-import.js');
+  const { shopifyOrderBatch } = await import('./shopify-metric-mapping.js');
+  await cleanHistory();
+  await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
+  await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({
+    shop_domain: SHOP, customer: { id: 9700 }, orders_requested: [9701], data_request: { id: 9702 },
+  })));
+  const first = (await shopifyDataRequestDownload(integrationId, '9702'))!;
+  assert.deepEqual(first.ordersToReview, []);
+  // Only the order's totals sync: the file is unchanged, but the manager now has an order to check.
+  const token = (await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).encryptedAccessToken;
+  await importMetrics({ ...shopifyOrderBatch({ integrationId, sourceAccountId: SHOP, isMock: false }, [{
+    id: 'gid://shopify/Order/9701', createdAt: '2026-11-19T03:00:00Z', totalPrice: '12.00', totalDiscounts: '0', currency: 'USD',
+  } as never]), shopifyToken: token });
+  await assert.rejects(markShopifyDataRequestSent(integrationId, '9702', first.exportRevision), ShopifyDataRequestNotExportedError);
+  const second = (await shopifyDataRequestDownload(integrationId, '9702'))!;
+  assert.equal(second.file.replace(/"exportRevision": "[0-9a-f]+"/, ''), first.file.replace(/"exportRevision": "[0-9a-f]+"/, ''));
+  assert.deepEqual(second.ordersToReview, ['gid://shopify/Order/9701']);
+  assert.equal(await markShopifyDataRequestSent(integrationId, '9702', second.exportRevision), true);
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
+  await prisma.metric.deleteMany({ where: { integrationId } });
+});
+
 test('a data export includes the stored order totals', async () => {
   const { applyShopifyWebhook, shopifyDataRequestExport } = await import('./shopify-oauth.js');
   const { importMetrics } = await import('./metric-import.js');

@@ -694,7 +694,11 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
             where: { integrationId_requestId: { integrationId: integration.id, requestId: request.requestId } },
             // The download is kept: markShopifyDataRequestSent rebuilds the file and refuses it only if
             // its content changed (an order already left out of it changes nothing).
-            data: { customerId: customerMatches ? null : request.customerId, requestedOrderIds: JSON.stringify(kept) },
+            // The stored review list keeps no redacted order either.
+            data: {
+              customerId: customerMatches ? null : request.customerId, requestedOrderIds: JSON.stringify(kept),
+              ...(request.exportReviewIds ? { exportReviewIds: JSON.stringify((JSON.parse(request.exportReviewIds) as string[]).filter(orderId => kept.includes(orderId))) } : {}),
+            },
           });
         }
       }
@@ -913,7 +917,7 @@ const canonical = <T>(rows: T[]) => rows.map(row => [exportJson(row), row] as co
  * The file for one data request as stored now, and its revision: the same content gives the same
  * revision, and any change (a redaction, a sync that adds an order) gives another.
  */
-async function dataRequestFile(db: Db, request: StoredDataRequest, shop: string): Promise<{ content: object; revision: string }> {
+async function dataRequestFile(db: Db, request: StoredDataRequest, shop: string): Promise<{ content: object; revision: string; ordersToReview: string[] }> {
   const { integrationId, requestId } = request;
   {
     // Without a customer id (named by email only, or redacted since) no order can be attributed to the request.
@@ -974,7 +978,8 @@ async function dataRequestFile(db: Db, request: StoredDataRequest, shop: string)
       }),
       ...(matched.conflicts ? { ordersLeftOut: `${matched.conflicts} requested order(s) are stored under a different customer and are not included.` } : {}),
     };
-    return { content, revision: createHash('sha256').update(exportJson(content)).digest('hex').slice(0, 32) };
+    const ordersToReview = [...await reviewOrders(db, request)].sort();
+    return { content, ordersToReview, revision: createHash('sha256').update(exportJson(content)).digest('hex').slice(0, 32) };
   }
 }
 
@@ -1001,9 +1006,11 @@ export async function shopifyDataRequestDownload(integrationId: string, requestI
     if (!request) return null;
     // The store's domain as it is now, as markShopifyDataRequestSent reads it when it rebuilds the file.
     const { sourceAccountId: shop } = await db.integration.findUniqueOrThrow({ where: { id: integrationId }, select: { sourceAccountId: true } });
-    const { content, revision } = await dataRequestFile(db, request, shop);
-    const ordersToReview = await reviewOrders(db, request);
-    await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date(), exportRevision: revision } });
+    const { content, revision, ordersToReview } = await dataRequestFile(db, request, shop);
+    await db.shopifyDataRequest.update({
+      where: { integrationId_requestId: { integrationId, requestId } },
+      data: { exportedAt: new Date(), exportRevision: revision, exportReviewIds: JSON.stringify(ordersToReview) },
+    });
     return { file: exportJson({ ...content, exportRevision: revision }, 2), exportRevision: revision, ordersToReview };
   });
 }
@@ -1069,7 +1076,11 @@ export async function markShopifyDataRequestSent(integrationId: string, requestI
     const { sourceAccountId: shop } = await db.integration.findUniqueOrThrow({ where: { id: integrationId }, select: { sourceAccountId: true } });
     // Throwing rolls the transaction back, so nothing is written here: the stored revision stays, and
     // keeps being refused for as long as the data differs from what it was built from.
-    if ((await dataRequestFile(db, request, shop)).revision !== exportRevision) throw new ShopifyDataRequestNotExportedError();
+    const current = await dataRequestFile(db, request, shop);
+    if (current.revision !== exportRevision) throw new ShopifyDataRequestNotExportedError();
+    // An order that joined the manager's review list since that download is something new to check.
+    const reviewed = new Set(JSON.parse(request.exportReviewIds ?? '[]') as string[]);
+    if (current.ordersToReview.some(orderId => !reviewed.has(orderId))) throw new ShopifyDataRequestNotExportedError();
     const now = new Date();
     if (!request.sentAt) await db.shopifyDataRequest.update({ where: key, data: { sentAt: now } });
     await db.notification.updateMany({

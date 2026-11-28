@@ -97,12 +97,14 @@ async function stillLive(stores: LiveStore[], ctx: Context, clientId?: string) {
 
 export const shopifyQueries = {
   openShopifyDataRequests: async (_: unknown, args: { organizationId?: string; offset?: number; limit?: number }, ctx: Context) => {
-    const organization = await managedOrganization(ctx, args.organizationId);
     const offset = args.offset ?? 0;
     if (!Number.isInteger(offset) || offset < 0) badInput('offset must be 0 or more');
     const limit = boundedInt(args.limit ?? 50, 'limit', 200);
+    // The caller's management of the organization is checked in the same transaction as the reads.
+    const [total, rows] = await prisma.$transaction(async db => {
+    const organization = await managedOrganization(ctx, args.organizationId, db);
     const where = { sentAt: null, integration: { platform: 'shopify', client: { organizationId: organization.id } } };
-    const [total, rows] = await prisma.$transaction([prisma.shopifyDataRequest.count({ where }), prisma.shopifyDataRequest.findMany({
+    return Promise.all([db.shopifyDataRequest.count({ where }), db.shopifyDataRequest.findMany({
       where,
       orderBy: [{ createdAt: 'asc' }, { integrationId: 'asc' }, { requestId: 'asc' }],
       skip: offset,
@@ -112,6 +114,7 @@ export const shopifyQueries = {
         integration: { select: { client: { select: { id: true, name: true } } } },
       },
     })]);
+    });
     return { total, items: rows.map(row => ({
       requestKey: dataRequestKey(row.integrationId, row.requestId),
       clientId: row.integration.client.id,
