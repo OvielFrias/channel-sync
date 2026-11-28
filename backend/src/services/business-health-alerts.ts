@@ -1,6 +1,7 @@
 import { Prisma } from '../../generated/client.js';
 import { prisma } from '../prisma.js';
 import { refreshBusinessHealthSnapshot } from './client-business-health.js';
+import { clientDataRevision } from './client-data-revision.js';
 import type { StoreInventoryReads } from './shopify-inventory.js';
 
 export const BUSINESS_HEALTH_METRIC_TYPE = 'business_health';
@@ -98,7 +99,10 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
       const enabled = (type: RuleType) => client.stockAlertRules.find(rule => rule.type === type)?.enabled ?? true;
       const runwayEnabled = enabled('STOCK_RUNWAY');
       const roasEnabled = enabled('BREAK_EVEN_ROAS');
+      const revision = await clientDataRevision(prisma, client.id);
       const health = await refreshBusinessHealthSnapshot(client, now, options, options.comparisonRanges?.get(client.id));
+      // Source data was removed during the refresh: nothing it read is used.
+      if (!health) continue;
 
       if (health.hasShopify && !health.runwayAvailable) totals.failed++;
 
@@ -130,6 +134,11 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
           message: `Meta ROAS is ${new Prisma.Decimal(actual).toFixed(2)}× against a ${new Prisma.Decimal(target).toFixed(2)}× break-even ROAS${health.isEstimate ? ' (estimate)' : ''}.`,
         }] : [];
         await apply('break_even_roas', crossings);
+      }
+      // Source data removed while alerts were written (the removal deletes the alerts it finds): any
+      // opened from this run's read are removed too.
+      if (await clientDataRevision(prisma, client.id) !== revision) {
+        await prisma.notification.deleteMany({ where: { clientId: client.id, metricType: BUSINESS_HEALTH_METRIC_TYPE, createdAt: { gte: now } } });
       }
     } catch (error) {
       totals.failed++;

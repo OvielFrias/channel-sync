@@ -2342,9 +2342,38 @@ test('a shop erasure removes the client\'s Business Health snapshot', async () =
     runwayAvailable: true, comparisonAvailable: false, lowRunwayCount: 0, belowBreakEven: false, isEstimate: false,
     read: { runwayAvailable: true, stockRunway: [{ variantId: 'gid://shopify/ProductVariant/1', velocity30: 1, units30: 30, leadTimeDays: 0, quantity: 5 }] },
   } });
+  // Alerts derived from the store's stock and sales go with it; the client's data revision advances.
+  const { BUSINESS_HEALTH_METRIC_TYPE } = await import('./business-health-alerts.js');
+  const { STOCK_METRIC_TYPE } = await import('./stock-alerts.js');
+  const client = await prisma.client.findUniqueOrThrow({ where: { id: 'client-a' }, select: { organizationId: true, dataRevision: true } });
+  for (const metricType of [BUSINESS_HEALTH_METRIC_TYPE, STOCK_METRIC_TYPE]) {
+    await prisma.notification.create({ data: {
+      organizationId: client.organizationId, clientId: 'client-a', severity: 'WARNING', metricType, metricKey: 'k', title: 'Stock runs out: Tee', message: '2 days left', sourceAt: new Date(), dedupeKey: 'erase-' + metricType,
+    } as never });
+  }
   await confirmedErasure(SHOP, Buffer.from(JSON.stringify({ shop_id: 1, shop_domain: SHOP })));
   assert.equal(await prisma.businessHealthSnapshot.count({ where: { clientId: 'client-a' } }), 0);
+  assert.equal(await prisma.notification.count({ where: { clientId: 'client-a', metricType: { in: [BUSINESS_HEALTH_METRIC_TYPE, STOCK_METRIC_TYPE] } } }), 0);
+  assert.ok((await prisma.client.findUniqueOrThrow({ where: { id: 'client-a' } })).dataRevision > client.dataRevision);
   await cleanHistory();
+});
+
+test('deleting an integration removes the client Business Health snapshot', async () => {
+  const { BUSINESS_HEALTH_FORMULA_VERSION } = await import('./client-business-health.js');
+  const { deleteIntegrations } = await import('./integration-removal.js');
+  const integration = await prisma.integration.create({ data: {
+    clientId: 'client-a', platform: 'klaviyo', sourceAccountId: 'KLV_REMOVED', sourceTimezone: 'UTC', currency: 'USD',
+  } });
+  await prisma.businessHealthSnapshot.deleteMany({ where: { clientId: 'client-a' } });
+  await prisma.businessHealthSnapshot.create({ data: {
+    clientId: 'client-a', reportingTimezone: 'UTC', computedAt: new Date(), formulaVersion: BUSINESS_HEALTH_FORMULA_VERSION,
+    runwayAvailable: false, comparisonAvailable: false, lowRunwayCount: 0, belowBreakEven: false, isEstimate: false, read: {},
+  } });
+  const before = (await prisma.client.findUniqueOrThrow({ where: { id: 'client-a' } })).dataRevision;
+  const removed = await prisma.$transaction(db => deleteIntegrations(db, { id: integration.id }));
+  assert.deepEqual([removed.count, removed.clientIds], [1, ['client-a']]);
+  assert.equal(await prisma.businessHealthSnapshot.count({ where: { clientId: 'client-a' } }), 0);
+  assert.equal((await prisma.client.findUniqueOrThrow({ where: { id: 'client-a' } })).dataRevision, before + 1);
 });
 
 test('a shop erasure acknowledged for a removed store is not applied by a retry after it reconnects', async () => {

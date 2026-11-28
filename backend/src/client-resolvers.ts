@@ -6,6 +6,7 @@ import { hasShopifyAllOrders, installUrl as shopifyInstallUrl, requestsShopifyAl
 import { fetchBusinessHealthSignals, fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
 import { deleteIntegrations, revokeShopifyTokens } from './services/integration-removal.js';
 import { invalidateInventoryScans } from './services/shopify-inventory-scans.js';
+import { invalidateBusinessHealthReads } from './services/client-business-health.js';
 
 // Explicit projection: even admins never receive credential references.
 export const safeIntegration = {
@@ -326,9 +327,10 @@ export const clientMutations = {
     if (!await prisma.integration.findFirst({ where, select: { id: true } })) return forbidden();
     await revokeShopifyTokens(where);
     // The scope stays in the delete filter, so access lost meanwhile deletes nothing.
-    const { count, shopifyIds } = await prisma.$transaction(db => deleteIntegrations(db, where));
+    const { count, shopifyIds, clientIds } = await prisma.$transaction(db => deleteIntegrations(db, where));
     if (!count) return forbidden();
     shopifyIds.forEach(invalidateInventoryScans);
+    clientIds.forEach(invalidateBusinessHealthReads);
     return true;
   },
   // confirmName is a server-side guard against deleting the wrong client by accident.
@@ -341,6 +343,7 @@ export const clientMutations = {
     const shopifyIds = await prisma.$transaction(async db => {
       await managedClient(ctx, args.id, db);
       const { shopifyIds } = await deleteIntegrations(db, { clientId: args.id });
+      invalidateBusinessHealthReads(args.id);
       await db.clientNote.deleteMany({ where: { clientId: args.id } });
       await db.clientMembership.deleteMany({ where: { clientId: args.id } });
       await db.client.delete({ where: { id: args.id } });

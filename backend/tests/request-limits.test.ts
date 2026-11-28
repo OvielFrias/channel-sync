@@ -68,10 +68,16 @@ test('queries deeper than the limit are refused, the limit itself runs', async (
 
 test('a megabyte-sized root field is answered once per request, however it is aliased', async () => {
   assert.equal((await gql('{ datasets { id } }', {}, 'math-d')).body.errors, undefined);
+  assert.equal((await gql('{ datasets { id name dataJson } jobs { id inputJson outputJson } }', {}, 'math-d')).body.errors, undefined);
   for (const query of [
     '{ a: datasets { id } b: datasets { id } }',
     '{ datasets { id } ...More } fragment More on Query { again: datasets { id } }',
     '{ ... on Query { a: datasets { id } } ... on Query { b: datasets { id } } }',
+    // Repeated at depth: under one list, every alias is another copy of every row's JSON.
+    '{ datasets { a: dataJson b: dataJson } }',
+    '{ jobs { inputJson ...Job } } fragment Job on AnalysisJob { again: inputJson }',
+    '{ datasets { ...Data ...Data } } fragment Data on Dataset { dataJson }',
+    '{ jobs { id } more: jobs { outputJson } }',
   ]) {
     const refused = await gql(query, {}, 'math-d');
     assert.equal(refused.status, 400, query);

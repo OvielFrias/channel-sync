@@ -7,6 +7,7 @@ import { apiPublicUrl } from './public-url.js';
 import { startFirstSync } from '../sync-scheduler.js';
 import { invalidateInventoryScans } from './shopify-inventory-scans.js';
 import { invalidateBusinessHealthReads } from './client-business-health.js';
+import { clientDataRemoved } from './client-data-revision.js';
 
 /** After a store's token is cleared or its data erased: drop what was read from the old installation. */
 function dropStoreReads(integrationId: string, clientId: string) {
@@ -565,8 +566,8 @@ async function eraseShop(db: Db, integrationId: string, clientId: string): Promi
   await db.shopifyRedactedCustomer.deleteMany({ where: { integrationId: integration.id } });
   await db.shopifyRedactedOrder.deleteMany({ where: { integrationId: integration.id } });
   await db.shopifyDataRequest.deleteMany({ where: { integrationId: integration.id } });
-  // The client's Business Health snapshot holds this store's sales and stock runway.
-  await db.businessHealthSnapshot.deleteMany({ where: { clientId } });
+  // The client's Business Health snapshot and alerts hold this store's sales, products and stock.
+  await clientDataRemoved(db, [clientId]);
   invalidateBusinessHealthReads(clientId);
   // The marker holds no customer data. Until a verified reinstall clears it (completeInstall), late
   // or retried privacy deliveries for this store write nothing (shopErased).

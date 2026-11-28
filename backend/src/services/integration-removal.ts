@@ -2,6 +2,7 @@ import type { Prisma } from '../../generated/client.js';
 import { prisma } from '../prisma.js';
 import { decryptSecret } from './secret-box.js';
 import { dataRequestKey, isValidShopDomain, SHOPIFY_DATA_REQUEST_METRIC_TYPE } from './shopify-oauth.js';
+import { clientDataRemoved } from './client-data-revision.js';
 
 /**
  * Best effort: asks each matching Shopify store to drop ChannelSync's access token before
@@ -45,10 +46,13 @@ export async function deleteIntegrations(db: Prisma.TransactionClient, where: Pr
     } });
   }
   const shops = await db.integration.findMany({ where: { AND: [where, { platform: 'shopify' }] }, select: { id: true } });
+  // Business Health of the affected clients is built from these integrations' data.
+  const clientIds = (await db.integration.findMany({ where, select: { clientId: true } })).map(row => row.clientId);
+  await clientDataRemoved(db, clientIds);
   await db.metric.deleteMany({ where: { integration: where } });
   await db.shopifyCredential.deleteMany({ where: { integration: where } });
   await db.emailCredential.deleteMany({ where: { integration: where } });
   await db.emailActivity.deleteMany({ where: { integration: where } });
   const { count } = await db.integration.deleteMany({ where });
-  return { count, shopifyIds: shops.map(shop => shop.id) };
+  return { count, shopifyIds: shops.map(shop => shop.id), clientIds: [...new Set(clientIds)] };
 }

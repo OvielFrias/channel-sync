@@ -1,5 +1,7 @@
 import { Prisma } from '../../generated/client.js';
+import { GraphQLError } from 'graphql';
 import { prisma } from '../prisma.js';
+import { clientDataRevision } from './client-data-revision.js';
 import { decimalText } from '../shopify-resolvers.js';
 import { actualMetaRoas, breakEven, Decimal, fixedExpenses, stockRunway, type MetaMoney } from './business-health.js';
 import { addDays, localMidnightInstant, storeDate } from './shopify-daily.js';
@@ -246,7 +248,7 @@ export async function refreshBusinessHealthSnapshot(
 ) {
   return serializeBusinessHealthRead(client.id, async () => {
     const startedGeneration = generation(client.id);
-    const startedAt = new Date();
+    const startedRevision = await clientDataRevision(prisma, client.id);
     const { breakEvenInputs, ...health } = await fetchClientBusinessHealth(client, range, now, options);
     const defaultCac = await readBusinessHealthCac(client, health, defaultPaybackDays, now).catch(error => {
       console.error(`Business health CAC read failed for client ${client.id}:`, error);
@@ -260,20 +262,22 @@ export async function refreshBusinessHealthSnapshot(
       belowBreakEven: health.belowBreakEven, isEstimate: health.isEstimate,
       breakEvenInputs: breakEvenInputs ?? Prisma.DbNull,
     };
-    // Not stored when one of the client's stores was erased since this refresh started: what it read
-    // may include the erased data. Checked in the write's transaction, so an erasure commits either
-    // before it (and is seen) or after it (and deletes the snapshot).
-    if (generation(client.id) !== startedGeneration) return health;
-    await prisma.$transaction(async db => {
-      if (await db.shopifyCredential.count({ where: { integration: { clientId: client.id }, shopErasedAt: { gte: startedAt } } })) return;
+    // Neither stored nor returned when source data was removed since this refresh started (a shop
+    // erasure, a deleted integration): what it read may include that data. The revision is compared in
+    // the write's transaction, so a removal commits either before it (and is seen) or after it (and
+    // deletes the snapshot). null tells the caller (alerts) to use nothing from this run.
+    if (generation(client.id) !== startedGeneration) return null;
+    const written = await prisma.$transaction(async db => {
+      if (await clientDataRevision(db, client.id) !== startedRevision) return false;
       await db.businessHealthSnapshot.upsert({
         where: { clientId: client.id },
         create: { clientId: client.id, ...data },
         update: data,
       });
+      return true;
     });
     invalidateBusinessHealthReads(client.id);
-    return health;
+    return written ? health : null;
   });
 }
 
@@ -289,7 +293,20 @@ export async function readScheduledBusinessHealthSnapshot(client: HealthClient, 
   return { health: snapshot.read as HealthRead, computedAt: snapshot.computedAt };
 }
 
+/**
+ * Business Health for a range. Discarded and read again when the client's source data was removed while
+ * it was read, so a read that loaded data before a shop erasure is never returned after it.
+ */
 export async function readClientBusinessHealth(client: HealthClient, range: Range, now = new Date()): Promise<TabRead> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const revision = await clientDataRevision(prisma, client.id);
+    const health = await readClientBusinessHealthOnce(client, range, now);
+    if (await clientDataRevision(prisma, client.id) === revision) return health;
+  }
+  throw new GraphQLError('Business Health changed while it was read. Reload to try again.');
+}
+
+async function readClientBusinessHealthOnce(client: HealthClient, range: Range, now: Date): Promise<TabRead> {
   const scheduledRange = closedBusinessHealthRange(client, now, 30);
   if (range.from === scheduledRange.from && range.to === scheduledRange.to) {
     const snapshot = await readScheduledBusinessHealthSnapshot(client, now);

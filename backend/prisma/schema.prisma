@@ -220,6 +220,9 @@ model Client {
   name              String
   // Display preference only: source-day totals retain their source boundaries.
   reportingTimezone String
+  // Advanced whenever source data is removed (a shop erasure, an integration deleted), in the same
+  // transaction, so a Business Health read or write that began before it is never served or stored.
+  dataRevision      Int                @default(0)
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
   memberships       ClientMembership[]
