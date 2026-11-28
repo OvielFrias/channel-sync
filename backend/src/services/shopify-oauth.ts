@@ -874,16 +874,21 @@ async function shopErased(db: Db, integrationId: string): Promise<boolean> {
   return !!credential?.shopErasedAt;
 }
 
+type StoredDataRequest = {
+  integrationId: string; requestId: string; customerId: string | null; requestedOrderIds: string;
+  customerUnidentified: boolean; createdAt: Date;
+};
+
+const exportJson = (value: unknown, space?: number) =>
+  JSON.stringify(value, (_, each) => typeof each === 'bigint' ? each.toString() : each, space);
+
 /**
- * Everything ChannelSync stores for one data request, as the JSON a manager sends the store owner.
- * Built from what is stored now, so data redacted since the request is not included. Downloading
- * records exportedAt only; the request stays open until a manager marks it sent
- * (markShopifyDataRequestSent).
+ * The file for one data request as stored now, and its revision: the same content gives the same
+ * revision, and any change (a redaction, a sync that adds an order) gives another.
  */
-export async function shopifyDataRequestExport(integrationId: string, requestId: string, shop: string): Promise<string> {
-  return prisma.$transaction(async db => {
-    const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
-    if (!request) return '';
+async function dataRequestFile(db: Db, request: StoredDataRequest, shop: string): Promise<{ content: object; revision: string }> {
+  const { integrationId, requestId } = request;
+  {
     // Without a customer id (named by email only, or redacted since) no order can be attributed to the request.
     const matched = request.customerId
       ? await matchingOrders(db, integrationId, request.customerId, JSON.parse(request.requestedOrderIds) as string[], true)
@@ -922,22 +927,6 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
         select: { sourceKey: true, valueScaled: true, scale: true, currency: true },
       })) refundAmounts.set(metric.sourceKey, { value: decimalString(metric.valueScaled, metric.scale), currency: metric.currency });
     }
-    // A named order with no stored order row may still have metrics (its history sync failed). Its
-    // customer cannot be verified, so its totals are withheld and a manager reviews it.
-    const named = request.customerId ? JSON.parse(request.requestedOrderIds) as string[] : [];
-    const needsReview: string[] = [];
-    for (const batch of batches(named)) {
-      const stored = new Set([
-        ...(await db.shopifyOrder.findMany({ where: { integrationId, shopifyId: { in: batch } }, select: { shopifyId: true } })).map(row => row.shopifyId),
-        ...(await db.shopifyRedactedOrder.findMany({ where: { integrationId, orderId: { in: batch } }, select: { orderId: true } })).map(row => row.orderId),
-      ]);
-      const missing = batch.filter(orderId => !stored.has(orderId));
-      const withMetrics = new Set((await db.metric.findMany({
-        where: { integrationId, isMock: false, sourceKey: { in: missing.map(orderId => 'order:' + orderId.split('/').pop()) } },
-        select: { sourceKey: true }, distinct: ['sourceKey'],
-      })).map(metric => metric.sourceKey));
-      needsReview.push(...missing.filter(orderId => withMetrics.has('order:' + orderId.split('/').pop())));
-    }
     const withTotals = orders.map(order => ({
       ...order,
       totals: totals.get('order:' + order.shopifyId.split('/').pop()) ?? [],
@@ -953,18 +942,51 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
           : 'This customer\'s data was redacted, so ChannelSync holds no data it can attribute to them; tell the store owner.',
       }),
       ...(matched.conflicts ? { ordersLeftOut: `${matched.conflicts} requested order(s) are stored under a different customer and are not included.` } : {}),
-      ...(needsReview.length ? {
-        ordersNeedingReview: {
-          note: 'ChannelSync holds totals for these requested orders but not their order details, so it cannot confirm they belong to this customer. Their totals are not included; check them with the store owner.',
-          orderIds: needsReview,
-        },
-      } : {}),
     };
-    const json = (value: unknown, space?: number) => JSON.stringify(value, (_, each) => typeof each === 'bigint' ? each.toString() : each, space);
-    // The same content gives the same revision; any change since (a redaction, a new sync) gives another.
-    const exportRevision = createHash('sha256').update(json(content)).digest('hex').slice(0, 32);
-    await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date(), exportRevision } });
-    return json({ ...content, exportRevision }, 2);
+    return { content, revision: createHash('sha256').update(exportJson(content)).digest('hex').slice(0, 32) };
+  }
+}
+
+/**
+ * Everything ChannelSync stores for one data request, as the JSON a manager sends the store owner.
+ * Built from what is stored now, so data redacted since the request is not included. Downloading
+ * records exportedAt and the file's revision; the request stays open until a manager marks it sent
+ * (markShopifyDataRequestSent). Orders whose owner cannot be verified are never in the file
+ * (shopifyDataRequestReview lists them for the manager).
+ */
+export async function shopifyDataRequestExport(integrationId: string, requestId: string, shop: string): Promise<string> {
+  return prisma.$transaction(async db => {
+    const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
+    if (!request) return '';
+    const { content, revision } = await dataRequestFile(db, request, shop);
+    await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date(), exportRevision: revision } });
+    return exportJson({ ...content, exportRevision: revision }, 2);
+  });
+}
+
+/**
+ * Requested orders ChannelSync holds totals for but no order details (their history sync failed), so
+ * it cannot confirm they belong to the customer. For the manager only: they are not in the file, since
+ * forwarding their IDs would confirm ChannelSync holds data for orders that may be someone else's.
+ */
+export async function shopifyDataRequestReview(integrationId: string, requestId: string): Promise<string[]> {
+  return prisma.$transaction(async db => {
+    const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
+    if (!request?.customerId) return [];
+    const needsReview: string[] = [];
+    for (const batch of batches(JSON.parse(request.requestedOrderIds) as string[])) {
+      const stored = new Set([
+        ...(await db.shopifyOrder.findMany({ where: { integrationId, shopifyId: { in: batch } }, select: { shopifyId: true } })).map(row => row.shopifyId),
+        ...(await db.shopifyRedactedOrder.findMany({ where: { integrationId, orderId: { in: batch } }, select: { orderId: true } })).map(row => row.orderId),
+      ]);
+      const missing = batch.filter(orderId => !stored.has(orderId));
+      const withMetrics = new Set((await db.metric.findMany({
+        where: { integrationId, isMock: false, sourceKey: { in: missing.map(orderId => 'order:' + orderId.split('/').pop()) } },
+        select: { sourceKey: true }, distinct: ['sourceKey'],
+      })).map(metric => metric.sourceKey));
+      needsReview.push(...missing.filter(orderId => withMetrics.has('order:' + orderId.split('/').pop())));
+    }
+    return needsReview;
   });
 }
 
@@ -979,9 +1001,9 @@ function decimalString(scaled: bigint, scale: number): string {
 
 /**
  * Records that a manager sent the export to the store owner, and resolves the request's alert.
- * exportRevision is the one in the file that was sent; it must be the latest download's, so a file
- * downloaded before a redaction or a later download cannot be the one marked sent. Returns false for
- * an unknown request.
+ * exportRevision is the one in the file that was sent. It must be the latest download's and match the
+ * file as it would be built now, so a file downloaded before a redaction, a later download or a sync
+ * that changed the data cannot be the one marked sent. Returns false for an unknown request.
  */
 export async function markShopifyDataRequestSent(integrationId: string, requestId: string, exportRevision: string): Promise<boolean> {
   return prisma.$transaction(async db => {
@@ -989,6 +1011,10 @@ export async function markShopifyDataRequestSent(integrationId: string, requestI
     const request = await db.shopifyDataRequest.findUnique({ where: key });
     if (!request) return false;
     if (!request.exportedAt || !request.exportRevision || request.exportRevision !== exportRevision) throw new ShopifyDataRequestNotExportedError();
+    const { sourceAccountId: shop } = await db.integration.findUniqueOrThrow({ where: { id: integrationId }, select: { sourceAccountId: true } });
+    // Throwing rolls the transaction back, so nothing is written here: the stored revision stays, and
+    // keeps being refused for as long as the data differs from what it was built from.
+    if ((await dataRequestFile(db, request, shop)).revision !== exportRevision) throw new ShopifyDataRequestNotExportedError();
     const now = new Date();
     if (!request.sentAt) await db.shopifyDataRequest.update({ where: key, data: { sentAt: now } });
     await db.notification.updateMany({

@@ -1191,6 +1191,10 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   for (const wrong of ['9001', integrationId + ':1234', 'other-integration:9001', key + ':x']) {
     assert.ok((await request(exportQuery, 'admin', { c: 'client-a', r: wrong })).errors?.length, wrong);
   }
+  const reviewQuery = 'query($c: ID!, $r: ID!) { shopifyDataRequestReview(clientId: $c, requestKey: $r) }';
+  assert.ok((await request(reviewQuery, 'member', { c: 'client-a', r: key })).errors?.length);
+  assert.ok((await request(reviewQuery, 'outsider', { c: 'client-a', r: key })).errors?.length);
+  assert.deepEqual((await request(reviewQuery, 'admin', { c: 'client-a', r: key })).data?.shopifyDataRequestReview, []);
   const exported = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: key })).data!.shopifyDataRequestExport as string);
   assert.equal(exported.requestId, '9001');
   assert.equal(exported.customerId, 'gid://shopify/Customer/456');
@@ -1669,8 +1673,8 @@ test('delivery receipts are typed and never shortened, so distinct deliveries ne
   await prisma.shopifyRedactedCustomer.deleteMany({ where: { integrationId } });
 });
 
-test('a requested order held only as metrics is flagged for review, without its totals', async () => {
-  const { applyShopifyWebhook, shopifyDataRequestExport } = await import('./shopify-oauth.js');
+test('a requested order held only as metrics is shown to the manager, not put in the file', async () => {
+  const { applyShopifyWebhook, shopifyDataRequestExport, shopifyDataRequestReview, markShopifyDataRequestSent, ShopifyDataRequestNotExportedError } = await import('./shopify-oauth.js');
   const { importMetrics } = await import('./metric-import.js');
   const { shopifyOrderBatch } = await import('./shopify-metric-mapping.js');
   await cleanHistory();
@@ -1684,15 +1688,29 @@ test('a requested order held only as metrics is flagged for review, without its 
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({
     shop_domain: SHOP, customer: { id: 7900 }, orders_requested: [7901, 7902], data_request: { id: 7903 },
   })));
-  const exported = JSON.parse(await shopifyDataRequestExport(integrationId, '7903', SHOP));
+  const file = await shopifyDataRequestExport(integrationId, '7903', SHOP);
+  const exported = JSON.parse(file);
   assert.deepEqual(exported.orders, []);
-  // 7902 has nothing stored, so it is not listed; 7901 is listed for review, and its total withheld.
-  assert.deepEqual(exported.ordersNeedingReview.orderIds, ['gid://shopify/Order/7901']);
-  assert.match(exported.ordersNeedingReview.note, /cannot confirm/);
-  assert.doesNotMatch(JSON.stringify(exported), /41\.17/);
-  // Once redacted, it is not flagged either.
+  // Neither the unverified order's id nor its total is in the file.
+  assert.doesNotMatch(file, /7901|41\.17|NeedingReview/);
+  // 7902 has nothing stored, so it is not listed; 7901 is listed for the manager.
+  assert.deepEqual(await shopifyDataRequestReview(integrationId, '7903'), ['gid://shopify/Order/7901']);
+  // The order history sync then stores 7901 under this customer: the earlier file no longer matches
+  // what would be exported, so it cannot be marked sent.
+  const at = new Date('2026-11-19T03:00:00Z');
+  await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/7901', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, customerId: 'gid://shopify/Customer/7900', currency: 'USD' } });
+  await assert.rejects(markShopifyDataRequestSent(integrationId, '7903', exported.exportRevision), ShopifyDataRequestNotExportedError);
+  // Refused again on a retry: nothing was marked sent.
+  await assert.rejects(markShopifyDataRequestSent(integrationId, '7903', exported.exportRevision), ShopifyDataRequestNotExportedError);
+  assert.equal((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '7903' } })).sentAt, null);
+  assert.deepEqual(await shopifyDataRequestReview(integrationId, '7903'), []);
+  const fresh = JSON.parse(await shopifyDataRequestExport(integrationId, '7903', SHOP));
+  assert.deepEqual(fresh.orders.map((order: { shopifyId: string }) => order.shopifyId), ['gid://shopify/Order/7901']);
+  assert.equal(await markShopifyDataRequestSent(integrationId, '7903', fresh.exportRevision), true);
+  // Once redacted, it is not listed either.
+  await prisma.shopifyOrder.deleteMany({ where: { integrationId } });
   await applyShopifyWebhook(SHOP, 'customers/redact', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: null, orders_to_redact: [7901] })), randomUUID());
-  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '7903', SHOP)).ordersNeedingReview, undefined);
+  assert.deepEqual(await shopifyDataRequestReview(integrationId, '7903'), []);
   await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
   await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
   await prisma.metric.deleteMany({ where: { integrationId } });

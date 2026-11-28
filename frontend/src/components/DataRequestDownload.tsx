@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { Check, Download } from 'lucide-react';
-import { GET_NOTIFICATIONS, MARK_SHOPIFY_DATA_REQUEST_SENT, OPEN_SHOPIFY_DATA_REQUESTS, SHOPIFY_DATA_REQUEST_EXPORT } from '@/lib/graphql';
+import { GET_NOTIFICATIONS, MARK_SHOPIFY_DATA_REQUEST_SENT, OPEN_SHOPIFY_DATA_REQUESTS, SHOPIFY_DATA_REQUEST_EXPORT, SHOPIFY_DATA_REQUEST_REVIEW } from '@/lib/graphql';
 
 /** The metricType of a Shopify customer data request alert. Its subjectKey identifies the store and request. */
 export const DATA_REQUEST_METRIC_TYPE = 'privacy';
@@ -25,6 +25,8 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
   const [sent, setSent] = useState(false);
   // The revision of the file downloaded on this page; none after a reload, so download again first.
   const [revision, setRevision] = useState<string | null>(null);
+  // Requested orders to check with the store owner, shown here and never put in the file.
+  const [review, setReview] = useState<string[]>([]);
   const variables = { clientId, requestKey };
 
   async function download() {
@@ -37,6 +39,10 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
       if (!data?.shopifyDataRequestExport) throw new Error('empty export');
       const exportRevision = (JSON.parse(data.shopifyDataRequestExport) as { exportRevision?: unknown }).exportRevision;
       if (typeof exportRevision !== 'string') throw new Error('export without a revision');
+      const reviewed = await client.query<{ shopifyDataRequestReview: string[] }>({ query: SHOPIFY_DATA_REQUEST_REVIEW, variables, fetchPolicy: 'no-cache' });
+      if (!reviewed.data) throw new Error('no review list');
+      if (!Array.isArray(reviewed.data.shopifyDataRequestReview)) throw new Error('no review list');
+      setReview(reviewed.data.shopifyDataRequestReview);
       const url = URL.createObjectURL(new Blob([data.shopifyDataRequestExport], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
@@ -93,6 +99,12 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
         </button>
       )}
       {sent && <span className="text-muted-foreground">Marked as sent.</span>}
+      {review.length > 0 && (
+        <span className="basis-full text-muted-foreground">
+          Not in the file: ChannelSync holds totals for requested {review.length === 1 ? 'order' : 'orders'}{' '}
+          {review.map(id => id.split('/').pop()).join(', ')} but cannot confirm {review.length === 1 ? 'it belongs' : 'they belong'} to this customer. Check with the store owner.
+        </span>
+      )}
       {state === 'forbidden' && <span role="alert" className="text-destructive">Only client managers can do this.</span>}
       {state === 'not-downloaded' && <span role="alert" className="text-destructive">Download the latest export, send that file, then mark it sent.</span>}
       {state === 'error' && <span role="alert" className="text-destructive">That did not work. Try again.</span>}

@@ -4,7 +4,7 @@ import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient
 import { safeIntegration } from './client-resolvers.js';
 import { stripInvisible } from './services/email-text.js';
 import {
-  isValidShopDomain, normalizeShopDomain, platformAppConfigured, dataRequestKey, checkPendingErasure, ErasureUnconfirmedError, replacesStoreApp, markShopifyDataRequestSent, parseDataRequestKey, type ErasureCheck, registerShopifyApp, shopifyDataRequestExport, shopifySetupInfo,
+  isValidShopDomain, normalizeShopDomain, platformAppConfigured, dataRequestKey, checkPendingErasure, ErasureUnconfirmedError, replacesStoreApp, markShopifyDataRequestSent, parseDataRequestKey, type ErasureCheck, registerShopifyApp, shopifyDataRequestExport, shopifyDataRequestReview, shopifySetupInfo,
   ShopifyDataRequestNotExportedError,
 } from './services/shopify-oauth.js';
 import { fetchOrdersPage } from './services/shopify-orders.js';
@@ -76,6 +76,10 @@ export const shopifyQueries = {
   shopifyDataRequestExport: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
     const request = await managedDataRequest(ctx, args.clientId, args.requestKey);
     return shopifyDataRequestExport(request.integrationId, request.requestId, request.integration.sourceAccountId);
+  },
+  shopifyDataRequestReview: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
+    const request = await managedDataRequest(ctx, args.clientId, args.requestKey);
+    return shopifyDataRequestReview(request.integrationId, request.requestId);
   },
   // Admin-only setup values for the Shopify Dev Dashboard. Never contains a secret.
   shopifySetup: async (_: unknown, __: unknown, ctx: Context) => {

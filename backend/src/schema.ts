@@ -819,6 +819,11 @@ export const typeDefs = /* GraphQL */ `
     """
     shopifyDataRequestExport(clientId: ID!, "The alert's subjectKey." requestKey: ID!): String!
     """
+    Requested orders ChannelSync holds totals for but cannot confirm belong to the customer, for the
+    manager to check with the store owner. Managers only; never in the export file.
+    """
+    shopifyDataRequestReview(clientId: ID!, "The alert's subjectKey." requestKey: ID!): [String!]!
+    """
     Shopify customer data requests not yet marked sent, oldest first, for an organization the caller
     manages. Independent of notifications, so an open request stays reachable until it is answered.
     """

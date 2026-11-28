@@ -240,6 +240,13 @@ export const SHOPIFY_DATA_REQUEST_EXPORT = gql`
   }
 `;
 
+// Requested orders the manager checks with the store owner; never in the file. Managers only.
+export const SHOPIFY_DATA_REQUEST_REVIEW = gql`
+  query ShopifyDataRequestReview($clientId: ID!, $requestKey: ID!) {
+    shopifyDataRequestReview(clientId: $clientId, requestKey: $requestKey)
+  }
+`;
+
 // Open Shopify customer data requests for the managed organization, oldest first.
 export const OPEN_SHOPIFY_DATA_REQUESTS = gql`
   query OpenShopifyDataRequests($organizationId: ID, $offset: Int, $limit: Int) {
