@@ -47,8 +47,9 @@ export async function deleteIntegrations(db: Prisma.TransactionClient, where: Pr
   }
   const shops = await db.integration.findMany({ where: { AND: [where, { platform: 'shopify' }] }, select: { id: true } });
   // Business Health of the affected clients is built from these integrations' data.
-  const clientIds = (await db.integration.findMany({ where, select: { clientId: true } })).map(row => row.clientId);
-  await clientDataRemoved(db, clientIds);
+  const removed = await db.integration.findMany({ where, select: { clientId: true, platform: true } });
+  const clientIds = removed.map(row => row.clientId);
+  await clientDataRemoved(db, clientIds, removed.filter(row => row.platform === 'shopify').map(row => row.clientId));
   await db.metric.deleteMany({ where: { integration: where } });
   await db.shopifyCredential.deleteMany({ where: { integration: where } });
   await db.emailCredential.deleteMany({ where: { integration: where } });

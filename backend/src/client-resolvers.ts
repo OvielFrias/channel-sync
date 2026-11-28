@@ -7,6 +7,7 @@ import { fetchBusinessHealthSignals, fetchClientOverview, fetchClientsOverview, 
 import { deleteIntegrations, revokeShopifyTokens } from './services/integration-removal.js';
 import { invalidateInventoryScans } from './services/shopify-inventory-scans.js';
 import { invalidateBusinessHealthReads } from './services/client-business-health.js';
+import { withClientDataRevisions } from './services/client-data-revision.js';
 
 // Explicit projection: even admins never receive credential references.
 export const safeIntegration = {
@@ -136,25 +137,27 @@ export const clientQueries = {
 
     const { prevFrom, prevTo } = validateOverviewDates(args.from, args.to);
 
-    const integrations = await prisma.integration.findMany({
-      where: { clientId: client.id, enabled: true },
-      select: {
-        id: true,
-        platform: true,
-        sourceAccountId: true,
-        sourceTimezone: true,
-        currency: true,
-      },
-      orderBy: { id: 'asc' },
-    });
+    return withClientDataRevisions([client.id], async () => {
+      const integrations = await prisma.integration.findMany({
+        where: { clientId: client.id, enabled: true },
+        select: {
+          id: true,
+          platform: true,
+          sourceAccountId: true,
+          sourceTimezone: true,
+          currency: true,
+        },
+        orderBy: { id: 'asc' },
+      });
 
-    return fetchClientOverview({
-      client,
-      from: args.from,
-      to: args.to,
-      prevFrom,
-      prevTo,
-      integrations,
+      return fetchClientOverview({
+        client,
+        from: args.from,
+        to: args.to,
+        prevFrom,
+        prevTo,
+        integrations,
+      });
     });
   },
   clientsBusinessHealthSignals: async (_: unknown, args: { organizationId?: string; days?: number }, ctx: Context) => {
@@ -166,7 +169,7 @@ export const clientQueries = {
       orderBy: { id: 'asc' },
       take: 500,
     });
-    return fetchBusinessHealthSignals(clients);
+    return withClientDataRevisions(clients.map(client => client.id), () => fetchBusinessHealthSignals(clients));
   },
   clientsOverview: async (_: unknown, args: { organizationId?: string; from: string; to: string }, ctx: Context) => {
     const user = await actor(ctx);
@@ -179,13 +182,13 @@ export const clientQueries = {
       take: 500,
     });
 
-    return fetchClientsOverview({
+    return withClientDataRevisions(clients.map(client => client.id), () => fetchClientsOverview({
       clients,
       from: args.from,
       to: args.to,
       prevFrom,
       prevTo,
-    });
+    }));
   },
   clients: async (_: unknown, args: { organizationId?: string; limit?: number; after?: string }, ctx: Context) => {
     const user = await actor(ctx);

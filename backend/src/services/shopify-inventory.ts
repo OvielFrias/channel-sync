@@ -14,7 +14,9 @@ export interface ShopifyInventoryItem {
   unitCost?: string | null;
 }
 
-export type StoreInventoryReads = Map<string, PromiseSettledResult<ShopifyInventoryItem[]>>;
+// Each read carries the client data revision it was taken under, so a later reader can tell whether
+// the store was erased (and maybe reinstalled) since.
+export type StoreInventoryReads = Map<string, PromiseSettledResult<ShopifyInventoryItem[]> & { dataRevision?: number }>;
 
 type InventoryVariant = {
   id: string; title: string; sku: string | null; inventoryQuantity: number | null;

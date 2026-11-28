@@ -15,7 +15,11 @@ import { ATTRIBUTION_KEY } from './meta-metric-mapping.js';
 
 type HealthClient = { id: string; reportingTimezone: string };
 type Range = { from: string; to: string };
-type ReadOptions = { inventoryReads?: StoreInventoryReads; syncedMeta?: ReadonlySet<string>; skipInventory?: boolean; failedShopifyOrders?: ReadonlySet<string> };
+type ReadOptions = {
+  inventoryReads?: StoreInventoryReads; syncedMeta?: ReadonlySet<string>; skipInventory?: boolean; failedShopifyOrders?: ReadonlySet<string>;
+  // Set by refreshBusinessHealthSnapshot: inventory read under another revision is not used.
+  dataRevision?: number;
+};
 
 export const BUSINESS_HEALTH_FORMULA_VERSION = 2;
 
@@ -155,6 +159,9 @@ export async function fetchClientBusinessHealth(
       if (options.inventoryReads) {
         const inventory = options.inventoryReads.get(store.id);
         if (inventory?.status !== 'fulfilled') throw inventory?.reason ?? new Error('No inventory from this stock check');
+        if (options.dataRevision !== undefined && inventory.dataRevision !== options.dataRevision) {
+          throw new Error('Inventory was read before the client\'s data changed');
+        }
         items = inventory.value;
       } else {
         items = await fetchStoreInventory(store.id, true);
@@ -249,7 +256,7 @@ export async function refreshBusinessHealthSnapshot(
   return serializeBusinessHealthRead(client.id, async () => {
     const startedGeneration = generation(client.id);
     const startedRevision = await clientDataRevision(prisma, client.id);
-    const { breakEvenInputs, ...health } = await fetchClientBusinessHealth(client, range, now, options);
+    const { breakEvenInputs, ...health } = await fetchClientBusinessHealth(client, range, now, { ...options, dataRevision: startedRevision });
     const defaultCac = await readBusinessHealthCac(client, health, defaultPaybackDays, now).catch(error => {
       console.error(`Business health CAC read failed for client ${client.id}:`, error);
       return undefined;

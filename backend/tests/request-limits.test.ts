@@ -85,6 +85,27 @@ test('a megabyte-sized root field is answered once per request, however it is al
   }
 });
 
+test('fragments that spread each other many times over are counted in linear time', async () => {
+  // Each fragment spreads the next twice: 2^24 paths if expanded, a few hundred tokens as written.
+  const levels = 24;
+  const fragments = Array.from({ length: levels }, (_, i) => `fragment F${i} on Query { ...F${i + 1} ...F${i + 1} }`).join(' ');
+  const query = `{ ...F0 } ${fragments} fragment F${levels} on Query { me { id } }`;
+  const started = Date.now();
+  const response = await gql(query, {}, 'math-d');
+  assert.ok(Date.now() - started < 3_000, 'answered without expanding every path');
+  assert.equal(response.body.errors, undefined);
+  // The same shape around a capped field is refused.
+  const heavy = `{ ...F0 } ${fragments} fragment F${levels} on Query { datasets { id } }`;
+  assert.equal((await gql(heavy, {}, 'math-d')).status, 400);
+});
+
+test('a customer data export is built once per request', async () => {
+  const query = '{ a: shopifyDataRequestExport(clientId: "c", requestKey: "k:1") b: shopifyDataRequestExport(clientId: "c", requestKey: "k:1") }';
+  const refused = await gql(query, {}, 'math-d');
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.errors?.[0]?.message ?? '', /once per request/);
+});
+
 test('Math Lab input is bounded', async () => {
   const states = Array.from({ length: MAX_MARKOV_STATES + 1 }, (_, i) => 's' + i);
   const markov = await gql('mutation($s: [String!]!) { runMarkov(sequence: $s) { states } }', { s: states }, 'math-a');

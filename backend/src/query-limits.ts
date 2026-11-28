@@ -18,30 +18,49 @@ export const SINGLE_USE_FIELDS = new Set([
   'Query.datasets', 'Dataset.dataJson',
   'Query.jobs', 'AnalysisJob.inputJson', 'AnalysisJob.outputJson',
   'Query.emailActivityContent', 'Query.emailActivityText',
+  // Each rebuilds a customer data request's whole file from stored orders.
+  'Query.shopifyDataRequestExport', 'Query.shopifyDataRequestReview',
 ]);
 
 type Fragments = Map<string, FragmentDefinitionNode>;
+type Counts = Map<string, number>;
 
-/** How often each Type.field is selected, expanding every fragment spread where it is used. */
+// Counts only need to tell once from more than once, so they stop at 2.
+function addCounts(into: Counts, from: Counts) {
+  for (const [coordinate, count] of from) into.set(coordinate, Math.min(2, (into.get(coordinate) ?? 0) + count));
+}
+
+/**
+ * How often each Type.field is selected (1, or 2 for "more than once"), expanding every fragment spread
+ * where it is used. Each fragment is counted once and its counts reused, so the work stays linear in the
+ * document even when fragments spread each other many times over.
+ */
 function countFields(schema: GraphQLSchema, selectionSet: SelectionSetNode, parent: GraphQLNamedType | null | undefined,
-  fragments: Fragments, counts: Map<string, number>, spreading: ReadonlySet<string> = new Set()) {
+  fragments: Fragments, memo: Map<string, Counts>, spreading: ReadonlySet<string> = new Set()): Counts {
+  const counts: Counts = new Map();
   for (const selection of selectionSet.selections) {
     if (selection.kind === Kind.FIELD) {
       const coordinate = parent ? parent.name + '.' + selection.name.value : selection.name.value;
-      counts.set(coordinate, (counts.get(coordinate) ?? 0) + 1);
+      counts.set(coordinate, Math.min(2, (counts.get(coordinate) ?? 0) + 1));
       const field = parent && (isObjectType(parent) || isInterfaceType(parent)) ? parent.getFields()[selection.name.value] : undefined;
-      if (selection.selectionSet) countFields(schema, selection.selectionSet, field && getNamedType(field.type), fragments, counts, spreading);
+      if (selection.selectionSet) addCounts(counts, countFields(schema, selection.selectionSet, field && getNamedType(field.type), fragments, memo, spreading));
     } else if (selection.kind === Kind.INLINE_FRAGMENT) {
       const type = selection.typeCondition ? schema.getType(selection.typeCondition.name.value) : parent;
-      countFields(schema, selection.selectionSet, type, fragments, counts, spreading);
+      addCounts(counts, countFields(schema, selection.selectionSet, type, fragments, memo, spreading));
     } else {
       const name = selection.name.value;
       const fragment = fragments.get(name);
       // A fragment that spreads itself is invalid; validation reports it.
       if (!fragment || spreading.has(name)) continue;
-      countFields(schema, fragment.selectionSet, schema.getType(fragment.typeCondition.name.value), fragments, counts, new Set([...spreading, name]));
+      let fragmentCounts = memo.get(name);
+      if (!fragmentCounts) {
+        fragmentCounts = countFields(schema, fragment.selectionSet, schema.getType(fragment.typeCondition.name.value), fragments, memo, new Set([...spreading, name]));
+        memo.set(name, fragmentCounts);
+      }
+      addCounts(counts, fragmentCounts);
     }
   }
+  return counts;
 }
 
 /** Passed to ApolloServer as parseOptions: the parser stops at the token limit before building an AST. */
@@ -55,10 +74,9 @@ export const queryLimits: ApolloServerPlugin<Context> = {
         const fragments = new Map(document.definitions
           .filter((definition): definition is FragmentDefinitionNode => definition.kind === Kind.FRAGMENT_DEFINITION)
           .map(fragment => [fragment.name.value, fragment]));
-        const counts = new Map<string, number>();
         const rootType = operation.operation === 'query' ? schema.getQueryType()
           : operation.operation === 'mutation' ? schema.getMutationType() : schema.getSubscriptionType();
-        countFields(schema, operation.selectionSet, rootType, fragments, counts);
+        const counts = countFields(schema, operation.selectionSet, rootType, fragments, new Map());
         const repeated = [...counts].filter(([coordinate, count]) => count > 1 && SINGLE_USE_FIELDS.has(coordinate)).map(([coordinate]) => coordinate);
         if (repeated.length) {
           throw new GraphQLError(`${repeated.join(', ')} can be selected once per request.`, {

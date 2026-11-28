@@ -1,6 +1,7 @@
 import { prisma } from './prisma.js';
 import type { Context } from './context.js';
 import { mcpGrantLive } from './context.js';
+import { clientDataRevision } from './services/client-data-revision.js';
 import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient, managedClientScope, managedOrganization, timezone } from './access.js';
 import { safeIntegration } from './client-resolvers.js';
 import { stripInvisible } from './services/email-text.js';
@@ -114,6 +115,9 @@ export const shopifyQueries = {
     const integration = await readIntegration();
     if (!integration) return forbidden();
     const connection = inventoryConnectionVersion(integration);
+    // Runway comes from the client's Business Health snapshot: a removal of any of its stores meanwhile
+    // (which deletes that snapshot) refuses the answer too.
+    const revision = await clientDataRevision(prisma, integration.clientId);
     const first = boundedInt(args.first ?? 50, 'first', 50);
     const wholeStore = usesInventoryScan(args);
     if (wholeStore && !integration.shopifyCredential?.encryptedAccessToken) {
@@ -126,7 +130,7 @@ export const shopifyQueries = {
     // Claude grant was revoked) while Shopify was read: that inventory is not returned then.
     if (!await mcpGrantLive(ctx)) return forbidden();
     const now = await readIntegration();
-    if (!now || inventoryConnectionVersion(now) !== connection) {
+    if (!now || inventoryConnectionVersion(now) !== connection || await clientDataRevision(prisma, integration.clientId) !== revision) {
       throw new Error('Shopify connection changed during the inventory scan. Reload inventory to try again.');
     }
     if (!ctx.mcp) return page;

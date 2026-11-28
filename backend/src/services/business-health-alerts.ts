@@ -15,8 +15,19 @@ type Crossing = {
   message: string;
 };
 
+/** Applies one series' crossings, only while the client's data revision is still `revision`. */
 async function reconcile(
-  client: Client, metricKey: string, crossings: Crossing[], now: Date,
+  client: Client, metricKey: string, crossings: Crossing[], now: Date, revision: number,
+) {
+  return prisma.$transaction(async db => {
+    // Source data removed since the read: nothing from it is written (the removal cleared its alerts).
+    if (await clientDataRevision(db, client.id) !== revision) return { opened: 0, resolved: 0 };
+    return reconcileSeries(db, client, metricKey, crossings, now);
+  });
+}
+
+async function reconcileSeries(
+  prisma: Prisma.TransactionClient, client: Client, metricKey: string, crossings: Crossing[], now: Date,
 ) {
   const series = { clientId: client.id, metricType: BUSINESS_HEALTH_METRIC_TYPE, metricKey };
   const open = await prisma.notification.findMany({
@@ -107,7 +118,7 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
       if (health.hasShopify && !health.runwayAvailable) totals.failed++;
 
       const apply = async (metricKey: string, crossings: Crossing[]) => {
-        const result = await reconcile(client, metricKey, crossings, now);
+        const result = await reconcile(client, metricKey, crossings, now, revision);
         totals.opened += result.opened;
         totals.resolved += result.resolved;
       };
@@ -135,11 +146,7 @@ export async function checkBusinessHealthAlerts(now = new Date(), clientIds?: st
         }] : [];
         await apply('break_even_roas', crossings);
       }
-      // Source data removed while alerts were written (the removal deletes the alerts it finds): any
-      // opened from this run's read are removed too.
-      if (await clientDataRevision(prisma, client.id) !== revision) {
-        await prisma.notification.deleteMany({ where: { clientId: client.id, metricType: BUSINESS_HEALTH_METRIC_TYPE, createdAt: { gte: now } } });
-      }
+
     } catch (error) {
       totals.failed++;
       console.error(`Business health alerts failed for client ${client.id}:`, error);
