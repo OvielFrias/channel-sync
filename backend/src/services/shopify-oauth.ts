@@ -986,12 +986,21 @@ async function dataRequestFile(db: Db, request: StoredDataRequest, shop: string)
  * (shopifyDataRequestReview lists them for the manager).
  */
 export async function shopifyDataRequestExport(integrationId: string, requestId: string, shop: string): Promise<string> {
+  return (await shopifyDataRequestDownload(integrationId, requestId, shop))?.file ?? '';
+}
+
+/**
+ * The file, its revision and the orders for the manager to review, read in one transaction, so the
+ * review list always belongs to the file (a redaction cannot land between them).
+ */
+export async function shopifyDataRequestDownload(integrationId: string, requestId: string, shop: string) {
   return prisma.$transaction(async db => {
     const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
-    if (!request) return '';
+    if (!request) return null;
     const { content, revision } = await dataRequestFile(db, request, shop);
+    const ordersToReview = await reviewOrders(db, request);
     await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date(), exportRevision: revision } });
-    return exportJson({ ...content, exportRevision: revision }, 2);
+    return { file: exportJson({ ...content, exportRevision: revision }, 2), exportRevision: revision, ordersToReview };
   });
 }
 
@@ -1003,7 +1012,14 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
 export async function shopifyDataRequestReview(integrationId: string, requestId: string): Promise<string[]> {
   return prisma.$transaction(async db => {
     const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
-    if (!request?.customerId) return [];
+    return request ? reviewOrders(db, request) : [];
+  });
+}
+
+async function reviewOrders(db: Db, request: StoredDataRequest): Promise<string[]> {
+  const { integrationId } = request;
+  {
+    if (!request.customerId) return [];
     const needsReview: string[] = [];
     for (const batch of batches(JSON.parse(request.requestedOrderIds) as string[])) {
       const rows = await db.shopifyOrder.findMany({ where: { integrationId, shopifyId: { in: batch } }, select: { shopifyId: true, customerId: true, customerRedacted: true } });
@@ -1021,7 +1037,7 @@ export async function shopifyDataRequestReview(integrationId: string, requestId:
       needsReview.push(...batch.filter(orderId => customerless.has(orderId) || (missing.includes(orderId) && withMetrics.has('order:' + orderId.split('/').pop()))));
     }
     return needsReview;
-  });
+  }
 }
 
 /** A stored scaled integer as decimal text, e.g. 12345 at scale 2 is "123.45". */

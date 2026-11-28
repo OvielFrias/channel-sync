@@ -6,7 +6,7 @@ import { actor, admin, badInput, clientScope, dayRange, forbidden, managedClient
 import { safeIntegration } from './client-resolvers.js';
 import { stripInvisible } from './services/email-text.js';
 import {
-  isValidShopDomain, normalizeShopDomain, platformAppConfigured, dataRequestKey, checkPendingErasure, ErasureUnconfirmedError, replacesStoreApp, markShopifyDataRequestSent, parseDataRequestKey, type ErasureCheck, registerShopifyApp, shopifyDataRequestExport, shopifyDataRequestReview, shopifySetupInfo,
+  isValidShopDomain, normalizeShopDomain, platformAppConfigured, dataRequestKey, checkPendingErasure, ErasureUnconfirmedError, replacesStoreApp, markShopifyDataRequestSent, parseDataRequestKey, type ErasureCheck, registerShopifyApp, shopifyDataRequestDownload, shopifySetupInfo,
   ShopifyDataRequestNotExportedError,
 } from './services/shopify-oauth.js';
 import { fetchOrdersPage, inventoryConnectionVersion } from './services/shopify-orders.js';
@@ -50,6 +50,31 @@ async function managedDataRequest(ctx: Context, clientId: string, requestKey: st
 
 const DATA_REQUEST_DAYS = 30;
 
+const CONNECTION_CHANGED = 'Shopify connection changed during the read. Reload to try again.';
+
+/** A Shopify store the caller can read, with the installation identity its live reads are checked against. */
+function liveStore(id: string, user: Awaited<ReturnType<typeof actor>>) {
+  return prisma.integration.findFirst({
+    where: { id, platform: 'shopify', enabled: true, client: clientScope(user) },
+    select: {
+      id: true, clientId: true, sourceAccountId: true, updatedAt: true,
+      shopifyCredential: { select: { id: true, updatedAt: true, encryptedAccessToken: true } },
+    },
+  });
+}
+
+/**
+ * After a live Shopify read: refuses the answer when a store was disconnected, erased or given a new app,
+ * the caller lost access, or a Claude grant was revoked meanwhile, so that installation's data is not returned.
+ */
+async function stillLive(stores: NonNullable<Awaited<ReturnType<typeof liveStore>>>[], user: Awaited<ReturnType<typeof actor>>, ctx: Context) {
+  if (!await mcpGrantLive(ctx)) forbidden();
+  for (const store of stores) {
+    const now = await liveStore(store.id, user);
+    if (!now || inventoryConnectionVersion(now) !== inventoryConnectionVersion(store)) throw new Error(CONNECTION_CHANGED);
+  }
+}
+
 export const shopifyQueries = {
   openShopifyDataRequests: async (_: unknown, args: { organizationId?: string; offset?: number; limit?: number }, ctx: Context) => {
     const organization = await managedOrganization(ctx, args.organizationId);
@@ -77,13 +102,9 @@ export const shopifyQueries = {
       customerUnidentified: row.customerUnidentified,
     })) };
   },
-  shopifyDataRequestExport: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
+  shopifyDataRequestDownload: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
     const request = await managedDataRequest(ctx, args.clientId, args.requestKey);
-    return shopifyDataRequestExport(request.integrationId, request.requestId, request.integration.sourceAccountId);
-  },
-  shopifyDataRequestReview: async (_: unknown, args: { clientId: string; requestKey: string }, ctx: Context) => {
-    const request = await managedDataRequest(ctx, args.clientId, args.requestKey);
-    return shopifyDataRequestReview(request.integrationId, request.requestId);
+    return await shopifyDataRequestDownload(request.integrationId, request.requestId, request.integration.sourceAccountId) ?? forbidden();
   },
   // Admin-only setup values for the Shopify Dev Dashboard. Never contains a secret.
   shopifySetup: async (_: unknown, __: unknown, ctx: Context) => {
@@ -93,12 +114,10 @@ export const shopifyQueries = {
   // Live read straight from Shopify, scoped like stored metrics: members of the client or admins.
   shopifyOrders: async (_: unknown, args: { integrationId: string; first?: number }, ctx: Context) => {
     const user = await actor(ctx);
-    const integration = await prisma.integration.findFirst({
-      where: { id: args.integrationId, platform: 'shopify', enabled: true, client: clientScope(user) },
-      select: { id: true },
-    });
-    if (!integration) return forbidden();
-    const { orders } = await fetchOrdersPage(integration.id, { first: boundedInt(args.first ?? 20, 'first', 100) });
+    const before = await liveStore(args.integrationId, user);
+    if (!before) return forbidden();
+    const { orders } = await fetchOrdersPage(before.id, { first: boundedInt(args.first ?? 20, 'first', 100) });
+    await stillLive([before], user, ctx);
     return orders;
   },
   // Live stock per variant straight from Shopify, never stored. Same access rule as shopifyOrders.
@@ -143,10 +162,13 @@ export const shopifyQueries = {
     const user = await actor(ctx);
     const client = await prisma.client.findFirst({ where: { id: args.clientId, ...clientScope(user) }, select: { id: true } });
     if (!client) return forbidden();
-    const integrations = await prisma.integration.findMany({
-      where: { clientId: client.id, platform: 'shopify', enabled: true }, select: { id: true },
-    });
-    const products = (await Promise.all(integrations.map(integration => fetchProducts(integration.id)))).flat();
+    const revision = await clientDataRevision(prisma, client.id);
+    const ids = (await prisma.integration.findMany({ where: { clientId: client.id, platform: 'shopify', enabled: true }, select: { id: true } }))
+      .map(row => row.id);
+    const stores = (await Promise.all(ids.map(id => liveStore(id, user)))).filter(store => store !== null);
+    const products = (await Promise.all(stores.map(store => fetchProducts(store.id)))).flat();
+    await stillLive(stores, user, ctx);
+    if (await clientDataRevision(prisma, client.id) !== revision) throw new Error(CONNECTION_CHANGED);
     return ctx.mcp ? products.map(product => ({ ...product, title: stripInvisible(product.title) })) : products;
   },
   // Stored closed-day totals for a date range (store dates, inclusive). AOV and CVR are

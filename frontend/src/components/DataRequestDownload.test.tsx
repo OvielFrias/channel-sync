@@ -7,12 +7,15 @@ const apollo = vi.hoisted(() => ({ query: vi.fn(), mutate: vi.fn() }));
 vi.mock('@apollo/client/react', () => ({ useApolloClient: () => apollo }));
 
 type Query = { query: { definitions: { name?: { value: string } }[] } };
-/** Answers export queries with these files in turn (the last one repeats) and the review query with review. */
+/** Answers download queries with these files in turn (the last one repeats), each with its revision and review. */
 function answer(files: string[], review: string[] = []) {
   let next = 0;
-  apollo.query.mockImplementation(({ query }: Query) => Promise.resolve(query.definitions[0].name?.value === 'ShopifyDataRequestReview'
-    ? { data: { shopifyDataRequestReview: review } }
-    : { data: { shopifyDataRequestExport: files[Math.min(next++, files.length - 1)] } }));
+  apollo.query.mockImplementation(({ query }: Query) => {
+    expect(query.definitions[0].name?.value).toBe('ShopifyDataRequestDownload');
+    const file = files[Math.min(next++, files.length - 1)];
+    const exportRevision = (JSON.parse(file) as { exportRevision?: string }).exportRevision;
+    return Promise.resolve({ data: { shopifyDataRequestDownload: { file, exportRevision, ordersToReview: review } } });
+  });
 }
 
 const forbidden = () => Object.assign(new Error('Client or resource unavailable'), { errors: [{ extensions: { code: 'FORBIDDEN' } }] });

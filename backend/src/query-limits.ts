@@ -19,7 +19,7 @@ export const SINGLE_USE_FIELDS = new Set([
   'Query.jobs', 'AnalysisJob.inputJson', 'AnalysisJob.outputJson',
   'Query.emailActivityContent', 'Query.emailActivityText',
   // Each rebuilds a customer data request's whole file from stored orders.
-  'Query.shopifyDataRequestExport', 'Query.shopifyDataRequestReview',
+  'Query.shopifyDataRequestDownload',
 ]);
 
 type Fragments = Map<string, FragmentDefinitionNode>;
@@ -36,7 +36,7 @@ function addCounts(into: Counts, from: Counts) {
  * document even when fragments spread each other many times over.
  */
 function countFields(schema: GraphQLSchema, selectionSet: SelectionSetNode, parent: GraphQLNamedType | null | undefined,
-  fragments: Fragments, memo: Map<string, Counts>, spreading: ReadonlySet<string> = new Set()): Counts {
+  fragments: Fragments, memo: Map<string, Counts>, spreading: Set<string> = new Set()): Counts {
   const counts: Counts = new Map();
   for (const selection of selectionSet.selections) {
     if (selection.kind === Kind.FIELD) {
@@ -54,7 +54,9 @@ function countFields(schema: GraphQLSchema, selectionSet: SelectionSetNode, pare
       if (!fragment || spreading.has(name)) continue;
       let fragmentCounts = memo.get(name);
       if (!fragmentCounts) {
-        fragmentCounts = countFields(schema, fragment.selectionSet, schema.getType(fragment.typeCondition.name.value), fragments, memo, new Set([...spreading, name]));
+        spreading.add(name);
+        fragmentCounts = countFields(schema, fragment.selectionSet, schema.getType(fragment.typeCondition.name.value), fragments, memo, spreading);
+        spreading.delete(name);
         memo.set(name, fragmentCounts);
       }
       addCounts(counts, fragmentCounts);

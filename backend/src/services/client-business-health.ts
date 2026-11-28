@@ -307,13 +307,13 @@ export async function readScheduledBusinessHealthSnapshot(client: HealthClient, 
 export async function readClientBusinessHealth(client: HealthClient, range: Range, now = new Date()): Promise<TabRead> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const revision = await clientDataRevision(prisma, client.id);
-    const health = await readClientBusinessHealthOnce(client, range, now);
+    const health = await readClientBusinessHealthOnce(client, range, now, revision);
     if (await clientDataRevision(prisma, client.id) === revision) return health;
   }
   throw new GraphQLError('Business Health changed while it was read. Reload to try again.');
 }
 
-async function readClientBusinessHealthOnce(client: HealthClient, range: Range, now: Date): Promise<TabRead> {
+async function readClientBusinessHealthOnce(client: HealthClient, range: Range, now: Date, revision: number): Promise<TabRead> {
   const scheduledRange = closedBusinessHealthRange(client, now, 30);
   if (range.from === scheduledRange.from && range.to === scheduledRange.to) {
     const snapshot = await readScheduledBusinessHealthSnapshot(client, now);
@@ -334,7 +334,9 @@ async function readClientBusinessHealthOnce(client: HealthClient, range: Range, 
     return { ...health, computedAt: null };
   }
 
-  const key = JSON.stringify([client.id, client.reportingTimezone, scheduledRange.to, range.from, range.to]);
+  // The revision is part of the key, so an entry cached before a removal (by this or another process)
+  // is never a hit after it.
+  const key = JSON.stringify([client.id, revision, client.reportingTimezone, scheduledRange.to, range.from, range.to]);
   return serializeBusinessHealthRead(client.id, async () => {
     const cached = cache.get(key);
     if (cached && cached.expiresAt > Date.now()) return cached.health;

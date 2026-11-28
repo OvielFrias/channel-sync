@@ -1,7 +1,7 @@
 import { Prisma } from '../../generated/client.js';
 import { prisma } from '../prisma.js';
 import { refreshBusinessHealthSnapshot } from './client-business-health.js';
-import { clientDataRevision } from './client-data-revision.js';
+import { alertTransaction, clientDataRevision } from './client-data-revision.js';
 import type { StoreInventoryReads } from './shopify-inventory.js';
 
 export const BUSINESS_HEALTH_METRIC_TYPE = 'business_health';
@@ -19,7 +19,7 @@ type Crossing = {
 async function reconcile(
   client: Client, metricKey: string, crossings: Crossing[], now: Date, revision: number,
 ) {
-  return prisma.$transaction(async db => {
+  return alertTransaction(async db => {
     // Source data removed since the read: nothing from it is written (the removal cleared its alerts).
     if (await clientDataRevision(db, client.id) !== revision) return { opened: 0, resolved: 0 };
     return reconcileSeries(db, client, metricKey, crossings, now);

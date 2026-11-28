@@ -695,6 +695,31 @@ test('inventory read before a connection change is not returned after it', async
   globalThis.fetch = base;
 });
 
+test('live orders read before a connection change are not returned after it', async t => {
+  const shop = 'orders-recheck.myshopify.com';
+  const id = await registerInventoryStore(shop);
+  t.after(() => prisma.integration.delete({ where: { id } }));
+  await completeInstall(signedCallback({ shop, code: 'abc', timestamp: '1' }));
+  const base = globalThis.fetch;
+  const read = deferred<void>();
+  const resume = deferred<void>();
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await base(input, init);
+    read.resolve();
+    await resume.promise;
+    return response;
+  }) as typeof fetch;
+  const pending = request('query ($id: ID!) { shopifyOrders(integrationId: $id, first: 5) { id } }', 'member', { id });
+  await read.promise;
+  // The store is erased (token cleared) while Shopify's answer is on its way.
+  await prisma.shopifyCredential.update({ where: { integrationId: id }, data: { encryptedAccessToken: null } });
+  resume.resolve();
+  const result = await pending;
+  assert.match(result.errors?.[0]?.message ?? '', /connection changed/);
+  assert.equal(result.data?.shopifyOrders ?? null, null);
+  globalThis.fetch = base;
+});
+
 test('an unrelated write to the store during an inventory read does not refuse it', async t => {
   const shop = 'inventory-unrelated.myshopify.com';
   const id = await registerInventoryStore(shop);
@@ -1703,7 +1728,7 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   assert.match(alerts[0].message, /1 requested order is stored under a different customer and left out/);
   assert.doesNotMatch(alerts[0].message + alerts[0].title, /456|9001|21|23|myshopify/);
 
-  const exportQuery = 'query($c: ID!, $r: ID!) { shopifyDataRequestExport(clientId: $c, requestKey: $r) }';
+  const exportQuery = 'query($c: ID!, $r: ID!) { shopifyDataRequestDownload(clientId: $c, requestKey: $r) { file } }';
   const key = integrationId + ':9001';
   assert.equal(alerts[0].subjectKey, key);
   // Analysts see the alert but cannot download customer data; other clients' requests are not found.
@@ -1712,11 +1737,11 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   for (const wrong of ['9001', integrationId + ':1234', 'other-integration:9001', key + ':x']) {
     assert.ok((await request(exportQuery, 'admin', { c: 'client-a', r: wrong })).errors?.length, wrong);
   }
-  const reviewQuery = 'query($c: ID!, $r: ID!) { shopifyDataRequestReview(clientId: $c, requestKey: $r) }';
+  const reviewQuery = 'query($c: ID!, $r: ID!) { shopifyDataRequestDownload(clientId: $c, requestKey: $r) { exportRevision ordersToReview } }';
   assert.ok((await request(reviewQuery, 'member', { c: 'client-a', r: key })).errors?.length);
   assert.ok((await request(reviewQuery, 'outsider', { c: 'client-a', r: key })).errors?.length);
-  assert.deepEqual((await request(reviewQuery, 'admin', { c: 'client-a', r: key })).data?.shopifyDataRequestReview, []);
-  const exported = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: key })).data!.shopifyDataRequestExport as string);
+  assert.deepEqual((await request(reviewQuery, 'admin', { c: 'client-a', r: key })).data?.shopifyDataRequestDownload?.ordersToReview, []);
+  const exported = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: key })).data!.shopifyDataRequestDownload.file as string);
   assert.equal(exported.requestId, '9001');
   assert.equal(exported.customerId, 'gid://shopify/Customer/456');
   assert.deepEqual(exported.orders.map((row: { shopifyId: string }) => row.shopifyId).sort(),
@@ -1757,7 +1782,7 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   // Redaction scrubs the request, and the export follows: first one order, then the customer and
   // with them every order of theirs.
   const exportOrders = async () => {
-    const result = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: key })).data!.shopifyDataRequestExport as string);
+    const result = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: key })).data!.shopifyDataRequestDownload.file as string);
     return [result.customerId, result.orders.map((row: { shopifyId: string }) => row.shopifyId).sort()];
   };
   await send('customers/redact', { shop_domain: SHOP, customer: null, orders_to_redact: [23] });
@@ -1768,7 +1793,7 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   const emptied = await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId } });
   assert.deepEqual([emptied.customerId, JSON.parse(emptied.requestedOrderIds)], [null, []]);
   assert.deepEqual(await exportOrders(), [null, []]);
-  const redactedExport = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: key })).data!.shopifyDataRequestExport as string);
+  const redactedExport = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: key })).data!.shopifyDataRequestDownload.file as string);
   assert.match(redactedExport.verify, /data was redacted/);
 
   // A request arriving after a redaction stores none of the erased customer or orders, and its
@@ -1784,7 +1809,7 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   assert.equal(await send('customers/data_request', { shop_domain: SHOP, customer: { id: 789 }, orders_requested: [22, 99], data_request: { id: 9003 } }), 0);
   const third = await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '9003' } });
   assert.deepEqual([third.customerId, JSON.parse(third.requestedOrderIds)], ['gid://shopify/Customer/789', ['gid://shopify/Order/99']]);
-  const lateExport = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: integrationId + ':9002' })).data!.shopifyDataRequestExport as string);
+  const lateExport = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: integrationId + ':9002' })).data!.shopifyDataRequestDownload.file as string);
   assert.deepEqual([lateExport.customerId, lateExport.orders], [null, []]);
 
   // Shop redaction removes the requests and their alerts.
@@ -2346,9 +2371,9 @@ test('a shop erasure removes the client\'s Business Health snapshot', async () =
   const { BUSINESS_HEALTH_METRIC_TYPE } = await import('./business-health-alerts.js');
   const { STOCK_METRIC_TYPE } = await import('./stock-alerts.js');
   const client = await prisma.client.findUniqueOrThrow({ where: { id: 'client-a' }, select: { organizationId: true, dataRevision: true } });
-  for (const [metricType, metricKey] of [[BUSINESS_HEALTH_METRIC_TYPE, 'stock_runway'], [STOCK_METRIC_TYPE, 'stock_units']]) {
+  for (const [metricType, metricKey] of [[BUSINESS_HEALTH_METRIC_TYPE, 'stock_runway'], [BUSINESS_HEALTH_METRIC_TYPE, 'break_even_roas'], [STOCK_METRIC_TYPE, 'stock_units']]) {
     await prisma.notification.create({ data: {
-      organizationId: client.organizationId, clientId: 'client-a', severity: 'WARNING', metricType, metricKey, title: 'Stock runs out: Tee', message: '2 days left', sourceAt: new Date(), dedupeKey: 'erase-' + metricType,
+      organizationId: client.organizationId, clientId: 'client-a', severity: 'WARNING', metricType, metricKey, title: 'Stock runs out: Tee', message: '2 days left', sourceAt: new Date(), dedupeKey: 'erase-' + metricType + metricKey,
     } as never });
   }
   await confirmedErasure(SHOP, Buffer.from(JSON.stringify({ shop_id: 1, shop_domain: SHOP })));
@@ -2527,8 +2552,8 @@ test('a Shopify data request without a customer id is recorded for verification 
   assert.match(alert.message, /Verify the request with the store owner/);
   assert.doesNotMatch(alert.message, /someone@|31/);
 
-  const exportQuery = 'query($c: ID!, $r: ID!) { shopifyDataRequestExport(clientId: $c, requestKey: $r) }';
-  const exported = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: integrationId + ':7001' })).data!.shopifyDataRequestExport as string);
+  const exportQuery = 'query($c: ID!, $r: ID!) { shopifyDataRequestDownload(clientId: $c, requestKey: $r) { file } }';
+  const exported = JSON.parse((await request(exportQuery, 'admin', { c: 'client-a', r: integrationId + ':7001' })).data!.shopifyDataRequestDownload.file as string);
   assert.deepEqual(exported.orders, []);
   assert.match(exported.verify, /confirm the request with the store owner/);
   assert.doesNotMatch(JSON.stringify(exported), /Order\/31|someone@/);

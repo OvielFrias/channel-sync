@@ -33,9 +33,8 @@ export async function withClientDataRevisions<T>(clientIds: string[], read: () =
 /**
  * Called in the transaction that removes a client's source data (a shop erasure, deleted integrations):
  * advances the revision and removes the Business Health snapshot built from it. When a Shopify store is
- * removed (`shopifyClientIds`), the alerts that name its products and stock go too: stock alerts and
- * Business Health stock runway alerts; they reopen on the next check if they still apply. Other alerts
- * keep their history. Callers drop in-memory reads after the commit (invalidateBusinessHealthReads).
+ * removed (`shopifyClientIds`), the alerts built from it go too, with their history: stock alerts and
+ * Business Health alerts; they reopen on the next check if they still apply. Other alerts keep theirs. Callers drop in-memory reads after the commit (invalidateBusinessHealthReads).
  */
 export async function clientDataRemoved(db: Prisma.TransactionClient, clientIds: string[], shopifyClientIds: string[] = clientIds) {
   const ids = [...new Set(clientIds)];
@@ -44,8 +43,24 @@ export async function clientDataRemoved(db: Prisma.TransactionClient, clientIds:
   await db.businessHealthSnapshot.deleteMany({ where: { clientId: { in: ids } } });
   const shops = [...new Set(shopifyClientIds)];
   if (!shops.length) return;
-  await db.notification.deleteMany({ where: { clientId: { in: shops }, OR: [
-    { metricType: STOCK_METRIC_TYPE },
-    { metricType: BUSINESS_HEALTH_METRIC_TYPE, metricKey: 'stock_runway' },
-  ] } });
+  // Both Business Health series are built from Shopify: stock runway, and the break-even target from
+  // its sales and margins.
+  await db.notification.deleteMany({ where: { clientId: { in: shops }, metricType: { in: [STOCK_METRIC_TYPE, BUSINESS_HEALTH_METRIC_TYPE] } } });
+}
+
+/**
+ * A write transaction for alert reconciliation: long enough for a large catalogue on a remote
+ * database, and retried when another writer holds the database (SQLite allows one at a time).
+ */
+export async function alertTransaction<T>(write: (db: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await prisma.$transaction(write, { maxWait: 10_000, timeout: 60_000 });
+    } catch (error) {
+      const text = String((error as { message?: unknown }).message ?? error);
+      const busy = (error as { code?: string }).code === 'P2034' || /SQLITE_BUSY|database is locked/i.test(text);
+      if (!busy || attempt >= 2) throw error;
+      await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+    }
+  }
 }

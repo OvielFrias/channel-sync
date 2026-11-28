@@ -100,7 +100,7 @@ test('fragments that spread each other many times over are counted in linear tim
 });
 
 test('a customer data export is built once per request', async () => {
-  const query = '{ a: shopifyDataRequestExport(clientId: "c", requestKey: "k:1") b: shopifyDataRequestExport(clientId: "c", requestKey: "k:1") }';
+  const query = '{ a: shopifyDataRequestDownload(clientId: "c", requestKey: "k:1") { file } b: shopifyDataRequestDownload(clientId: "c", requestKey: "k:1") { file } }';
   const refused = await gql(query, {}, 'math-d');
   assert.equal(refused.status, 400);
   assert.match(refused.body.errors?.[0]?.message ?? '', /once per request/);

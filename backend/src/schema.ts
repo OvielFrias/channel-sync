@@ -39,6 +39,19 @@ export const typeDefs = /* GraphQL */ `
     lastUsedAt: String
   }
 
+  """
+  One download of a Shopify customer data request, read in one transaction.
+  file: the JSON for the store owner. exportRevision: pass it to markShopifyDataRequestSent.
+  ordersToReview: requested orders ChannelSync holds data for but cannot confirm belong to the customer
+  (stored without a customer, or held only as totals), for the manager to check with the store owner;
+  never in the file.
+  """
+  type ShopifyDataRequestDownload {
+    file: String!
+    exportRevision: String!
+    ordersToReview: [String!]!
+  }
+
   type Dataset {
     id: String!
     name: String!
@@ -791,7 +804,7 @@ export const typeDefs = /* GraphQL */ `
 
   """A Shopify customer data request awaiting an answer. Holds no customer or order IDs."""
   type ShopifyDataRequestSummary {
-    "Pass as requestKey to shopifyDataRequestExport and markShopifyDataRequestSent."
+    "Pass as requestKey to shopifyDataRequestDownload and markShopifyDataRequestSent."
     requestKey: ID!
     clientId: ID!
     clientName: String!
@@ -846,13 +859,7 @@ export const typeDefs = /* GraphQL */ `
     Managers only. Downloading records exportedAt and the file's exportRevision; the request stays open
     until markShopifyDataRequestSent names that revision.
     """
-    shopifyDataRequestExport(clientId: ID!, "The alert's subjectKey." requestKey: ID!): String!
-    """
-    Requested orders ChannelSync holds data for but cannot confirm belong to the customer (stored without
-    a customer, or held only as totals), for the manager to check with the store owner. Managers only;
-    never in the export file.
-    """
-    shopifyDataRequestReview(clientId: ID!, "The alert's subjectKey." requestKey: ID!): [String!]!
+    shopifyDataRequestDownload(clientId: ID!, "The alert's subjectKey." requestKey: ID!): ShopifyDataRequestDownload!
     """
     Shopify customer data requests not yet marked sent, oldest first, for an organization the caller
     manages. Independent of notifications, so an open request stays reachable until it is answered.

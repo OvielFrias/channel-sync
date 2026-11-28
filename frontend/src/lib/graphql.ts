@@ -234,16 +234,10 @@ export const GET_CLIENT_NOTES = gql`
 `;
 
 // What ChannelSync stores for one Shopify customer data request, as JSON for the store owner. Managers only.
-export const SHOPIFY_DATA_REQUEST_EXPORT = gql`
-  query ShopifyDataRequestExport($clientId: ID!, $requestKey: ID!) {
-    shopifyDataRequestExport(clientId: $clientId, requestKey: $requestKey)
-  }
-`;
-
-// Requested orders the manager checks with the store owner; never in the file. Managers only.
-export const SHOPIFY_DATA_REQUEST_REVIEW = gql`
-  query ShopifyDataRequestReview($clientId: ID!, $requestKey: ID!) {
-    shopifyDataRequestReview(clientId: $clientId, requestKey: $requestKey)
+// With its revision and the orders for the manager to check (never in the file), read together.
+export const SHOPIFY_DATA_REQUEST_DOWNLOAD = gql`
+  query ShopifyDataRequestDownload($clientId: ID!, $requestKey: ID!) {
+    shopifyDataRequestDownload(clientId: $clientId, requestKey: $requestKey) { file exportRevision ordersToReview }
   }
 `;
 

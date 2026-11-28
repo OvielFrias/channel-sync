@@ -75,8 +75,10 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
     requestKey: `${client.id}-shopify:1001`, clientId: client.id, clientName: client.name, receivedAt: `${today()}T00:00:00.000Z`,
     dueAt: new Date(Date.parse(`${today()}T00:00:00Z`) + 30 * 86_400_000).toISOString(), exportedAt: null, customerUnidentified: false,
   })) })],
-  shopifyDataRequestExport: ['String', args => JSON.stringify({ requestId: String(args.requestKey).split(':').pop(), customerId: null, orders: [], exportRevision: 'demo' })],
-  shopifyDataRequestReview: ['String', () => ['gid://shopify/Order/1002']],
+  shopifyDataRequestDownload: ['ShopifyDataRequestDownload', args => ({
+    file: JSON.stringify({ requestId: String(args.requestKey).split(':').pop(), customerId: null, orders: [], exportRevision: 'demo' }),
+    exportRevision: 'demo', ordersToReview: ['gid://shopify/Order/1002'],
+  })],
   shopifySetup: ['ShopifySetup', () => demoShopifySetup],
   metrics: ['Metric', args => demoMetrics(args)],
   organizations: ['Organization', () => demoOrganizations],

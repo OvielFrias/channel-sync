@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useApolloClient } from '@apollo/client/react';
 import { Check, Download } from 'lucide-react';
-import { GET_NOTIFICATIONS, MARK_SHOPIFY_DATA_REQUEST_SENT, OPEN_SHOPIFY_DATA_REQUESTS, SHOPIFY_DATA_REQUEST_EXPORT, SHOPIFY_DATA_REQUEST_REVIEW } from '@/lib/graphql';
+import { GET_NOTIFICATIONS, MARK_SHOPIFY_DATA_REQUEST_SENT, OPEN_SHOPIFY_DATA_REQUESTS, SHOPIFY_DATA_REQUEST_DOWNLOAD } from '@/lib/graphql';
 
 /** The metricType of a Shopify customer data request alert. Its subjectKey identifies the store and request. */
 export const DATA_REQUEST_METRIC_TYPE = 'privacy';
@@ -32,18 +32,18 @@ export function DataRequestDownload({ clientId, requestKey }: { clientId: string
   async function download() {
     setState('loading');
     try {
-      const { data } = await client.query<{ shopifyDataRequestExport: string }>({
+      // One query: the file, its revision and the review list were read together on the server.
+      const { data } = await client.query<{ shopifyDataRequestDownload: { file: string; exportRevision: string; ordersToReview: string[] } }>({
         // no-cache: customer data goes straight to the file and is never kept in Apollo's cache.
-        query: SHOPIFY_DATA_REQUEST_EXPORT, variables, fetchPolicy: 'no-cache',
+        query: SHOPIFY_DATA_REQUEST_DOWNLOAD, variables, fetchPolicy: 'no-cache',
       });
-      if (!data?.shopifyDataRequestExport) throw new Error('empty export');
-      const exportRevision = (JSON.parse(data.shopifyDataRequestExport) as { exportRevision?: unknown }).exportRevision;
-      if (typeof exportRevision !== 'string') throw new Error('export without a revision');
-      const reviewed = await client.query<{ shopifyDataRequestReview: string[] }>({ query: SHOPIFY_DATA_REQUEST_REVIEW, variables, fetchPolicy: 'no-cache' });
-      if (!reviewed.data) throw new Error('no review list');
-      if (!Array.isArray(reviewed.data.shopifyDataRequestReview)) throw new Error('no review list');
-      setReview(reviewed.data.shopifyDataRequestReview);
-      const url = URL.createObjectURL(new Blob([data.shopifyDataRequestExport], { type: 'application/json' }));
+      const result = data?.shopifyDataRequestDownload;
+      if (!result?.file) throw new Error('empty export');
+      const { exportRevision, ordersToReview } = result;
+      if (typeof exportRevision !== 'string' || !exportRevision) throw new Error('export without a revision');
+      if (!Array.isArray(ordersToReview)) throw new Error('no review list');
+      setReview(ordersToReview);
+      const url = URL.createObjectURL(new Blob([result.file], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
       link.download = `shopify-data-request-${requestKey.split(':').pop()}.json`;
