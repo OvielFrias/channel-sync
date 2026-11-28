@@ -804,6 +804,12 @@ export const GET_DATASETS = gql`
   }
 `;
 
+export const DELETE_DATASET = gql`
+  mutation DeleteDataset($id: ID!) {
+    deleteDataset(id: $id)
+  }
+`;
+
 export const CREATE_DATASET = gql`
   mutation CreateDataset($name: String!, $dataJson: String!) {
     createDataset(name: $name, dataJson: $dataJson) {

@@ -141,7 +141,7 @@ test('Math Lab runs are rate limited per user', async () => {
   assert.equal((await run('math-c')).body.errors, undefined);
 });
 
-test('stored Math Lab rows are pruned to the newest per user', async () => {
+test('the run history is pruned to the newest per user; saved datasets are never deleted', async () => {
   const old = new Date('2026-01-01T00:00:00Z');
   // A legacy history far past SQLite's bound-parameter limit, with timestamps shared by many rows.
   const legacy = 40_000;
@@ -162,15 +162,25 @@ test('stored Math Lab rows are pruned to the newest per user', async () => {
   const newestFirst = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
   const expectedJobs = (await prisma.analysisJob.findMany({ where: { userId: 'math-c' }, orderBy: newestFirst, take: 199, select: { id: true } })).map(row => row.id);
   assert.equal((await gql('mutation { runStats(values: [4, 5]) { n } }', {}, 'math-c')).body.errors, undefined);
-  assert.equal((await gql('mutation { createDataset(name: "newest", dataJson: "[1]") { id } }', {}, 'math-c')).body.errors, undefined);
+  assert.match((await gql('mutation { createDataset(name: "newest", dataJson: "[1]") { id } }', {}, 'math-c')).body.errors?.[0]?.message ?? '', /Delete one/);
 
   const kept = await prisma.analysisJob.findMany({ where: { userId: 'math-c' }, orderBy: newestFirst, select: { id: true, outputJson: true } });
   assert.equal(kept.length, 200);
   assert.notEqual(kept[0].outputJson, '{}', 'the new run is kept');
   assert.deepEqual(kept.slice(1).map(row => row.id), expectedJobs, 'the newest legacy rows are kept, ties broken by id');
+  // 105 saved datasets (from before the limit): a new save is refused and none is deleted.
+  assert.equal(await prisma.dataset.count({ where: { userId: 'math-c' } }), 105);
+  assert.equal(await prisma.dataset.findFirst({ where: { userId: 'math-c', name: 'newest' } }), null);
+  // Every one stays reachable a page at a time, and deleting brings the count under the limit.
+  const page = await gql('{ datasets(offset: 100, limit: 100) { id } }', {}, 'math-c');
+  assert.equal((page.body.data!.datasets as unknown[]).length, 5);
+  assert.equal((await gql('{ datasets(limit: 101) { id } }', {}, 'math-c')).body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+  const ids = (await prisma.dataset.findMany({ where: { userId: 'math-c' }, select: { id: true }, take: 6 })).map(row => row.id);
+  const other = await prisma.dataset.findFirstOrThrow({ where: { userId: 'math-d' }, select: { id: true } });
+  assert.equal((await gql('mutation($id: ID!) { deleteDataset(id: $id) }', { id: other.id }, 'math-c')).body.data?.deleteDataset, false);
+  for (const id of ids) assert.equal((await gql('mutation($id: ID!) { deleteDataset(id: $id) }', { id }, 'math-c')).body.data?.deleteDataset, true);
+  assert.equal((await gql('mutation { createDataset(name: "newest", dataJson: "[1]") { id } }', {}, 'math-c')).body.errors, undefined);
   assert.equal(await prisma.dataset.count({ where: { userId: 'math-c' } }), 100);
-  assert.ok(await prisma.dataset.findFirst({ where: { userId: 'math-c', name: 'newest' } }));
-  assert.equal(await prisma.dataset.findFirst({ where: { userId: 'math-c', name: 'old 0' } }), null);
   assert.equal(await prisma.analysisJob.count({ where: { userId: 'math-d' } }), 300);
   assert.equal(await prisma.dataset.count({ where: { userId: 'math-d' } }), 150);
 });

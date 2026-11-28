@@ -1814,7 +1814,7 @@ test('a Shopify data request is recorded once, alerts the team without identifie
   assert.ok(open[0].exportedAt);
   assert.doesNotMatch(JSON.stringify(open), /456|Order\//);
   const markSent = 'mutation($c: ID!, $r: ID!, $v: String!) { markShopifyDataRequestSent(clientId: $c, requestKey: $r, exportRevision: $v) }';
-  assert.match(exported.exportRevision, /^[0-9a-f]{32}$/);
+  assert.match(exported.exportRevision, /^[0-9a-f]{32}\.[0-9a-f]{16}$/);
   assert.equal(recorded.exportRevision, exported.exportRevision);
   assert.ok((await request(markSent, 'member', { c: 'client-a', r: key, v: exported.exportRevision })).errors?.length, 'analysts cannot close it');
   assert.match((await request(markSent, 'admin', { c: 'client-a', r: key, v: 'f'.repeat(32) })).errors?.[0]?.message ?? '', /latest export/);
@@ -2217,7 +2217,10 @@ test('a file downloaded before a redaction cannot be marked sent, even after a f
   // Manager A downloads; downloading again unchanged gives the same revision.
   const first = JSON.parse(await shopifyDataRequestExport(integrationId, '7803'));
   assert.equal(first.orders.length, 2);
-  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '7803')).exportRevision, first.exportRevision);
+  // Downloading again unchanged gives the same content digest under a new download id.
+  const again = JSON.parse(await shopifyDataRequestExport(integrationId, '7803')).exportRevision;
+  assert.equal(again.split('.')[0], first.exportRevision.split('.')[0]);
+  assert.notEqual(again, first.exportRevision);
   // One of the customer's orders is redacted (matched by customer, not named in the request).
   await applyShopifyWebhook(SHOP, 'customers/redact', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: null, orders_to_redact: [7801] })), randomUUID());
   await assert.rejects(markShopifyDataRequestSent(integrationId, '7803', first.exportRevision), ShopifyDataRequestNotExportedError);
@@ -2398,7 +2401,6 @@ test('the same stored records give the same file whatever order they were writte
   assert.deepEqual(first.orders[0].refunds[0].lines.map((line: { sourceKey: string }) => line.sourceKey), ['line:1', 'line:2']);
   // Written again in the opposite order: the file downloaded earlier still matches and can be marked sent.
   await write([8302, 8303, 8301], true);
-  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '8304')).exportRevision, first.exportRevision);
   assert.equal(await markShopifyDataRequestSent(integrationId, '8304', first.exportRevision), true);
   await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
   await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
@@ -2507,7 +2509,9 @@ test('an order joining the manager review list after a download keeps that downl
   } as never]), shopifyToken: token });
   await assert.rejects(markShopifyDataRequestSent(integrationId, '9702', first.exportRevision), ShopifyDataRequestNotExportedError);
   const second = (await shopifyDataRequestDownload(integrationId, '9702'))!;
-  assert.equal(second.file.replace(/"exportRevision": "[0-9a-f]+"/, ''), first.file.replace(/"exportRevision": "[0-9a-f]+"/, ''));
+  assert.equal(second.file.replace(/"exportRevision": "[0-9a-f.]+"/, ''), first.file.replace(/"exportRevision": "[0-9a-f.]+"/, ''));
+  // Manager B's download replaced the review list: manager A's earlier download still cannot close it.
+  await assert.rejects(markShopifyDataRequestSent(integrationId, '9702', first.exportRevision), ShopifyDataRequestNotExportedError);
   assert.deepEqual(second.ordersToReview, ['gid://shopify/Order/9701']);
   assert.equal(await markShopifyDataRequestSent(integrationId, '9702', second.exportRevision), true);
   await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });

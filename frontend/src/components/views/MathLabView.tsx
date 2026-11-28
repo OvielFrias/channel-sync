@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
-import { RUN_STATS, RUN_REGRESSION, RUN_MARKOV, GET_DATASETS, CREATE_DATASET, GET_JOBS } from '../../lib/graphql';
+import { RUN_STATS, RUN_REGRESSION, RUN_MARKOV, GET_DATASETS, CREATE_DATASET, DELETE_DATASET, GET_JOBS } from '../../lib/graphql';
 import type { StatsResult, RegressionResult, MarkovResult, Dataset, AnalysisJob } from '../../types';
 import { useDemoMode } from '@/context/DemoModeContext';
 import { cn } from '@/lib/utils';
@@ -52,6 +52,7 @@ export function MathLabView() {
   const [runReg, { loading: regLoading }] = useMutation<{ runRegression: RegressionResult }>(RUN_REGRESSION);
   const [runMarkov, { loading: markovLoading }] = useMutation<{ runMarkov: MarkovResult }>(RUN_MARKOV);
   const [createDataset] = useMutation(CREATE_DATASET);
+  const [deleteDataset] = useMutation(DELETE_DATASET);
 
   const { data: dsData, refetch: refetchDatasets } = useQuery<{ datasets: Dataset[] }>(GET_DATASETS);
   const { data: jobsData, refetch: refetchJobs } = useQuery<{ jobs: AnalysisJob[] }>(GET_JOBS);
@@ -198,8 +199,23 @@ export function MathLabView() {
                   <div key={d.id} className="py-3 first:pt-0">
                     <div className="flex items-baseline justify-between gap-3">
                       <span className="min-w-0 truncate text-sm font-medium">{d.name}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
+                      <span className="flex shrink-0 items-baseline gap-2 text-xs text-muted-foreground">
                         {new Date(d.createdAt).toLocaleString()}
+                        <button
+                          type="button"
+                          aria-label={`Delete dataset ${d.name}`}
+                          onClick={async () => {
+                            try {
+                              await deleteDataset({ variables: { id: d.id } });
+                              await refetchDatasets();
+                            } catch (err) {
+                              setDsError((err as Error).message || 'Could not delete dataset.');
+                            }
+                          }}
+                          className="text-destructive underline-offset-4 hover:underline"
+                        >
+                          Delete
+                        </button>
                       </span>
                     </div>
                     <pre className="mt-1 truncate font-mono text-xs text-muted-foreground">{d.dataJson}</pre>

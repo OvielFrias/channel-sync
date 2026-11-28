@@ -839,7 +839,8 @@ export const typeDefs = /* GraphQL */ `
     connectedApps: [ConnectedApp!]!
     # The URL to add as a custom connector in Claude, or null while MCP sign-in is off.
     mcpConnectorUrl: String
-    datasets: [Dataset!]!
+    "Newest first, at most 100 per page."
+    datasets(offset: Int = 0, limit: Int = 100): [Dataset!]!
     jobs: [AnalysisJob!]!
     metaAdsInsights(integrationId: ID): [MetaAdsInsight!]!
     appSettings: AppSettings!
@@ -937,7 +938,10 @@ export const typeDefs = /* GraphQL */ `
     createOrganizationInvite(email: String!, role: OrganizationRole!, organizationId: ID): CreatedOrganizationInvite!
     revokeOrganizationInvite(id: ID!): Boolean!
     acceptOrganizationInvite(token: String!): Organization!
+    "Refused when 100 datasets are already saved."
     createDataset(name: String!, dataJson: String!): Dataset!
+    "Deletes one of the caller's saved datasets; false when it is not theirs or does not exist."
+    deleteDataset(id: ID!): Boolean!
     runRegression(x: [Float!]!, y: [Float!]!): RegressionResult!
     runStats(values: [Float!]!): StatsResult!
     runMarkov(sequence: [String!]!): MarkovResult!

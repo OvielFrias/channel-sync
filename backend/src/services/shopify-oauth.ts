@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { prisma } from '../prisma.js';
 import { Prisma } from '../../generated/client.js';
 import { timezone } from '../access.js';
@@ -1006,7 +1006,10 @@ export async function shopifyDataRequestDownload(integrationId: string, requestI
     if (!request) return null;
     // The store's domain as it is now, as markShopifyDataRequestSent reads it when it rebuilds the file.
     const { sourceAccountId: shop } = await db.integration.findUniqueOrThrow({ where: { id: integrationId }, select: { sourceAccountId: true } });
-    const { content, revision, ordersToReview } = await dataRequestFile(db, request, shop);
+    const { content, revision: digest, ordersToReview } = await dataRequestFile(db, request, shop);
+    // The content digest plus an id for this download: only the latest download can mark the request
+    // sent, so a manager whose review list was replaced by a later download cannot use theirs.
+    const revision = digest + '.' + randomBytes(8).toString('hex');
     await db.shopifyDataRequest.update({
       where: { integrationId_requestId: { integrationId, requestId } },
       data: { exportedAt: new Date(), exportRevision: revision, exportReviewIds: JSON.stringify(ordersToReview) },
@@ -1077,7 +1080,7 @@ export async function markShopifyDataRequestSent(integrationId: string, requestI
     // Throwing rolls the transaction back, so nothing is written here: the stored revision stays, and
     // keeps being refused for as long as the data differs from what it was built from.
     const current = await dataRequestFile(db, request, shop);
-    if (current.revision !== exportRevision) throw new ShopifyDataRequestNotExportedError();
+    if (current.revision !== exportRevision.split('.')[0]) throw new ShopifyDataRequestNotExportedError();
     // An order that joined the manager's review list since that download is something new to check.
     const reviewed = new Set(JSON.parse(request.exportReviewIds ?? '[]') as string[]);
     if (current.ordersToReview.some(orderId => !reviewed.has(orderId))) throw new ShopifyDataRequestNotExportedError();

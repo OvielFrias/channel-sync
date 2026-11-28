@@ -34,8 +34,9 @@ function needAuth(ctx: Context): string {
 
 // Math Lab runs and saved datasets per user per minute; each one writes a row.
 const MATH_RUNS_PER_MINUTE = 30;
-// Only the newest rows are listed; older ones are pruned so the tables stay bounded per user.
-const KEEP_DATASETS = 100;
+// Saved datasets are bounded per user: a save at the limit is refused (never deleting one). The run
+// history keeps only the newest jobs.
+const MAX_SAVED_DATASETS = 100;
 const KEEP_JOBS = 200;
 
 function mathUser(ctx: Context, input: Parameters<typeof mathInputProblem>[0] = {}): string {
@@ -56,7 +57,7 @@ const NEWEST_FIRST = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
  * (userId, createdAt, id) index: the cutoff row is found and compared in SQL, so pruning never lists
  * old rows or moves their timestamps through JavaScript, however long the history is.
  */
-function pruneNewest(db: Prisma.TransactionClient, table: 'AnalysisJob' | 'Dataset', userId: string, keep: number) {
+function pruneNewest(db: Prisma.TransactionClient, table: 'AnalysisJob', userId: string, keep: number) {
   const name = Prisma.raw(`"${table}"`);
   return db.$executeRaw`DELETE FROM ${name} WHERE "userId" = ${userId} AND ("createdAt", "id") <= (
     SELECT "createdAt", "id" FROM ${name} WHERE "userId" = ${userId} ORDER BY "createdAt" DESC, "id" DESC LIMIT 1 OFFSET ${keep})`;
@@ -135,9 +136,13 @@ export const resolvers = {
       const u = await prisma.user.findUnique({ where: { id: ctx.userId } });
       return u ? toUser(u) : null;
     },
-    datasets: async (_: unknown, __: unknown, ctx: Context) => {
+    datasets: async (_: unknown, args: { offset?: number | null; limit?: number | null }, ctx: Context) => {
       const uid = needAuth(ctx);
-      const rows = await prisma.dataset.findMany({ where: { userId: uid }, orderBy: NEWEST_FIRST, take: KEEP_DATASETS });
+      const offset = args.offset ?? 0;
+      const limit = args.limit ?? MAX_SAVED_DATASETS;
+      if (!Number.isInteger(offset) || offset < 0) badInput('offset must be 0 or more');
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SAVED_DATASETS) badInput(`limit must be 1 to ${MAX_SAVED_DATASETS}`);
+      const rows = await prisma.dataset.findMany({ where: { userId: uid }, orderBy: NEWEST_FIRST, skip: offset, take: limit });
       return rows.map((d: { createdAt: Date }) => ({ ...d, createdAt: d.createdAt.toISOString() }));
     },
     jobs: async (_: unknown, __: unknown, ctx: Context) => {
@@ -239,11 +244,16 @@ export const resolvers = {
       if (Buffer.byteLength(args.dataJson) > MAX_DATASET_JSON_BYTES) badInput(`Datasets can be at most ${MAX_DATASET_JSON_BYTES / 1024} KB`);
       try { JSON.parse(args.dataJson); } catch { badInput('Dataset data must be JSON'); }
       const d = await prisma.$transaction(async db => {
-        const created = await db.dataset.create({ data: { userId: uid, name, dataJson: args.dataJson } });
-        await pruneNewest(db, 'Dataset', uid, KEEP_DATASETS);
-        return created;
+        if (await db.dataset.count({ where: { userId: uid } }) >= MAX_SAVED_DATASETS) {
+          badInput(`You can keep ${MAX_SAVED_DATASETS} saved datasets. Delete one to save another.`);
+        }
+        return db.dataset.create({ data: { userId: uid, name, dataJson: args.dataJson } });
       });
       return { ...d, createdAt: d.createdAt.toISOString() };
+    },
+    deleteDataset: async (_: unknown, args: { id: string }, ctx: Context) => {
+      const uid = needAuth(ctx);
+      return (await prisma.dataset.deleteMany({ where: { id: args.id, userId: uid } })).count > 0;
     },
     runRegression: async (_: unknown, args: { x: number[]; y: number[] }, ctx: Context) => {
       const uid = mathUser(ctx, { values: args.x });
