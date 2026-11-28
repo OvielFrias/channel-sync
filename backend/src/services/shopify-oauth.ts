@@ -985,20 +985,22 @@ async function dataRequestFile(db: Db, request: StoredDataRequest, shop: string)
  * (markShopifyDataRequestSent). Orders whose owner cannot be verified are never in the file
  * (shopifyDataRequestReview lists them for the manager).
  */
-export async function shopifyDataRequestExport(integrationId: string, requestId: string, shop: string): Promise<string> {
-  return (await shopifyDataRequestDownload(integrationId, requestId, shop))?.file ?? '';
+export async function shopifyDataRequestExport(integrationId: string, requestId: string): Promise<string> {
+  return (await shopifyDataRequestDownload(integrationId, requestId))?.file ?? '';
 }
 
 /**
  * The file, its revision and the orders for the manager to review, read in one transaction, so the
  * review list always belongs to the file (a redaction cannot land between them).
  */
-export async function shopifyDataRequestDownload(integrationId: string, requestId: string, shop: string, authorize?: (db: Db) => Promise<unknown>) {
+export async function shopifyDataRequestDownload(integrationId: string, requestId: string, authorize?: (db: Db) => Promise<unknown>) {
   return prisma.$transaction(async db => {
     // The caller's right to the request is checked in the same transaction that reads it.
     await authorize?.(db);
     const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
     if (!request) return null;
+    // The store's domain as it is now, as markShopifyDataRequestSent reads it when it rebuilds the file.
+    const { sourceAccountId: shop } = await db.integration.findUniqueOrThrow({ where: { id: integrationId }, select: { sourceAccountId: true } });
     const { content, revision } = await dataRequestFile(db, request, shop);
     const ordersToReview = await reviewOrders(db, request);
     await db.shopifyDataRequest.update({ where: { integrationId_requestId: { integrationId, requestId } }, data: { exportedAt: new Date(), exportRevision: revision } });

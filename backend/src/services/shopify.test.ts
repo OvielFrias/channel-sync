@@ -739,13 +739,13 @@ test('products are refused when the client gains a store during the read, not wh
     globalThis.fetch = base;
     return result;
   };
-  // Stores of this client left without a token by earlier tests cannot be read at all; set them aside.
-  const tokenless = await prisma.integration.findMany({ where: { clientId: 'client-a', platform: 'shopify', enabled: true, shopifyCredential: { is: { encryptedAccessToken: null } } }, select: { id: true } });
-  await prisma.integration.updateMany({ where: { id: { in: tokenless.map(row => row.id) } }, data: { enabled: false } });
-  t.after(async () => {
-    globalThis.fetch = base;
-    await prisma.integration.updateMany({ where: { id: { in: tokenless.map(row => row.id) } }, data: { enabled: true } });
-  });
+  t.after(() => { globalThis.fetch = base; });
+  // A store whose installation is not finished is left out, not a failure for the whole catalogue.
+  await prisma.integration.create({ data: {
+    id: 'products-pending', clientId: 'client-a', platform: 'shopify', sourceAccountId: 'products-pending.myshopify.com', sourceTimezone: 'UTC', currency: 'USD',
+    shopifyCredential: { create: {} },
+  } });
+  t.after(() => prisma.integration.deleteMany({ where: { id: 'products-pending' } }));
   // A Klaviyo integration removed meanwhile: the Shopify stores are unchanged, so the answer stands.
   const mail = await prisma.integration.create({ data: { clientId: 'client-a', platform: 'klaviyo', sourceAccountId: 'KLV_DURING', sourceTimezone: 'UTC', currency: 'USD' } });
   const { deleteIntegrations } = await import('./integration-removal.js');
@@ -760,6 +760,11 @@ test('products are refused when the client gains a store during the read, not wh
   });
   assert.match(added.errors?.[0]?.message ?? '', /connection changed/);
   await prisma.integration.delete({ where: { id: 'products-added' } });
+  // Finishing the pending store's installation during the read changes the stores too.
+  const finished = await pausedRead(async () => {
+    await prisma.shopifyCredential.update({ where: { integrationId: 'products-pending' }, data: { encryptedAccessToken: encryptSecret('pending-done') } });
+  });
+  assert.match(finished.errors?.[0]?.message ?? '', /connection changed/);
 });
 
 test('an unrelated write to the store during an inventory read does not refuse it', async t => {
@@ -2210,14 +2215,14 @@ test('a file downloaded before a redaction cannot be marked sent, even after a f
   }
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 7800 }, orders_requested: [], data_request: { id: 7803 } })));
   // Manager A downloads; downloading again unchanged gives the same revision.
-  const first = JSON.parse(await shopifyDataRequestExport(integrationId, '7803', SHOP));
+  const first = JSON.parse(await shopifyDataRequestExport(integrationId, '7803'));
   assert.equal(first.orders.length, 2);
-  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '7803', SHOP)).exportRevision, first.exportRevision);
+  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '7803')).exportRevision, first.exportRevision);
   // One of the customer's orders is redacted (matched by customer, not named in the request).
   await applyShopifyWebhook(SHOP, 'customers/redact', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: null, orders_to_redact: [7801] })), randomUUID());
   await assert.rejects(markShopifyDataRequestSent(integrationId, '7803', first.exportRevision), ShopifyDataRequestNotExportedError);
   // Manager B downloads the updated file; A's old file is still refused.
-  const second = JSON.parse(await shopifyDataRequestExport(integrationId, '7803', SHOP));
+  const second = JSON.parse(await shopifyDataRequestExport(integrationId, '7803'));
   assert.equal(second.orders.length, 1);
   assert.notEqual(second.exportRevision, first.exportRevision);
   await assert.rejects(markShopifyDataRequestSent(integrationId, '7803', first.exportRevision), ShopifyDataRequestNotExportedError);
@@ -2274,7 +2279,7 @@ test('a requested order held only as metrics is shown to the manager, not put in
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({
     shop_domain: SHOP, customer: { id: 7900 }, orders_requested: [7901, 7902], data_request: { id: 7903 },
   })));
-  const file = await shopifyDataRequestExport(integrationId, '7903', SHOP);
+  const file = await shopifyDataRequestExport(integrationId, '7903');
   const exported = JSON.parse(file);
   assert.deepEqual(exported.orders, []);
   // Neither the unverified order's id nor its total is in the file.
@@ -2290,7 +2295,7 @@ test('a requested order held only as metrics is shown to the manager, not put in
   await assert.rejects(markShopifyDataRequestSent(integrationId, '7903', exported.exportRevision), ShopifyDataRequestNotExportedError);
   assert.equal((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '7903' } })).sentAt, null);
   assert.deepEqual(await shopifyDataRequestReview(integrationId, '7903'), []);
-  const fresh = JSON.parse(await shopifyDataRequestExport(integrationId, '7903', SHOP));
+  const fresh = JSON.parse(await shopifyDataRequestExport(integrationId, '7903'));
   assert.deepEqual(fresh.orders.map((order: { shopifyId: string }) => order.shopifyId), ['gid://shopify/Order/7901']);
   assert.equal(await markShopifyDataRequestSent(integrationId, '7903', fresh.exportRevision), true);
   // Once redacted, it is not listed either.
@@ -2319,7 +2324,7 @@ test('a requested order stored without a customer is for the manager to check, n
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({
     shop_domain: SHOP, customer: { id: 8100 }, orders_requested: [8101], data_request: { id: 8102 },
   })));
-  const file = await shopifyDataRequestExport(integrationId, '8102', SHOP);
+  const file = await shopifyDataRequestExport(integrationId, '8102');
   assert.deepEqual(JSON.parse(file).orders, []);
   assert.doesNotMatch(file, /8101|63\.21/);
   assert.deepEqual(await shopifyDataRequestReview(integrationId, '8102'), ['gid://shopify/Order/8101']);
@@ -2346,7 +2351,7 @@ test('a redaction of another customer leaves an unchanged file valid', async () 
     await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/' + order, createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, customerId: 'gid://shopify/Customer/' + customer, currency: 'USD' } });
   }
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 8200 }, orders_requested: [], data_request: { id: 8202 } })));
-  const exported = JSON.parse(await shopifyDataRequestExport(integrationId, '8202', SHOP));
+  const exported = JSON.parse(await shopifyDataRequestExport(integrationId, '8202'));
   // Customer B's order is redacted: A's file is unaffected and can still be marked sent.
   await applyShopifyWebhook(SHOP, 'customers/redact', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 8210 }, orders_to_redact: [8211] })), randomUUID());
   assert.ok((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '8202' } })).exportRevision);
@@ -2386,14 +2391,14 @@ test('the same stored records give the same file whatever order they were writte
   };
   await write([8303, 8301, 8302], false);
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 8300 }, orders_requested: [], data_request: { id: 8304 } })));
-  const first = JSON.parse(await shopifyDataRequestExport(integrationId, '8304', SHOP));
+  const first = JSON.parse(await shopifyDataRequestExport(integrationId, '8304'));
   assert.deepEqual(first.orders.map((order: { shopifyId: string }) => order.shopifyId), ['gid://shopify/Order/8301', 'gid://shopify/Order/8302', 'gid://shopify/Order/8303']);
   assert.deepEqual(first.orders[0].lines.map((line: { shopifyId: string }) => line.shopifyId), ['gid://shopify/LineItem/83011', 'gid://shopify/LineItem/83012']);
   assert.deepEqual(first.orders[0].refunds.map((refund: { shopifyId: string }) => refund.shopifyId), ['gid://shopify/Refund/83011', 'gid://shopify/Refund/83012']);
   assert.deepEqual(first.orders[0].refunds[0].lines.map((line: { sourceKey: string }) => line.sourceKey), ['line:1', 'line:2']);
   // Written again in the opposite order: the file downloaded earlier still matches and can be marked sent.
   await write([8302, 8303, 8301], true);
-  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '8304', SHOP)).exportRevision, first.exportRevision);
+  assert.equal(JSON.parse(await shopifyDataRequestExport(integrationId, '8304')).exportRevision, first.exportRevision);
   assert.equal(await markShopifyDataRequestSent(integrationId, '8304', first.exportRevision), true);
   await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
   await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
@@ -2475,9 +2480,9 @@ test('a download whose access check fails inside the read releases and records n
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 8500 }, orders_requested: [], data_request: { id: 8501 } })));
   // Stands in for a manager removed between the first check and the read.
   const lostAccess = async () => { throw new Error('Client or resource unavailable'); };
-  await assert.rejects(shopifyDataRequestDownload(integrationId, '8501', SHOP, lostAccess), /unavailable/);
+  await assert.rejects(shopifyDataRequestDownload(integrationId, '8501', lostAccess), /unavailable/);
   assert.equal((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '8501' } })).exportedAt, null);
-  const download = (await shopifyDataRequestDownload(integrationId, '8501', SHOP))!;
+  const download = (await shopifyDataRequestDownload(integrationId, '8501'))!;
   await assert.rejects(markShopifyDataRequestSent(integrationId, '8501', download.exportRevision, lostAccess), /unavailable/);
   assert.equal((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '8501' } })).sentAt, null);
   await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
@@ -2504,7 +2509,7 @@ test('a data export includes the stored order totals', async () => {
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({
     shop_domain: SHOP, customer: { id: 7700 }, orders_requested: [], data_request: { id: 7702 },
   })));
-  const exported = JSON.parse(await shopifyDataRequestExport(integrationId, '7702', SHOP));
+  const exported = JSON.parse(await shopifyDataRequestExport(integrationId, '7702'));
   const totals = Object.fromEntries(exported.orders[0].totals.map((row: { metricKey: string; value: string }) => [row.metricKey, row.value]));
   assert.equal(totals.order_revenue, '27.35');
   assert.equal(totals.discount_amount, '2.5');

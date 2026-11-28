@@ -53,7 +53,7 @@ const DATA_REQUEST_DAYS = 30;
 
 const CONNECTION_CHANGED = 'Shopify connection changed during the read. Reload to try again.';
 
-/** A Shopify store the caller can read, with the installation identity its live reads are checked against. */
+/** A connected Shopify store the caller can read, with the installation identity its live reads are checked against. */
 function liveStore(id: string, user: Awaited<ReturnType<typeof actor>>, db: Prisma.TransactionClient = prisma) {
   return db.integration.findFirst({
     where: { id, platform: 'shopify', enabled: true, client: clientScope(user) },
@@ -68,7 +68,12 @@ type LiveStore = NonNullable<Awaited<ReturnType<typeof liveStore>>>;
 
 /** The client's Shopify stores the caller can read now. */
 async function clientStores(clientId: string, user: Awaited<ReturnType<typeof actor>>, db: Prisma.TransactionClient = prisma) {
-  const ids = (await db.integration.findMany({ where: { clientId, platform: 'shopify', enabled: true }, select: { id: true }, orderBy: { id: 'asc' } }))
+  // A store whose installation is not finished has no token and nothing to read; it is left out (and
+  // finishing its installation during a read changes the set, which refuses that read).
+  const ids = (await db.integration.findMany({
+    where: { clientId, platform: 'shopify', enabled: true, shopifyCredential: { is: { encryptedAccessToken: { not: null } } } },
+    select: { id: true }, orderBy: { id: 'asc' },
+  }))
     .map(row => row.id);
   return (await Promise.all(ids.map(id => liveStore(id, user, db)))).filter((store): store is LiveStore => store !== null);
 }
@@ -121,7 +126,7 @@ export const shopifyQueries = {
     const request = await managedDataRequest(ctx, args.clientId, args.requestKey);
     // Checked again inside the read, so access removed meanwhile releases nothing.
     const recheck = (db: Prisma.TransactionClient) => managedDataRequest(ctx, args.clientId, args.requestKey, db);
-    return await shopifyDataRequestDownload(request.integrationId, request.requestId, request.integration.sourceAccountId, recheck) ?? forbidden();
+    return await shopifyDataRequestDownload(request.integrationId, request.requestId, recheck) ?? forbidden();
   },
   // Admin-only setup values for the Shopify Dev Dashboard. Never contains a secret.
   shopifySetup: async (_: unknown, __: unknown, ctx: Context) => {
@@ -163,12 +168,15 @@ export const shopifyQueries = {
       ? await readInventoryView(integration.id, connection, integration.client, args, first, inventoryCursor(args.after))
       : await fetchInventoryPage(integration.id, { first, after: args.after });
     // The store may have been disconnected, erased or given a new app (or the caller lost access, or a
-    // Claude grant was revoked) while Shopify was read: that inventory is not returned then.
-    if (!await mcpGrantLive(ctx)) return forbidden();
-    const now = await readIntegration();
-    if (!now || inventoryConnectionVersion(now) !== connection || await clientDataRevision(prisma, integration.clientId) !== revision) {
-      throw new Error('Shopify connection changed during the inventory scan. Reload inventory to try again.');
-    }
+    // Claude grant was revoked) while Shopify was read: that inventory is not returned then. All of it is
+    // checked in one transaction, so the checks see a single state of the database.
+    await prisma.$transaction(async db => {
+      if (!await mcpGrantLive(ctx, db)) forbidden();
+      const now = await liveStore(integration.id, await actor(ctx, db), db);
+      if (!now || inventoryConnectionVersion(now) !== connection || await clientDataRevision(db, integration.clientId) !== revision) {
+        throw new Error('Shopify connection changed during the inventory scan. Reload inventory to try again.');
+      }
+    });
     if (!ctx.mcp) return page;
     return { ...page, items: page.items.map(item => ({
       ...item, productTitle: stripInvisible(item.productTitle), variantTitle: stripInvisible(item.variantTitle),
