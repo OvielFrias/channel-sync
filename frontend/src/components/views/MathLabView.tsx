@@ -61,6 +61,9 @@ export function MathLabView() {
   const [datasetOffset, setDatasetOffset] = useState(0);
   const { data: dsData, refetch: refetchDatasets } = useQuery<{ datasets: Dataset[] }>(GET_DATASETS, {
     variables: { offset: datasetOffset, limit: DATASET_PAGE + 1 },
+    // Every page comes from the server: a page cached before a save or delete would offer pages that
+    // no longer exist.
+    fetchPolicy: 'network-only',
   });
   const { data: jobsData, refetch: refetchJobs } = useQuery<{ jobs: AnalysisJob[] }>(GET_JOBS);
 
