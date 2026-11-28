@@ -43,7 +43,7 @@ function markBadInput(error: GraphQLError) {
 
 // Validation has already run, so every fragment spread names a fragment and none is cyclic.
 // Like the executor, this reads each fragment once: spreading it again adds no fields.
-function rootFields(selectionSet: SelectionSetNode, fragments: Fragments, spread = new Set<string>()): FieldNode[] {
+export function rootFields(selectionSet: SelectionSetNode, fragments: Fragments, spread = new Set<string>()): FieldNode[] {
   return selectionSet.selections.flatMap(selection => {
     if (selection.kind === Kind.FIELD) return [selection];
     if (selection.kind === Kind.INLINE_FRAGMENT) return rootFields(selection.selectionSet, fragments, spread);

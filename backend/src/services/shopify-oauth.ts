@@ -6,6 +6,13 @@ import { decryptSecret, encryptSecret } from './secret-box.js';
 import { apiPublicUrl } from './public-url.js';
 import { startFirstSync } from '../sync-scheduler.js';
 import { invalidateInventoryScans } from './shopify-inventory-scans.js';
+import { invalidateBusinessHealthReads } from './client-business-health.js';
+
+/** After a store's token is cleared or its data erased: drop what was read from the old installation. */
+function dropStoreReads(integrationId: string, clientId: string) {
+  invalidateInventoryScans(integrationId);
+  invalidateBusinessHealthReads(clientId);
+}
 
 // Read-only access: orders, products and inventory, and ShopifyQL reports (daily totals and sessions).
 export const SHOPIFY_SCOPES = 'read_orders,read_products,read_inventory,read_reports';
@@ -244,7 +251,7 @@ export async function registerShopifyApp(input: {
 
   if (db) return register(db);
   const integrationId = await prisma.$transaction(register);
-  invalidateInventoryScans(integrationId);
+  dropStoreReads(integrationId, input.clientId);
   return integrationId;
 }
 
@@ -374,7 +381,8 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
     });
   });
   if (!saved.count) throw new ShopifyInstallError('failed', 'Store registration changed during installation. Restart the connection.');
-  invalidateInventoryScans(registration.integrationId);
+  const { clientId } = await prisma.integration.findUniqueOrThrow({ where: { id: registration.integrationId }, select: { clientId: true } });
+  dropStoreReads(registration.integrationId, clientId);
   void startFirstSync([registration.integrationId]);
   return shop;
 }
@@ -557,6 +565,9 @@ async function eraseShop(db: Db, integrationId: string, clientId: string): Promi
   await db.shopifyRedactedCustomer.deleteMany({ where: { integrationId: integration.id } });
   await db.shopifyRedactedOrder.deleteMany({ where: { integrationId: integration.id } });
   await db.shopifyDataRequest.deleteMany({ where: { integrationId: integration.id } });
+  // The client's Business Health snapshot holds this store's sales and stock runway.
+  await db.businessHealthSnapshot.deleteMany({ where: { clientId } });
+  invalidateBusinessHealthReads(clientId);
   // The marker holds no customer data. Until a verified reinstall clears it (completeInstall), late
   // or retried privacy deliveries for this store write nothing (shopErased).
   await db.shopifyCredential.updateMany({
@@ -593,7 +604,8 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     // id-only receipt: a retry after the store connects must not create a request then.
     // The same holds for a customer redaction, by its delivery id.
     const requestId = topic === 'customers/data_request' ? shopifyNumericId(payload!.data_request?.id) : null;
-    const deliveryId = topic === 'customers/redact' ? shopifyDeliveryId(webhookId) : null;
+    // And for a shop erasure: acknowledged now, its retry must not erase a store connected later.
+    const deliveryId = topic === 'customers/redact' || topic === 'shop/redact' ? shopifyDeliveryId(webhookId) : null;
     if (requestId) await recordReceipt(prisma, shop, 'data_request', requestId, topic);
     else if (deliveryId) await recordReceipt(prisma, shop, 'delivery', deliveryId, topic);
     return 0;
@@ -629,7 +641,7 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     // Started once the marker is committed, so the check always sees it.
     if (outcome.deferred) scheduleUninstallChecks();
     // Only an erasure that was applied (and committed) stops scans; an ignored retry leaves a new installation's alone.
-    if (outcome.applied) invalidateInventoryScans(integration.id);
+    if (outcome.applied) dropStoreReads(integration.id, integration.client.id);
     return outcome.erased;
   }
 
@@ -837,7 +849,7 @@ export async function reconcileUninstalls(): Promise<number> {
     // A revoked token is cleared (or the store erased): scans of that installation stop, results are dropped.
     const settle = async (revoked: boolean, confirmedByShopify: boolean) => {
       const count = await apply(revoked, confirmedByShopify);
-      if (count && revoked) invalidateInventoryScans(credential.integrationId);
+      if (count && revoked) dropStoreReads(credential.integrationId, credential.integration.clientId);
       return count;
     };
     const apply = async (revoked: boolean, confirmedByShopify: boolean) => {

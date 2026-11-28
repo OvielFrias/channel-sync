@@ -66,6 +66,19 @@ test('queries deeper than the limit are refused, the limit itself runs', async (
   assert.equal(refused.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
 });
 
+test('a megabyte-sized root field is answered once per request, however it is aliased', async () => {
+  assert.equal((await gql('{ datasets { id } }', {}, 'math-d')).body.errors, undefined);
+  for (const query of [
+    '{ a: datasets { id } b: datasets { id } }',
+    '{ datasets { id } ...More } fragment More on Query { again: datasets { id } }',
+    '{ ... on Query { a: datasets { id } } ... on Query { b: datasets { id } } }',
+  ]) {
+    const refused = await gql(query, {}, 'math-d');
+    assert.equal(refused.status, 400, query);
+    assert.equal(refused.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT', query);
+  }
+});
+
 test('Math Lab input is bounded', async () => {
   const states = Array.from({ length: MAX_MARKOV_STATES + 1 }, (_, i) => 's' + i);
   const markov = await gql('mutation($s: [String!]!) { runMarkov(sequence: $s) { states } }', { s: states }, 'math-a');

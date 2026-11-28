@@ -229,7 +229,13 @@ type CacRead = ReturnType<typeof calculateCac> | null;
 type TabRead = HealthRead & { computedAt: string | null; defaultCac?: CacRead };
 const cache = new Map<string, { clientId: string; expiresAt: number; health: TabRead }>();
 
+// Bumped whenever a client's stored data changes underneath a read (such as a shop erasure), so a read
+// or refresh that started before it never stores what it computed.
+const generations = new Map<string, number>();
+const generation = (clientId: string) => generations.get(clientId) ?? 0;
+
 export function invalidateBusinessHealthReads(clientId: string) {
+  generations.set(clientId, generation(clientId) + 1);
   for (const [key, entry] of cache) {
     if (entry.clientId === clientId) cache.delete(key);
   }
@@ -239,6 +245,8 @@ export async function refreshBusinessHealthSnapshot(
   client: HealthClient, now: Date, options: ReadOptions, range = closedBusinessHealthRange(client, now, 30),
 ) {
   return serializeBusinessHealthRead(client.id, async () => {
+    const startedGeneration = generation(client.id);
+    const startedAt = new Date();
     const { breakEvenInputs, ...health } = await fetchClientBusinessHealth(client, range, now, options);
     const defaultCac = await readBusinessHealthCac(client, health, defaultPaybackDays, now).catch(error => {
       console.error(`Business health CAC read failed for client ${client.id}:`, error);
@@ -252,10 +260,17 @@ export async function refreshBusinessHealthSnapshot(
       belowBreakEven: health.belowBreakEven, isEstimate: health.isEstimate,
       breakEvenInputs: breakEvenInputs ?? Prisma.DbNull,
     };
-    await prisma.businessHealthSnapshot.upsert({
-      where: { clientId: client.id },
-      create: { clientId: client.id, ...data },
-      update: data,
+    // Not stored when one of the client's stores was erased since this refresh started: what it read
+    // may include the erased data. Checked in the write's transaction, so an erasure commits either
+    // before it (and is seen) or after it (and deletes the snapshot).
+    if (generation(client.id) !== startedGeneration) return health;
+    await prisma.$transaction(async db => {
+      if (await db.shopifyCredential.count({ where: { integration: { clientId: client.id }, shopErasedAt: { gte: startedAt } } })) return;
+      await db.businessHealthSnapshot.upsert({
+        where: { clientId: client.id },
+        create: { clientId: client.id, ...data },
+        update: data,
+      });
     });
     invalidateBusinessHealthReads(client.id);
     return health;
@@ -299,8 +314,10 @@ export async function readClientBusinessHealth(client: HealthClient, range: Rang
   return serializeBusinessHealthRead(client.id, async () => {
     const cached = cache.get(key);
     if (cached && cached.expiresAt > Date.now()) return cached.health;
+    const startedGeneration = generation(client.id);
     const { breakEvenInputs: _, ...read } = await fetchClientBusinessHealth(client, range, now);
     const health = { ...read, computedAt: new Date().toISOString() };
+    if (generation(client.id) !== startedGeneration) return health;
     cache.delete(key);
     cache.set(key, { clientId: client.id, health, expiresAt: Date.now() + CACHE_TTL_MS });
     if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);

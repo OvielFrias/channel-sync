@@ -719,6 +719,46 @@ test('an unrelated write to the store during an inventory read does not refuse i
   globalThis.fetch = base;
 });
 
+test('an unrelated write between the pages of a whole-store scan does not stop it', async t => {
+  const shop = 'inventory-two-pages.myshopify.com';
+  const id = await registerInventoryStore(shop);
+  t.after(() => prisma.integration.delete({ where: { id } }));
+  await completeInstall(signedCallback({ shop, code: 'abc', timestamp: '1' }));
+  invalidateInventoryScans(id);
+  let pages = 0;
+  globalThis.fetch = async () => {
+    pages++;
+    if (pages === 1) {
+      // An order sync sets the currency and backfills the shop id between the two pages.
+      await prisma.integration.update({ where: { id }, data: { currency: 'EUR' } });
+      await prisma.shopifyCredential.update({ where: { integrationId: id }, data: { shopifyShopId: '43' } });
+      return variantPage([{ ...variant('7001', 4), product: { id: 'p', title: 'Tee' } }], 'next');
+    }
+    return variantPage([{ ...variant('7002', 6), product: { id: 'p', title: 'Tee' } }]);
+  };
+  const result = await inventoryRequest(id);
+  assert.equal(result.errors, undefined, JSON.stringify(result.errors));
+  assert.equal(result.data.shopifyInventory.totalCount, 2);
+  assert.equal(pages, 2);
+  invalidateInventoryScans(id);
+});
+
+test('inventory is not returned to a Claude caller whose grant was revoked during the read', async t => {
+  const shop = 'inventory-mcp-grant.myshopify.com';
+  const id = await registerInventoryStore(shop);
+  t.after(() => prisma.integration.delete({ where: { id } }));
+  await completeInstall(signedCallback({ shop, code: 'abc', timestamp: '1' }));
+  globalThis.fetch = async () => variantPage([]);
+  // The grant was live when the request started (the context checks it) but no longer exists now.
+  const response = await server.executeOperation({ query: INVENTORY_VIEW_QUERY, variables: { id, first: 25, stock: 'ALL' } }, {
+    contextValue: { userId: 'member', mcp: { grantId: 'revoked-grant', clientId: 'claude-client' } },
+  });
+  if (response.body.kind !== 'single') throw new Error('Expected single response');
+  assert.ok(response.body.singleResult.errors?.length);
+  assert.equal(response.body.singleResult.data?.shopifyInventory ?? null, null);
+  invalidateInventoryScans(id);
+});
+
 test('a repeated shop erasure delivery leaves the inventory of the installation alone', async t => {
   const shop = 'inventory-duplicate-redact.myshopify.com';
   const id = await registerInventoryStore(shop);
@@ -2291,6 +2331,38 @@ test('the same stored records give the same file whatever order they were writte
   await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
   await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
   await prisma.shopifyOrder.deleteMany({ where: { integrationId } });
+});
+
+test('a shop erasure removes the client\'s Business Health snapshot', async () => {
+  const { BUSINESS_HEALTH_FORMULA_VERSION } = await import('./client-business-health.js');
+  await cleanHistory();
+  await prisma.businessHealthSnapshot.deleteMany({ where: { clientId: 'client-a' } });
+  await prisma.businessHealthSnapshot.create({ data: {
+    clientId: 'client-a', reportingTimezone: 'UTC', computedAt: new Date(), formulaVersion: BUSINESS_HEALTH_FORMULA_VERSION,
+    runwayAvailable: true, comparisonAvailable: false, lowRunwayCount: 0, belowBreakEven: false, isEstimate: false,
+    read: { runwayAvailable: true, stockRunway: [{ variantId: 'gid://shopify/ProductVariant/1', velocity30: 1, units30: 30, leadTimeDays: 0, quantity: 5 }] },
+  } });
+  await confirmedErasure(SHOP, Buffer.from(JSON.stringify({ shop_id: 1, shop_domain: SHOP })));
+  assert.equal(await prisma.businessHealthSnapshot.count({ where: { clientId: 'client-a' } }), 0);
+  await cleanHistory();
+});
+
+test('a shop erasure acknowledged for a removed store is not applied by a retry after it reconnects', async () => {
+  const { applyShopifyWebhook } = await import('./shopify-oauth.js');
+  const shop = 'removed-store.myshopify.com';
+  const body = Buffer.from(JSON.stringify({ shop_id: 5, shop_domain: shop }));
+  assert.equal(await applyShopifyWebhook(shop, 'shop/redact', body, 'removed-redact-1'), 0);
+  assert.ok(await prisma.shopifyWebhookDelivery.findUnique({ where: { shop_kind_webhookId: { shop, kind: 'delivery', webhookId: 'removed-redact-1' } } }));
+  // Reconnected without a token: a retry would otherwise erase at once.
+  const integration = await prisma.integration.create({ data: {
+    clientId: 'client-a', platform: 'shopify', sourceAccountId: shop, sourceTimezone: 'UTC', currency: 'USD', shopifyCredential: { create: {} },
+  } });
+  const at = new Date('2026-11-19T03:00:00Z');
+  await prisma.shopifyOrder.create({ data: { integrationId: integration.id, shopifyId: 'gid://shopify/Order/9901', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, currency: 'USD' } });
+  assert.equal(await applyShopifyWebhook(shop, 'shop/redact', body, 'removed-redact-1'), 0);
+  assert.equal(await prisma.shopifyOrder.count({ where: { integrationId: integration.id } }), 1);
+  assert.equal((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId: integration.id } })).shopErasedAt, null);
+  await prisma.integration.delete({ where: { id: integration.id } });
 });
 
 test('a data export includes the stored order totals', async () => {
