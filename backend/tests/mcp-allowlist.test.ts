@@ -51,6 +51,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (!url.pathname.endsWith('/graphql.json')) throw new Error('Unexpected fetch ' + url);
   shopifyCalls++;
   const pageInfo = { hasNextPage: false, endCursor: null };
+  if (query.includes('query InventoryVariants')) {
+    return Response.json({ data: { productVariants: { nodes: [], pageInfo } } });
+  }
   if (query.includes('query TagProducts')) return Response.json({ data: { nodes: [{ id: 'gid://shopify/Product/10' }] } });
   if (query.includes('query Products')) {
     return Response.json({ data: { products: { nodes: [{ id: 'gid://shopify/Product/10', title: productTitle, handle: 'field-jacket' }], pageInfo } } });
@@ -311,6 +314,30 @@ test('a Claude token gets at most 10 root selections, aliases included', async (
   const bomb = await request(`{ ...F0 } ${doubling} fragment F30 on Query { me { id } }`, claude('owner-a'));
   assert.deepEqual([bomb.errors, bomb.data], [undefined, { me: { id: 'owner-a' } }]);
   assert.ok(Date.now() - started < 5000, 'the doubling document took too long');
+});
+
+test('a Claude operation permits one full-store inventory scan alongside plain pages', async () => {
+  const query = `query ($search: String = "", $stock: InventoryStockFilter) {
+    a: shopifyInventory(integrationId: "shop-a", search: $search) { nextCursor }
+    ...Inventory
+  }
+  fragment Inventory on Query {
+    b: shopifyInventory(integrationId: "shop-a", stock: $stock) { nextCursor }
+    c: shopifyInventory(integrationId: "shop-a") { nextCursor }
+  }`;
+  shopifyCalls = 0;
+  const options = { variables: { stock: 'ALL' } };
+  const refused = await request(query, claude('owner-a'), options);
+  assertRefused(refused, 'BAD_USER_INPUT', 'full-store inventory aliases');
+  assert.match(refused.errors![0].message, /at most one full-store Shopify inventory scan per operation/);
+  assert.equal(shopifyCalls, 0);
+  assert.equal((await request(query, claude('owner-a'))).errors, undefined);
+  assert.equal(shopifyCalls, 3);
+  assert.equal((await request(query, app('owner-a'), options)).errors, undefined);
+
+  const byVariant = '{ a: shopifyInventory(integrationId: "shop-a", variantId: "v1") { nextCursor }'
+    + ' b: shopifyInventory(integrationId: "shop-a", sort: { key: sku, dir: asc }) { nextCursor } }';
+  assertRefused(await request(byVariant, claude('owner-a')), 'BAD_USER_INPUT', 'variant lookup also scans the store');
 });
 
 test('aliases cannot take a Claude token over 50 tagged emails in one request', async () => {

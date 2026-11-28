@@ -590,8 +590,37 @@ export const typeDefs = /* GraphQL */ `
     sku: String
     tracked: Boolean!
     quantity: Int
+    stockPlan: ShopifyInventoryStockPlan
   }
-  type ShopifyInventoryPage { items: [ShopifyInventoryItem!]! nextCursor: String }
+  type ShopifyInventoryStockPlan {
+    velocity30: Float
+    daysLeft: Float
+    stockOutDate: String
+    leadTimeDays: Int!
+    belowLeadTime: Boolean!
+    reorderBy: String
+    reorderNow: Boolean!
+    needsReorder: Boolean!
+    suggestedOrder: Float
+  }
+  enum InventoryStockFilter { ALL OUT LOW IN REORDER }
+  enum InventoryTrackingFilter { ALL TRACKED UNTRACKED }
+  enum InventorySortKey { default product sku tracked quantity daysLeft stockOutDate reorderBy suggestedOrder }
+  enum InventorySortDirection { asc desc }
+  input InventorySort { key: InventorySortKey! dir: InventorySortDirection! }
+  type ShopifyInventoryPage {
+    items: [ShopifyInventoryItem!]!
+    nextCursor: String
+    """Counts refer to the scanned inventory. They are null for legacy Shopify pages."""
+    totalCount: Int
+    filteredCount: Int
+    """The store-wide count before filters, null when no scanned variant has a sales forecast."""
+    needsReorderCount: Int
+    nextStockOut: String
+    truncated: Boolean
+    runwayAvailable: Boolean
+    computedAt: String
+  }
   type ShopifyOrderSync { ordersSynced: Int! metricsImported: Int! }
   # What one low-stock check did, for the manual run and its test.
   type StockAlertCheckResult {
@@ -842,7 +871,10 @@ export const typeDefs = /* GraphQL */ `
     emailTagOptions: EmailTagOptions!
     shopifyOrders(integrationId: ID!, first: Int): [ShopifyOrder!]!
     shopifyDailyStats(integrationId: ID!, from: String!, to: String!): [ShopifyDayStats!]!
-    shopifyInventory(integrationId: ID!, first: Int, after: String): ShopifyInventoryPage!
+    shopifyInventory(
+      integrationId: ID!, first: Int, after: String, search: String, stock: InventoryStockFilter,
+      tracking: InventoryTrackingFilter, sort: InventorySort, variantId: ID
+    ): ShopifyInventoryPage!
     clientBusinessHealth(clientId: ID!, from: String!, to: String!): ClientBusinessHealth!
     """The latest scheduled Business Health check for each client, using 30 closed reporting days."""
     clientsBusinessHealthSignals(organizationId: ID, days: Int @deprecated(reason: "The scheduled snapshot uses 30 closed reporting days.")): [ClientBusinessHealthSignal!]!

@@ -7,7 +7,7 @@ import { map, of, type Observable } from 'rxjs';
 import type { DocumentNode, FieldNode, OperationDefinitionNode, ValueNode } from 'graphql';
 import {
   DEMO_MCP_CONNECTOR_URL, demoBusinessHealth, demoAllIntegrations, demoAlertRules, demoAppSettings, demoClientExpenses, demoClientNotes,
-  demoClientOverview, demoClients, demoClientsOverview, demoConnectedApps, demoDatasets, demoIntegrations, demoInventory, demoJobs,
+  demoClientOverview, demoClients, demoClientsOverview, demoConnectedApps, demoDatasets, demoIntegrations, demoInventoryPage, demoJobs,
   demoMetaAdAccounts, demoMetaConnection, demoMetaDailyStats, demoMetaInsights, demoMetrics, demoOrganizationInvites,
   demoOrganizationMembers, demoOrganizations, demoShopifyDailyStats, demoShopifyOrders, demoShopifySetup,
   demoNotifications, demoStockAlertRules, demoStockAlerts, demoUsers,
@@ -93,7 +93,7 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
   metaTodayInsights: ['MetaDayStats', args => demoMetaDailyStats(args.integrationId, today(), today())[0] ?? null],
   shopifyOrders: ['ShopifyOrder', args => demoShopifyOrders(args.integrationId, args.first ?? 25)],
   shopifyDailyStats: ['ShopifyDayStats', args => demoShopifyDailyStats(args.integrationId, args.from, args.to)],
-  shopifyInventory: ['ShopifyInventoryPage', args => demoInventory(args.integrationId)],
+  shopifyInventory: ['ShopifyInventoryPage', args => demoInventoryPage({ ...args, integrationId: args.integrationId })],
   stockAlerts: ['Notification', args => demoStockAlerts(args.clientId ?? null)],
   notifications: ['NotificationPage', args => {
     const nodes = demoNotifications(args.filter).slice(0, args.first ?? 25);
@@ -117,6 +117,7 @@ const NESTED: Record<string, Record<string, string>> = {
   EmailInsightGroup: { rows: 'EmailInsightRow' },
   ClientOverviewSummary: TOTALS,
   ShopifyInventoryPage: { items: 'ShopifyInventoryItem' },
+  ShopifyInventoryItem: { stockPlan: 'ShopifyInventoryStockPlan' },
   NotificationPage: { edges: 'NotificationEdge', pageInfo: 'NotificationPageInfo' },
   NotificationEdge: { node: 'Notification' },
   Notification: { destination: 'NotificationDestination' },

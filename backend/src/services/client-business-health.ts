@@ -262,15 +262,26 @@ export async function refreshBusinessHealthSnapshot(
   });
 }
 
+export async function readScheduledBusinessHealthSnapshot(client: HealthClient, now: Date) {
+  const snapshot = await prisma.businessHealthSnapshot.findUnique({
+    where: { clientId: client.id },
+    select: { formulaVersion: true, reportingTimezone: true, computedAt: true, read: true },
+  });
+  if (!snapshot || snapshot.formulaVersion !== BUSINESS_HEALTH_FORMULA_VERSION
+    || snapshot.reportingTimezone !== client.reportingTimezone || isBusinessHealthSnapshotStale(snapshot.computedAt, now)) {
+    return null;
+  }
+  return { health: snapshot.read as HealthRead, computedAt: snapshot.computedAt };
+}
+
 export async function readClientBusinessHealth(client: HealthClient, range: Range, now = new Date()): Promise<TabRead> {
   const scheduledRange = closedBusinessHealthRange(client, now, 30);
   if (range.from === scheduledRange.from && range.to === scheduledRange.to) {
-    const snapshot = await prisma.businessHealthSnapshot.findUnique({ where: { clientId: client.id } });
-    if (snapshot && snapshot.formulaVersion === BUSINESS_HEALTH_FORMULA_VERSION
-      && snapshot.reportingTimezone === client.reportingTimezone && !isBusinessHealthSnapshotStale(snapshot.computedAt, now)) {
+    const snapshot = await readScheduledBusinessHealthSnapshot(client, now);
+    if (snapshot) {
       // The client's reporting day can roll over between scheduled runs. Keep the
       // actual snapshot range so the tab shows the same 30 days as the alerts.
-      const health = snapshot.read as Omit<TabRead, 'computedAt'>;
+      const health = snapshot.health;
       const { metaRoasAvailable } = health;
       const metaFailed = metaRoasAvailable && await prisma.businessHealthMetaSync.count({
         where: { succeeded: false, integration: { clientId: client.id, enabled: true } },

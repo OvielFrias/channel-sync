@@ -55,6 +55,35 @@ describe('presentation mode', () => {
     localStorage.clear();
   });
 
+  it('filters, sorts and pages demo inventory before returning store totals and stock plans', async () => {
+    const integrationId = 'demo-shopify-copperleaf-coffee';
+    const allItems = demoInventory(integrationId).items;
+    const query = documents.GET_SHOPIFY_INVENTORY;
+    const vars = { integrationId, first: 1, stock: 'REORDER', tracking: 'TRACKED', sort: { key: 'quantity', dir: 'asc' } };
+    const page = async (options = {}) => (await run(query, { ...vars, ...options }, true)).data.shopifyInventory;
+    const first = await page();
+    expect(first).toMatchObject({
+      totalCount: allItems.length, truncated: false, runwayAvailable: true,
+      items: [{ stockPlan: { __typename: 'ShopifyInventoryStockPlan', needsReorder: true } }],
+    });
+    expect(first.filteredCount).toBe(first.needsReorderCount);
+    expect(first.nextCursor).toBe('offset:1');
+
+    const second = await page({ after: first.nextCursor });
+    expect(second.items[0].variantId).not.toBe(first.items[0].variantId);
+    expect(second.items[0].quantity).toBeGreaterThanOrEqual(first.items[0].quantity);
+    expect(second.needsReorderCount).toBe(first.needsReorderCount);
+    const searched = await page({ search: allItems[0].sku?.toLowerCase() });
+    expect(searched.items[0].variantId).toBe(allItems[0].variantId);
+    expect(searched.filteredCount).toBe(1);
+    expect(searched.totalCount).toBe(allItems.length);
+    expect(searched.nextCursor).toBeNull();
+    expect(searched.needsReorderCount).toBe(first.needsReorderCount);
+    const untracked = await page({ stock: 'ALL', tracking: 'UNTRACKED', search: 'subscription' });
+    expect(untracked.items[0]).toMatchObject({ tracked: false, quantity: null });
+    expect(forwarded).toHaveLength(0);
+  });
+
   it('stores the toggle per browser in localStorage', () => {
     expect(isDemoMode()).toBe(false);
     storeDemoMode(true);

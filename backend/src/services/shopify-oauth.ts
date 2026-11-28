@@ -5,6 +5,7 @@ import { timezone } from '../access.js';
 import { decryptSecret, encryptSecret } from './secret-box.js';
 import { apiPublicUrl } from './public-url.js';
 import { startFirstSync } from '../sync-scheduler.js';
+import { invalidateInventoryScans } from './shopify-inventory-scans.js';
 
 // Read-only access: orders, products and inventory, and ShopifyQL reports (daily totals and sessions).
 export const SHOPIFY_SCOPES = 'read_orders,read_products,read_inventory,read_reports';
@@ -241,7 +242,10 @@ export async function registerShopifyApp(input: {
     return integration.id;
   };
 
-  return db ? register(db) : prisma.$transaction(register);
+  if (db) return register(db);
+  const integrationId = await prisma.$transaction(register);
+  invalidateInventoryScans(integrationId);
+  return integrationId;
 }
 
 /**
@@ -370,6 +374,7 @@ export async function completeInstall(query: URLSearchParams): Promise<string> {
     });
   });
   if (!saved.count) throw new ShopifyInstallError('failed', 'Store registration changed during installation. Restart the connection.');
+  invalidateInventoryScans(registration.integrationId);
   void startFirstSync([registration.integrationId]);
   return shop;
 }
@@ -622,6 +627,8 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
     });
     // Started once the marker is committed, so the check always sees it.
     if (outcome.deferred) scheduleUninstallChecks();
+    // An erasure cleared the token: scans of the old installation stop and their results are dropped.
+    else invalidateInventoryScans(integration.id);
     return outcome.erased;
   }
 
@@ -766,6 +773,7 @@ export async function applyShopifyWebhook(shop: string, topic: string, rawBody?:
       where: { integrationId: integration.id, encryptedAccessToken: token },
       data: { uninstallPendingAt: new Date() },
     });
+    // The token is cleared, and scans stopped, once Shopify confirms the uninstall (reconcileUninstalls).
     scheduleUninstallChecks();
   }
   return 0;
@@ -829,7 +837,13 @@ export async function reconcileUninstalls(): Promise<number> {
       integrationId: credential.integrationId, encryptedAccessToken: token,
       uninstallPendingAt: credential.uninstallPendingAt, erasurePendingAt: credential.erasurePendingAt,
     };
+    // A revoked token is cleared (or the store erased): scans of that installation stop, results are dropped.
     const settle = async (revoked: boolean, confirmedByShopify: boolean) => {
+      const count = await apply(revoked, confirmedByShopify);
+      if (count && revoked) invalidateInventoryScans(credential.integrationId);
+      return count;
+    };
+    const apply = async (revoked: boolean, confirmedByShopify: boolean) => {
       if (revoked && confirmedByShopify && credential.erasurePendingAt) {
         // The installation the erasure was for is gone: erase, with the token, in one transaction.
         return prisma.$transaction(async db => {

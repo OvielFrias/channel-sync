@@ -9,8 +9,13 @@ import type {
   Organization, OrganizationInvite, ShopifyInventoryPage, ShopifyOrder, ShopifySetup, StockAlertRule, ThresholdRules,
 } from '@/types';
 
+import {
+  defaultInventorySort, filterInventory, joinInventoryRunway, sortInventory, summarizeStockPlans,
+  type InventoryFilters, type InventorySortKey,
+} from '@/components/views/clients/channels/inventory-table';
+
 import type { ClientBusinessHealth, Expense } from './business-health';
-import { reportingToday } from './date-range';
+import { closedDateRange, reportingToday } from './date-range';
 import {
   BRANDS, CURRENCY, DAY_MS, addDays, brandFor, brandId, cents, dayMs, daysBetween, demoDay, isoDay, metaId, productGid,
   rangeDays, ratio, seededRandom, shopDomain, shopifyId, variantGid, type Brand,
@@ -333,7 +338,7 @@ export function demoShopifyOrders(integrationId: unknown, first = 25, now = Date
   return orders;
 }
 
-export function demoInventory(integrationId: unknown): ShopifyInventoryPage {
+export function demoInventory(integrationId: unknown): Pick<ShopifyInventoryPage, 'items' | 'nextCursor'> {
   const brand = brandForIntegration(integrationId);
   if (!brand) return { items: [], nextCursor: null };
   const random = seededRandom(`${brand.slug}:inventory`);
@@ -542,5 +547,50 @@ export function demoBusinessHealth(clientId: string, from: string, to: string, n
     belowBreakEven: actual !== null && breakEven !== null && actual < breakEven,
     fixedExpenses: brand ? fixedExpenses(demoClientExpenses(clientId), from, to) : null, stockRunway,
     profitPerOrder: null, cac: null,
+  };
+}
+
+interface DemoInventoryArgs {
+  integrationId: string;
+  first?: number;
+  after?: string;
+  search?: string;
+  stock?: Uppercase<InventoryFilters['stock']>;
+  tracking?: Uppercase<InventoryFilters['tracking']>;
+  sort?: { key: InventorySortKey | 'default'; dir: 'asc' | 'desc' };
+  variantId?: string;
+}
+
+export function demoInventoryPage({ integrationId, first = 50, after, search, stock, tracking, sort, variantId }: DemoInventoryArgs): ShopifyInventoryPage {
+  const { items } = demoInventory(integrationId);
+  const brand = brandForIntegration(integrationId);
+  const now = Date.now();
+  const today = reportingToday(brand?.timezone ?? 'UTC', new Date(now));
+  const range = closedDateRange('30d', today);
+  const wholeStore = [search, stock, tracking, sort, variantId].some(value => value != null);
+  const health = brand && wholeStore ? demoBusinessHealth(brandId(brand), range.from, range.to, now) : null;
+  const rows = health ? joinInventoryRunway(items, health.stockRunway, today) : items;
+  const summary = summarizeStockPlans(rows.map(item => item.stockPlan), today);
+  const filters = {
+    search: search ?? '',
+    stock: (stock ?? 'ALL').toLowerCase() as InventoryFilters['stock'],
+    tracking: (tracking ?? 'ALL').toLowerCase() as InventoryFilters['tracking'],
+  };
+  const matches = variantId ? rows.filter(item => item.variantId === variantId) : filterInventory(rows, filters);
+  const activeSort = sort?.key === 'default' ? null
+    : sort ? { key: sort.key as InventorySortKey, dir: sort.dir } : defaultInventorySort(rows);
+  const ordered = wholeStore ? sortInventory(matches, activeSort) : matches;
+  const offset = Number(after?.slice('offset:'.length)) || 0;
+  const end = offset + (first ?? 50);
+  return {
+    items: ordered.slice(offset, end).map(item => ({ ...item, stockPlan: item.stockPlan ?? null })),
+    nextCursor: end < ordered.length ? `offset:${end}` : null,
+    totalCount: wholeStore ? rows.length : null,
+    filteredCount: wholeStore ? ordered.length : null,
+    needsReorderCount: rows.some(item => item.stockPlan) ? summary.needsReorder : null,
+    nextStockOut: summary.nextStockOut,
+    runwayAvailable: wholeStore ? health?.runwayAvailable ?? false : null,
+    computedAt: health?.computedAt ?? null,
+    truncated: wholeStore ? false : null,
   };
 }

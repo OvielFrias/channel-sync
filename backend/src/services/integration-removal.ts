@@ -44,9 +44,11 @@ export async function deleteIntegrations(db: Prisma.TransactionClient, where: Pr
       subjectKey: { in: requests.slice(i, i + 500).map(request => dataRequestKey(request.integrationId, request.requestId)) },
     } });
   }
+  const shops = await db.integration.findMany({ where: { AND: [where, { platform: 'shopify' }] }, select: { id: true } });
   await db.metric.deleteMany({ where: { integration: where } });
   await db.shopifyCredential.deleteMany({ where: { integration: where } });
   await db.emailCredential.deleteMany({ where: { integration: where } });
   await db.emailActivity.deleteMany({ where: { integration: where } });
-  return (await db.integration.deleteMany({ where })).count;
+  const { count } = await db.integration.deleteMany({ where });
+  return { count, shopifyIds: shops.map(shop => shop.id) };
 }

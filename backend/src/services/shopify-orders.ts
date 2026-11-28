@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
 import { prisma } from '../prisma.js';
 import { decryptSecret } from './secret-box.js';
 import { isValidShopDomain } from './shopify-oauth.js';
@@ -42,13 +43,37 @@ const RECENT_ORDERS_QUERY = `#graphql
     }
   }`;
 
+export function inventoryConnectionVersion(integration: {
+  clientId: string; sourceAccountId: string; updatedAt: Date;
+  shopifyCredential: { id: string; updatedAt: Date; encryptedAccessToken: string | null } | null;
+}) {
+  const credential = integration.shopifyCredential;
+  return createHash('sha256').update(JSON.stringify([
+    integration.clientId, integration.sourceAccountId, integration.updatedAt,
+    credential?.id, credential?.updatedAt, credential?.encryptedAccessToken,
+  ])).digest('base64url');
+}
+
+export type InventoryScanScope = { connection: string; signal: AbortSignal };
+
 /** Runs one Admin API GraphQL request against a connected store and returns its `data`. */
 export async function shopifyGraphql<T>(integrationId: string, query: string, variables: Record<string, unknown> = {},
   storeScope?: { clientId: string; sourceAccountId: string; enabled: true; platform: 'shopify' },
-  options: { allowMissingUnitCost?: boolean; retryThrottled?: boolean } = {}): Promise<T> {
-  const integration = await prisma.integration.findUniqueOrThrow({
-    where: { id: integrationId, ...storeScope }, include: { shopifyCredential: true },
-  });
+  options: { allowMissingUnitCost?: boolean; retryThrottled?: boolean; inventoryScan?: InventoryScanScope } = {}): Promise<T> {
+  const scan = options.inventoryScan;
+  const lookup = { where: { id: integrationId, ...storeScope }, include: { shopifyCredential: true } } as const;
+  const readIntegration = async () => {
+    if (!scan) return prisma.integration.findUniqueOrThrow(lookup);
+    scan.signal.throwIfAborted();
+    const integration = await prisma.integration.findUnique(lookup);
+    scan.signal.throwIfAborted();
+    if (!integration?.enabled || integration.platform !== 'shopify' || !integration.shopifyCredential?.encryptedAccessToken
+      || inventoryConnectionVersion(integration) !== scan.connection) {
+      throw new Error('Shopify connection changed during the inventory scan. Reload inventory to try again.');
+    }
+    return integration;
+  };
+  const integration = await readIntegration();
   const encryptedToken = integration.shopifyCredential?.encryptedAccessToken;
   if (!encryptedToken) throw new Error('Shopify store is not connected yet: finish the app install first');
 
@@ -57,8 +82,12 @@ export async function shopifyGraphql<T>(integrationId: string, query: string, va
   const headers = { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': decryptSecret(encryptedToken) };
   const request = JSON.stringify({ query, variables });
   for (let attempt = 0; ; attempt++) {
+    if (scan && attempt > 0) await readIntegration();
+    scan?.signal.throwIfAborted();
+    const timeout = AbortSignal.timeout(30_000);
     const response = await fetch(url, {
-      method: 'POST', redirect: 'error', headers, body: request, signal: AbortSignal.timeout(30_000),
+      method: 'POST', redirect: 'error', headers, body: request,
+      signal: scan ? AbortSignal.any([scan.signal, timeout]) : timeout,
     });
     if (!response.ok) throw new Error('Shopify request failed with HTTP ' + response.status);
     const body = await response.json() as {
@@ -75,9 +104,9 @@ export async function shopifyGraphql<T>(integrationId: string, query: string, va
       const cost = body.extensions?.cost;
       if (cost && cost.throttleStatus.restoreRate > 0 && cost.requestedQueryCost <= cost.throttleStatus.maximumAvailable) {
         const seconds = (cost.requestedQueryCost - cost.throttleStatus.currentlyAvailable) / cost.throttleStatus.restoreRate;
-        await delay(Math.min(15_000, Math.max(250, Math.ceil(seconds * 1000) + 100)));
+        await delay(Math.min(15_000, Math.max(250, Math.ceil(seconds * 1000) + 100)), undefined, { signal: scan?.signal });
       } else {
-        await delay(1_000 * (attempt + 1));
+        await delay(1_000 * (attempt + 1), undefined, { signal: scan?.signal });
       }
       continue;
     }

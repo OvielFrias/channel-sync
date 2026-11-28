@@ -4,6 +4,7 @@ import {
 } from 'graphql';
 import type { Context } from './context.js';
 import { MAX_TAG_ITEMS } from './email-resolvers.js';
+import { usesInventoryScan } from './services/shopify-inventory-view.js';
 
 // Root fields a Claude (MCP) token may reach, by operation type. Every other field is refused before
 // it runs, so a field added to the schema later stays closed to Claude until it is listed here.
@@ -82,18 +83,22 @@ export const mcpAllowlist: ApolloServerPlugin<Context> = {
         if (fields.length > MAX_ROOT_SELECTIONS) {
           throw refusal(`Claude can ask for at most ${MAX_ROOT_SELECTIONS} root fields in one request, aliases included.`, 'BAD_USER_INPUT', 400);
         }
-        // The emails of every tagEmailActivities selection count together, so aliases cannot raise the cap per call.
         // Arguments are read as the executor reads them: variables, defaults, and one item given for a list.
         const tag = schema.getMutationType()?.getFields().tagEmailActivities;
         const tagging = operation.operation === 'mutation' && tag ? fields.filter(field => field.name.value === tag.name) : [];
-        const { coerced } = tagging.length
+        const inventory = schema.getQueryType()?.getFields().shopifyInventory;
+        const inventorySelections = operation.operation === 'query' && inventory
+          ? fields.filter(field => field.name.value === inventory.name) : [];
+        const { coerced } = tagging.length || inventorySelections.length > 1
           ? getVariableValues(schema, operation.variableDefinitions ?? [], request.variables ?? {}, { maxErrors: 50 }) : {};
         let items = 0;
+        let scans = 0;
         try {
           // Apollo reports variable coercion errors during execution. Here, argument coercion
           // can still fail, e.g. null passed for a variable with a default used as a required argument.
           if (coerced) {
             for (const field of tagging) items += (getArgumentValues(tag!, field, coerced).items as unknown[]).length;
+            for (const field of inventorySelections) scans += Number(usesInventoryScan(getArgumentValues(inventory!, field, coerced)));
           }
         } catch (error) {
           if (error instanceof GraphQLError) markBadInput(error);
@@ -101,6 +106,9 @@ export const mcpAllowlist: ApolloServerPlugin<Context> = {
         }
         if (items > MAX_TAG_ITEMS) {
           throw refusal(`Claude can tag at most ${MAX_TAG_ITEMS} emails in one request, aliases included.`, 'BAD_USER_INPUT', 400);
+        }
+        if (scans > 1) {
+          throw refusal('Claude can request at most one full-store Shopify inventory scan per operation, aliases included.', 'BAD_USER_INPUT', 400);
         }
         if (selectionDepth(operation.selectionSet, fragments) > MAX_DEPTH) {
           throw refusal(`Claude can ask for fields at most ${MAX_DEPTH} levels deep.`, 'BAD_USER_INPUT', 400);
