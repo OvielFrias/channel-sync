@@ -993,8 +993,10 @@ export async function shopifyDataRequestExport(integrationId: string, requestId:
  * The file, its revision and the orders for the manager to review, read in one transaction, so the
  * review list always belongs to the file (a redaction cannot land between them).
  */
-export async function shopifyDataRequestDownload(integrationId: string, requestId: string, shop: string) {
+export async function shopifyDataRequestDownload(integrationId: string, requestId: string, shop: string, authorize?: (db: Db) => Promise<unknown>) {
   return prisma.$transaction(async db => {
+    // The caller's right to the request is checked in the same transaction that reads it.
+    await authorize?.(db);
     const request = await db.shopifyDataRequest.findUnique({ where: { integrationId_requestId: { integrationId, requestId } } });
     if (!request) return null;
     const { content, revision } = await dataRequestFile(db, request, shop);
@@ -1055,8 +1057,9 @@ function decimalString(scaled: bigint, scale: number): string {
  * file as it would be built now, so a file downloaded before a redaction, a later download or a sync
  * that changed the data cannot be the one marked sent. Returns false for an unknown request.
  */
-export async function markShopifyDataRequestSent(integrationId: string, requestId: string, exportRevision: string): Promise<boolean> {
+export async function markShopifyDataRequestSent(integrationId: string, requestId: string, exportRevision: string, authorize?: (db: Db) => Promise<unknown>): Promise<boolean> {
   return prisma.$transaction(async db => {
+    await authorize?.(db);
     const key = { integrationId_requestId: { integrationId, requestId } };
     const request = await db.shopifyDataRequest.findUnique({ where: key });
     if (!request) return false;

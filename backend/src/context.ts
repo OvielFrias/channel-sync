@@ -20,9 +20,9 @@ export function userIdFromAuthHeader(auth?: string): string | null {
  * the grant they were issued under is live, so revoking it in Settings ends access at once.
  */
 /** Whether a Claude (MCP) caller's grant is still live; true for app logins. */
-export async function mcpGrantLive(ctx: Context): Promise<boolean> {
+export async function mcpGrantLive(ctx: Context, db: Pick<typeof prisma, 'oAuthGrant'> = prisma): Promise<boolean> {
   if (!ctx.mcp) return true;
-  return !!await prisma.oAuthGrant.findFirst({
+  return !!await db.oAuthGrant.findFirst({
     where: { id: ctx.mcp.grantId, userId: ctx.userId ?? '', clientId: ctx.mcp.clientId, expiresAt: { gt: new Date() } },
     select: { id: true },
   });

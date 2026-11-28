@@ -720,6 +720,48 @@ test('live orders read before a connection change are not returned after it', as
   globalThis.fetch = base;
 });
 
+test('products are refused when the client gains a store during the read, not when another source changes', async t => {
+  const base = globalThis.fetch;
+  const productsQuery = 'query ($c: ID!) { clientShopifyProducts(clientId: $c) { id } }';
+  const pausedRead = async (during: () => Promise<void>) => {
+    const read = deferred<void>();
+    const resume = deferred<void>();
+    globalThis.fetch = (async () => {
+      read.resolve();
+      await resume.promise;
+      return Response.json({ data: { products: { nodes: [{ id: 'gid://shopify/Product/1', title: 'Tee', handle: 'tee' }], pageInfo: { hasNextPage: false, endCursor: null } } } });
+    }) as typeof fetch;
+    const pending = request(productsQuery, 'member', { c: 'client-a' });
+    await read.promise;
+    await during();
+    resume.resolve();
+    const result = await pending;
+    globalThis.fetch = base;
+    return result;
+  };
+  // Stores of this client left without a token by earlier tests cannot be read at all; set them aside.
+  const tokenless = await prisma.integration.findMany({ where: { clientId: 'client-a', platform: 'shopify', enabled: true, shopifyCredential: { is: { encryptedAccessToken: null } } }, select: { id: true } });
+  await prisma.integration.updateMany({ where: { id: { in: tokenless.map(row => row.id) } }, data: { enabled: false } });
+  t.after(async () => {
+    globalThis.fetch = base;
+    await prisma.integration.updateMany({ where: { id: { in: tokenless.map(row => row.id) } }, data: { enabled: true } });
+  });
+  // A Klaviyo integration removed meanwhile: the Shopify stores are unchanged, so the answer stands.
+  const mail = await prisma.integration.create({ data: { clientId: 'client-a', platform: 'klaviyo', sourceAccountId: 'KLV_DURING', sourceTimezone: 'UTC', currency: 'USD' } });
+  const { deleteIntegrations } = await import('./integration-removal.js');
+  const unrelated = await pausedRead(async () => { await prisma.$transaction(db => deleteIntegrations(db, { id: mail.id })); });
+  assert.equal(unrelated.errors, undefined, JSON.stringify(unrelated.errors));
+  // A second store connected meanwhile: its products were not read, so the answer is refused.
+  const added = await pausedRead(async () => {
+    await prisma.integration.create({ data: {
+      id: 'products-added', clientId: 'client-a', platform: 'shopify', sourceAccountId: 'products-added.myshopify.com', sourceTimezone: 'UTC', currency: 'USD',
+      shopifyCredential: { create: { encryptedAccessToken: encryptSecret('added-token') } },
+    } });
+  });
+  assert.match(added.errors?.[0]?.message ?? '', /connection changed/);
+  await prisma.integration.delete({ where: { id: 'products-added' } });
+});
+
 test('an unrelated write to the store during an inventory read does not refuse it', async t => {
   const shop = 'inventory-unrelated.myshopify.com';
   const id = await registerInventoryStore(shop);
@@ -2425,6 +2467,21 @@ test('a shop erasure acknowledged for a removed store is not applied by a retry 
   assert.equal(await prisma.shopifyOrder.count({ where: { integrationId: integration.id } }), 1);
   assert.equal((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId: integration.id } })).shopErasedAt, null);
   await prisma.integration.delete({ where: { id: integration.id } });
+});
+
+test('a download whose access check fails inside the read releases and records nothing', async () => {
+  const { applyShopifyWebhook, shopifyDataRequestDownload, markShopifyDataRequestSent } = await import('./shopify-oauth.js');
+  await cleanHistory();
+  await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 8500 }, orders_requested: [], data_request: { id: 8501 } })));
+  // Stands in for a manager removed between the first check and the read.
+  const lostAccess = async () => { throw new Error('Client or resource unavailable'); };
+  await assert.rejects(shopifyDataRequestDownload(integrationId, '8501', SHOP, lostAccess), /unavailable/);
+  assert.equal((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '8501' } })).exportedAt, null);
+  const download = (await shopifyDataRequestDownload(integrationId, '8501', SHOP))!;
+  await assert.rejects(markShopifyDataRequestSent(integrationId, '8501', download.exportRevision, lostAccess), /unavailable/);
+  assert.equal((await prisma.shopifyDataRequest.findFirstOrThrow({ where: { integrationId, requestId: '8501' } })).sentAt, null);
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
 });
 
 test('a data export includes the stored order totals', async () => {
