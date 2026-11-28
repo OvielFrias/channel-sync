@@ -98,7 +98,10 @@ echo 'PASS: nginx forwards one client address from its proxy to the backend.'
 
 # The MCP consent page is never framed and never passes its URL on as a referrer.
 consent=$(docker exec "cs-backend-$$" wget -S -T 5 -O /dev/null http://frontend/consent 2>&1 || :)
-for header in "Content-Security-Policy: frame-ancestors 'none'" 'X-Frame-Options: DENY' 'Referrer-Policy: no-referrer'; do
+# The page sends the full app CSP; it must forbid framing.
+printf '%s\n' "$consent" | grep -i 'Content-Security-Policy:' | grep -qF "frame-ancestors 'none'" \
+  || { echo "FAIL: nginx /consent does not send a Content-Security-Policy with frame-ancestors 'none'" >&2; exit 1; }
+for header in 'X-Frame-Options: DENY' 'Referrer-Policy: no-referrer'; do
   printf '%s\n' "$consent" | grep -qiF "$header" || { echo "FAIL: nginx /consent does not send $header" >&2; exit 1; }
 done
 echo 'PASS: nginx sends frame-ancestors none, X-Frame-Options DENY and no-referrer on /consent.'
