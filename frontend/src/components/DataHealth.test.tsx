@@ -200,7 +200,7 @@ describe('DataHealth', () => {
 
     const line = screen.getByText(/All connections are syncing\./);
     expect(line).toHaveTextContent('Last update 1h ago.');
-    expect(screen.queryByText('Manage')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Connections' })).toHaveAttribute('href', '/settings/connections');
   });
 
   it('caps the list at five rows and links to the rest', () => {
