@@ -112,7 +112,8 @@ export const FIXTURES: Record<string, [string, (args: Args) => unknown]> = {
 };
 const TOTALS = { totals: 'ClientOverviewTotals', previousTotals: 'ClientOverviewTotals' };
 const NESTED: Record<string, Record<string, string>> = {
-  ClientBusinessHealth: { stockRunway: 'BusinessHealthStockRunway' },
+  ClientBusinessHealth: { stockRunway: 'BusinessHealthStockRunway', profitPerOrder: 'BusinessHealthProfitPerOrder', cac: 'BusinessHealthCac' },
+  BusinessHealthProfitPerOrder: { perOrder: 'BusinessHealthProfitAverages' },
   ClientOverview: { ...TOTALS, days: 'ClientOverviewDay', channels: 'ClientChannelSummary', emailCampaigns: 'OverviewEmailSend' },
   EmailPerformance: { campaigns: 'EmailActivityStats', automations: 'EmailActivityStats' },
   EmailInsights: { groups: 'EmailInsightGroup', winningCombinations: 'EmailInsightRow', untriedCombinations: 'EmailUntriedCombination' },

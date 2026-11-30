@@ -471,6 +471,27 @@ describe('sample data on every screen', () => {
     expect(demoBusinessHealth(clientId, '2026-06-16', '2026-07-15', now).fixedExpenses).toBe('2926.6129');
   });
 
+  it('answers the Business Health query with profit and CAC samples based on the selected date range', async () => {
+    const clientId = demoClients[0].id;
+    const actualNow = Date.now();
+    const to = addDays(isoDay(actualNow), -2);
+    const from = addDays(to, -6);
+    const { data: { clientBusinessHealth: health } } = await run(documents.GET_CLIENT_BUSINESS_HEALTH, { clientId, from, to }, true);
+    const { orders, spend, revenue } = demoClientOverview(clientId, from, to, actualNow)!.totals;
+    expect(health.profitPerOrder.orderCount).toBe(orders);
+    expect(health.profitPerOrder.perOrder).toMatchObject({
+      __typename: 'BusinessHealthProfitAverages',
+      contributionBeforeAds: (revenue / Number(health.breakEvenRoas) / orders).toFixed(2),
+      contributionAfterAds: ((revenue / Number(health.breakEvenRoas) - spend) / orders).toFixed(2),
+    });
+    expect(health.cac).toMatchObject({
+      __typename: 'BusinessHealthCac', actualNewCustomerCac: (spend / health.cac.newCustomers).toFixed(2),
+      isFirstOrderFloor: false, reason: null,
+    });
+    expect(Number(health.cac.maxAffordableCac)).toBeGreaterThan(0);
+    expect(forwarded).toHaveLength(0);
+  });
+
   it('filters notes to the requested range', () => {
     const clientId = demoClients[0].id;
     expect(demoClientNotes(clientId, null, null, now)).toHaveLength(4);

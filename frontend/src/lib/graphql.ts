@@ -1110,11 +1110,7 @@ export const GET_CLIENT_BUSINESS_HEALTH = gql`
       breakEvenRoas actualMetaRoas metaRoasAvailable metaCurrencyMismatch notReachable costCoverage isEstimate belowBreakEven fixedExpenses
       profitPerOrder {
         orderCount
-        totals { netSales cogs shippingAndFulfilment paymentFees otherExpenses contributionBeforeAds adSpend contributionAfterAds fixedCosts netProfit }
-        perOrder { netSales cogs shippingAndFulfilment paymentFees otherExpenses contributionBeforeAds adSpend contributionAfterAds fixedCosts netProfit }
-        daily { day orderCount amounts { netSales cogs shippingAndFulfilment paymentFees otherExpenses contributionBeforeAds adSpend contributionAfterAds fixedCosts netProfit } }
-        products { productId units netSales cogs contributionBeforeAds costCoverage }
-        unallocated { netSales contributionBeforeAds }
+        perOrder { contributionBeforeAds contributionAfterAds adSpend }
       }
       cac(paybackDays: $paybackDays) {
         newCustomers guestOrdersExcluded actualNewCustomerCac maxAffordableCac cohortSize isFirstOrderFloor reason
