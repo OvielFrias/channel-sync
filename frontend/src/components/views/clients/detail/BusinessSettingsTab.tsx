@@ -199,9 +199,9 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
           : !settings.data && settings.loading ? <Skeleton className="h-16" />
           : expenses.length === 0 ? <p className="text-sm text-muted-foreground">No expenses added.</p>
           : <Table>
-            <TableHeader><TableRow>
-              <TableHead>Name</TableHead><TableHead>Type</TableHead><TableHead>Amount</TableHead>
-              <TableHead>Starts</TableHead><TableHead>Ends (inclusive)</TableHead>{canWrite && <TableHead>Actions</TableHead>}
+            <TableHeader className="bg-muted/35"><TableRow>
+              <TableHead>Name</TableHead><TableHead>Type</TableHead><TableHead className="text-right">Amount</TableHead>
+              <TableHead>Starts</TableHead><TableHead>Ends (inclusive)</TableHead>{canWrite && <TableHead className="text-right">Actions</TableHead>}
             </TableRow></TableHeader>
             <TableBody>
               {expenses.map(expense => (
@@ -209,9 +209,9 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
                   <TableCell className="font-medium">{expense.name}{expense.endDate && expense.endDate < today
                     && <Badge variant="outline" className="ml-2">Ended</Badge>}</TableCell>
                   <TableCell>{ExpenseLabels[expense.type]}</TableCell>
-                  <TableCell>{expense.amount}{expense.type === 'PER_ORDER_PERCENT' ? '%' : health?.currency ? ` ${health.currency}` : ''}</TableCell>
-                  <TableCell>{expense.startDate}</TableCell><TableCell>{expense.endDate ?? '—'}</TableCell>
-                  {canWrite && <TableCell>
+                  <TableCell className="text-right tabular-nums whitespace-nowrap">{expense.amount}{expense.type === 'PER_ORDER_PERCENT' ? '%' : health?.currency ? ` ${health.currency}` : ''}</TableCell>
+                  <TableCell className="whitespace-nowrap">{expense.startDate}</TableCell><TableCell className="whitespace-nowrap">{expense.endDate ?? '—'}</TableCell>
+                  {canWrite && <TableCell className="text-right whitespace-nowrap">
                     {(!expense.endDate || expense.endDate >= today) && <>
                       <Button size="sm" variant="ghost" aria-label={`End ${expense.name}`} onClick={() => setEdit({ kind: 'end', expense })}>End</Button>
                       <Button size="sm" variant="ghost" aria-label={`Replace ${expense.name}`} onClick={() => setEdit({ kind: 'replace', expense })}>Replace</Button>
@@ -223,7 +223,7 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
           </Table>}
       </Section>
       <Section title="Product settings" description="Shopify cost takes priority when it is available.">
-        <div className="mb-3 flex flex-wrap items-center gap-3 text-sm">
+        <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border bg-muted/25 px-3 py-2.5 text-sm">
           <span>Default lead time {defaults ?? 14} days</span>
           {canWrite && settings.data && <Button variant="outline" size="sm" onClick={() => setEdit({ kind: 'default', days: defaults })}>Edit default</Button>}
           <label className="inline-flex items-center gap-2">
@@ -242,18 +242,18 @@ export function BusinessSettingsTab({ clientId, today, canWrite, health, healthL
             </p>}
             {variants.length === 0 ? <p className="text-sm text-muted-foreground">{missingCost ? 'All listed variants have a cost.' : 'No product variants found.'}</p>
             : <Table>
-              <TableHeader><TableRow>
-                <TableHead>Variant</TableHead><TableHead>Shopify cost</TableHead><TableHead>Fallback cost</TableHead>
-                <TableHead>Lead time</TableHead>{(canWrite || openStock) && <TableHead>Actions</TableHead>}
+              <TableHeader className="bg-muted/35"><TableRow>
+                <TableHead>Variant</TableHead><TableHead className="text-right">Shopify cost</TableHead><TableHead className="text-right">Fallback cost</TableHead>
+                <TableHead className="text-right">Lead time</TableHead>{(canWrite || openStock) && <TableHead className="text-right">Actions</TableHead>}
               </TableRow></TableHeader>
               <TableBody>
                 {variants.map(row => (
                   <TableRow key={row.variantId} ref={row.variantId === focusVariant ? focusRow : undefined}
                     aria-current={row.variantId === focusVariant || undefined} className={row.variantId === focusVariant ? 'row-flash' : undefined}>
                     <TableCell className="font-medium">{variantName(row)}</TableCell>
-                    <TableCell>{row.unitCost ?? '—'}</TableCell><TableCell>{row.fallbackUnitCost ?? '—'}</TableCell>
-                    <TableCell>{row.leadTimeDays} days{row.variantLeadTimeDays == null ? ' (default)' : ''}</TableCell>
-                    {(canWrite || openStock) && <TableCell>
+                    <TableCell className="text-right tabular-nums">{row.unitCost ?? '—'}</TableCell><TableCell className="text-right tabular-nums">{row.fallbackUnitCost ?? '—'}</TableCell>
+                    <TableCell className="text-right tabular-nums whitespace-nowrap">{row.leadTimeDays} days{row.variantLeadTimeDays == null ? ' (default)' : ''}</TableCell>
+                    {(canWrite || openStock) && <TableCell className="text-right whitespace-nowrap">
                       {openStock && <Button size="sm" variant="ghost" aria-label={`Stock for ${variantName(row)}`}
                         onClick={() => openStock(row.variantId)}>Stock</Button>}
                       {canWrite && <Button size="sm" variant="ghost" aria-label={`Edit ${variantName(row)}`}

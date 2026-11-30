@@ -9,19 +9,18 @@ export function PresentationView() {
   return (
     <>
       <div className="space-y-1">
-        <h2 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Presentation</h2>
+        <h1 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Presentation</h1>
         <p className="text-xs text-muted-foreground sm:text-sm">
           Show ChannelSync to someone without showing real client data.
         </p>
       </div>
 
-      <Section title="Presentation mode">
-        <div className="flex items-start justify-between gap-6">
+      <Section title="Demo data">
+        <div className="flex items-start justify-between gap-4 rounded-xl border bg-card p-4 sm:gap-6">
           <div className="max-w-prose space-y-1 text-sm text-muted-foreground">
             <p>
-              Swaps every real client, connection and number for sample data from three fictional
-              brands. While it is on, saves, syncs and deletes are blocked and no client data is
-              loaded from the server.
+              Show sample clients and figures from three fictional brands. While presentation mode is on,
+              saves, syncs and deletes are blocked, and the dashboard only loads sample data.
             </p>
             <p>This only affects this browser. Everyone else still sees real data.</p>
           </div>
@@ -32,7 +31,7 @@ export function PresentationView() {
             aria-label="Presentation mode"
             onClick={() => setOn(!on)}
             className={cn(
-              'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border border-transparent p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               on ? 'bg-primary' : 'bg-input',
             )}
           >
@@ -40,7 +39,7 @@ export function PresentationView() {
               aria-hidden
               className={cn(
                 'block size-4 rounded-full bg-background shadow-sm transition-transform',
-                on ? 'translate-x-4' : 'translate-x-0',
+                on ? 'translate-x-5' : 'translate-x-0',
               )}
             />
           </button>

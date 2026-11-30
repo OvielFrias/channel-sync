@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { ChevronLeft, MoreHorizontal, Plus, ShoppingBag, Megaphone } from 'lucide-react';
+import { ArrowLeft, Mail, Megaphone, MoreHorizontal, Plug, Plus, ShoppingBag } from 'lucide-react';
 import { navigate } from '@/lib/router';
 import { cn } from '@/lib/utils';
 import { healthLabel } from '@/lib/client-health';
@@ -9,10 +9,9 @@ import { Button } from '@/components/ui/button';
 import { Link } from '@/components/ui/link';
 import { StatusDot } from '@/components/ui/status-dot';
 import {
-  channelLabel,
   connectablePlatforms,
   connectionLabel,
-  formatConnectionLabel,
+  platformLabel,
 } from '@/components/views/clients/channels';
 import type { DateRangeValue } from '@/lib/date-range';
 import { DateRangePicker, type DateRangeSelection } from './DateRangePicker';
@@ -43,6 +42,13 @@ function statusDotClass(status: string) {
   return 'bg-muted-foreground';
 }
 
+const channelShortcuts = {
+  shopify: { icon: ShoppingBag, tab: 'inventory' },
+  meta_ads: { icon: Megaphone, tab: 'ads' },
+  klaviyo: { icon: Mail, tab: 'email' },
+  omnisend: { icon: Mail, tab: 'email' },
+} as const;
+
 export function ClientHeader({
   client,
   healthStatus,
@@ -65,131 +71,120 @@ export function ClientHeader({
     healthReasons && healthReasons.length > 0 ? healthReasons.join(' · ') : statusLabel;
 
   return (
-    <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-        <Link
-          href="/clients"
-          className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <ChevronLeft className="size-4" />
-          Clients
-        </Link>
-        <span aria-hidden className="text-border">/</span>
-        <div className="flex flex-col gap-0.5">
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{client.name}</h1>
-            <span title={statusTitle}>
+    <header className="flex min-w-0 flex-col items-start gap-3 sm:gap-4">
+      <div className="flex w-full flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-1 basis-56">
+          <Link
+            href="/clients"
+            className="mb-1 inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <ArrowLeft className="size-3.5" aria-hidden />
+            Clients
+          </Link>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h1 className="min-w-0 text-xl font-semibold tracking-tight wrap-anywhere sm:text-2xl">{client.name}</h1>
+            <span className="shrink-0" title={statusTitle}>
               <StatusDot status={healthStatus} noData={healthNoData} label={statusLabel} />
             </span>
           </div>
           {healthReasons && healthReasons.length > 0 && (
-            <p className="text-xs text-muted-foreground">{healthReasons.join(' · ')}</p>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{healthReasons.join(' · ')}</p>
           )}
         </div>
+        <div className="ml-auto flex max-w-full items-center gap-1.5 sm:gap-2">
+          <DateRangePicker value={range} today={today} onChange={onSelectRange} />
 
-        {/* Channel chips */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:ml-2">
-          {integrations.map((intg) => {
-            const isShopify = intg.platform === 'shopify';
-            const isMeta = intg.platform === 'meta_ads';
-            const label = formatConnectionLabel(intg);
-            const state = connectionLabel(intg.connectionStatus);
-            const targetTab = isShopify ? 'inventory' : isMeta ? 'ads' : 'overview';
+          {/* Overflow menu: admin settings, plus delete for organization owners/admins */}
+          {(isAdmin || canDelete) && (
+            <DropdownMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
+              <DropdownMenu.Trigger asChild>
+                <Button variant="ghost" size="icon-sm" aria-label="Client settings menu">
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  align="end"
+                  className="z-50 min-w-44 overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-80"
+                >
+                  {isAdmin && (
+                    <>
+                      <DropdownMenu.Item
+                        className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground data-[highlighted]:bg-accent"
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          onOpenTimezone();
+                        }}
+                      >
+                        Reporting timezone
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item
+                        className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground data-[highlighted]:bg-accent"
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          navigate('/settings/connections');
+                        }}
+                      >
+                        Manage connections
+                      </DropdownMenu.Item>
+                    </>
+                  )}
+                  {canDelete && (
+                    <>
+                      {isAdmin && <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />}
+                      <DropdownMenu.Item
+                        className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs text-destructive outline-none hover:bg-destructive/10 data-[highlighted]:bg-destructive/10"
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          onDeleteClient();
+                        }}
+                      >
+                        Delete client
+                      </DropdownMenu.Item>
+                    </>
+                  )}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          )}
+        </div>
+      </div>
+
+      {(integrations.length > 0 || (isAdmin && connectablePlatforms(integrations).length > 0)) && (
+        <div role="group" aria-label="Client connections" className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {integrations.map((integration) => {
+            const shortcut = channelShortcuts[integration.platform as keyof typeof channelShortcuts];
+            const Icon = shortcut?.icon ?? Plug;
+            const label = platformLabel(integration.platform);
+            const state = connectionLabel(integration.connectionStatus);
+            const connected = integration.connectionStatus === 'connected';
 
             return (
-              <button
-                key={intg.id}
+              <Button
+                key={integration.id}
                 type="button"
-                aria-label={`${channelLabel(intg)} — ${state}`}
-                // The full provider id stays reachable for support without taking up the chip.
-                title={`${intg.sourceAccountId} · ${state}`}
-                onClick={() => onSelectTab(targetTab)}
-                className="inline-flex max-w-[12rem] items-center gap-1.5 rounded-full border bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                variant="outline"
+                size="sm"
+                aria-label={`${label} — ${state}`}
+                title={`${label} · ${state}`}
+                onClick={() => onSelectTab(shortcut?.tab ?? 'overview')}
+                className="h-8 gap-1.5 bg-background px-2.5 text-xs"
               >
-                {isShopify ? (
-                  <ShoppingBag className="size-3 shrink-0 text-muted-foreground" />
-                ) : isMeta ? (
-                  <Megaphone className="size-3 shrink-0 text-muted-foreground" />
-                ) : null}
-                <span className="truncate">{label}</span>
-                <span
-                  aria-hidden
-                  className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(intg.connectionStatus))}
-                />
-              </button>
+                <Icon className="size-3.5 text-muted-foreground" aria-hidden />
+                {label}
+                <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(integration.connectionStatus))} />
+                {!connected && <span className="font-normal text-muted-foreground">{state}</span>}
+              </Button>
             );
           })}
-
           {isAdmin && connectablePlatforms(integrations).length > 0 && (
-            <button
-              type="button"
-              onClick={onConnectPlatform}
-              className="inline-flex items-center gap-1 rounded-full border border-dashed px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground hover:text-foreground"
-            >
-              <Plus className="size-3" />
+            <Button type="button" variant="outline" size="sm" onClick={onConnectPlatform} className="h-8 gap-1.5 border-dashed px-2.5 text-xs text-muted-foreground">
+              <Plus className="size-3.5" aria-hidden />
               Connect
-            </button>
+            </Button>
           )}
         </div>
-      </div>
-
-      <div className="flex items-center gap-2 self-end sm:self-auto">
-        <DateRangePicker value={range} today={today} onChange={onSelectRange} />
-
-        {/* Overflow menu: admin settings, plus delete for organization owners/admins */}
-        {(isAdmin || canDelete) && (
-          <DropdownMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
-            <DropdownMenu.Trigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label="Client settings menu">
-                <MoreHorizontal className="size-4" />
-              </Button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content
-                align="end"
-                className="z-50 min-w-44 overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-80"
-              >
-                {isAdmin && (
-                  <>
-                    <DropdownMenu.Item
-                      className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground data-[highlighted]:bg-accent"
-                      onSelect={() => {
-                        setMenuOpen(false);
-                        onOpenTimezone();
-                      }}
-                    >
-                      Reporting timezone
-                    </DropdownMenu.Item>
-                    <DropdownMenu.Item
-                      className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs outline-none hover:bg-accent hover:text-accent-foreground data-[highlighted]:bg-accent"
-                      onSelect={() => {
-                        setMenuOpen(false);
-                        navigate('/settings/connections');
-                      }}
-                    >
-                      Manage connections
-                    </DropdownMenu.Item>
-                  </>
-                )}
-                {canDelete && (
-                  <>
-                    {isAdmin && <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />}
-                    <DropdownMenu.Item
-                      className="relative flex cursor-pointer select-none items-center rounded-sm px-2 py-1.5 text-xs text-destructive outline-none hover:bg-destructive/10 data-[highlighted]:bg-destructive/10"
-                      onSelect={() => {
-                        setMenuOpen(false);
-                        onDeleteClient();
-                      }}
-                    >
-                      Delete client
-                    </DropdownMenu.Item>
-                  </>
-                )}
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
-        )}
-      </div>
+      )}
     </header>
   );
 }

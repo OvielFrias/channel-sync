@@ -10,6 +10,7 @@ import { Section } from '@/components/ui/section';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
 
 /** Row from the admin-only `users` query: who exists and which clients they can open. */
 interface DirectoryUser {
@@ -21,9 +22,9 @@ interface DirectoryUser {
 
 function DefRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-baseline justify-between gap-6 py-2 first:pt-0 last:pb-0">
-      <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
-      <span className="min-w-0 truncate text-right text-sm font-mono">{value}</span>
+    <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-2 py-2 first:pt-0 last:pb-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="text-right text-sm [overflow-wrap:anywhere]">{value}</dd>
     </div>
   );
 }
@@ -35,11 +36,11 @@ export function AdminView() {
   const [membershipStatus, setMembershipStatus] = useState<string | null>(null);
 
   const { organizationId, loading: organizationLoading } = useOrganization();
-  const { data: clientsData, refetch: refetchClients } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
+  const { data: clientsData, loading: clientsLoading, error: clientsError, refetch: refetchClients } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
     variables: { organizationId },
     skip: organizationLoading,
   });
-  const { data: usersData, refetch: refetchUsers } = useQuery<{ users: DirectoryUser[] }>(GET_USERS, {
+  const { data: usersData, loading: usersLoading, error: usersError, refetch: refetchUsers } = useQuery<{ users: DirectoryUser[] }>(GET_USERS, {
     skip: !isAdmin,
   });
   const clients = clientsData?.clients ?? [];
@@ -76,11 +77,11 @@ export function AdminView() {
       aside={
         <>
           <Section title="Your session" description="Signed-in identity and role capabilities.">
-            <div className="divide-y">
+            <dl className="divide-y">
               <DefRow label="Email" value={user?.email ?? 'Unauthenticated'} />
               <DefRow label="Role" value={user?.role ?? 'None'} />
               <DefRow label="User ID" value={user?.id ?? 'None'} />
-            </div>
+            </dl>
             <p className="mt-2 text-xs text-muted-foreground">
               <span className="font-medium text-foreground">Admin</span> — create clients, integrations,
               memberships. <span className="font-medium text-foreground">User</span> — read-only on assigned
@@ -93,7 +94,7 @@ export function AdminView() {
               <div className="flex flex-col gap-2">
                 <Button
                   variant="outline"
-                  className="justify-between"
+                  className="h-auto min-h-9 flex-wrap justify-between gap-x-2 whitespace-normal py-2 text-left"
                   onClick={() => loginDemo('admin')}
                   disabled={isAdmin}
                 >
@@ -102,7 +103,7 @@ export function AdminView() {
                 </Button>
                 <Button
                   variant="outline"
-                  className="justify-between"
+                  className="h-auto min-h-9 flex-wrap justify-between gap-x-2 whitespace-normal py-2 text-left"
                   onClick={() => loginDemo('user')}
                   disabled={!isAdmin}
                 >
@@ -124,15 +125,17 @@ export function AdminView() {
         title="Client memberships"
         description="Grant or revoke a user's access to a client account."
       >
+        {usersError && <p role="alert" className="mb-3 text-sm text-destructive">The user directory could not be loaded.</p>}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <Label htmlFor="membership-user">User</Label>
             <Select
               id="membership-user"
               value={targetUserId}
               onChange={(e) => setTargetUserId(e.target.value)}
+              disabled={!isAdmin || usersLoading || !!usersError}
             >
-              <option value="">Select user…</option>
+              <option value="">{usersLoading ? 'Loading users…' : 'Select user…'}</option>
               {users.map((entry) => (
                 <option key={entry.id} value={entry.id}>
                   {entry.email}
@@ -141,12 +144,13 @@ export function AdminView() {
               ))}
             </Select>
           </div>
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <Label htmlFor="membership-client">Client</Label>
             <Select
               id="membership-client"
               value={selectedClientId}
               onChange={(e) => setSelectedClientId(e.target.value)}
+              disabled={!isAdmin || organizationLoading || clientsLoading || !!clientsError}
             >
               <option value="">Select client…</option>
               {clients.map((c) => (
@@ -159,14 +163,15 @@ export function AdminView() {
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button size="sm" onClick={() => handleAssign(true)} disabled={!isAdmin}>
+          <Button size="sm" onClick={() => handleAssign(true)} disabled={!isAdmin || !targetUserId || !selectedClientId}>
             Grant access
           </Button>
           <Button
             size="sm"
-            variant="destructive"
+            variant="outline"
+            className="text-destructive hover:text-destructive"
             onClick={() => handleAssign(false)}
-            disabled={!isAdmin}
+            disabled={!isAdmin || !targetUserId || !selectedClientId}
           >
             Revoke access
           </Button>
@@ -179,7 +184,7 @@ export function AdminView() {
         )}
 
         {membershipStatus && (
-          <p className={cn('mt-3 text-sm', statusIsError ? 'text-destructive' : 'text-success')}>
+          <p role={statusIsError ? 'alert' : 'status'} className={cn('mt-3 text-sm [overflow-wrap:anywhere]', statusIsError ? 'text-destructive' : 'text-success')}>
             {membershipStatus}
           </p>
         )}
@@ -188,10 +193,14 @@ export function AdminView() {
       <Section
         title="Client accounts"
         description="Members listed under each client can open it."
-        action={<span className="text-xs text-muted-foreground">{clients.length} clients</span>}
+        action={clientsData && <span className="text-xs text-muted-foreground">{clients.length} {clients.length === 1 ? 'client' : 'clients'}</span>}
         fill
       >
-        {clients.length === 0 ? (
+        {clientsError ? (
+          <p role="alert" className="text-sm text-destructive">Client accounts could not be loaded.</p>
+        ) : (organizationLoading || clientsLoading) && !clientsData ? (
+          <Skeleton className="h-16 w-full" />
+        ) : clients.length === 0 ? (
           <p className="py-4 text-sm text-muted-foreground">No client accounts yet.</p>
         ) : (
           <ul className="divide-y">
@@ -204,12 +213,15 @@ export function AdminView() {
                       {c.name}
                     </span>
                     <span className="shrink-0 text-xs text-muted-foreground">
-                      {members.length === 1 ? '1 member' : `${members.length} members`}
+                      {isAdmin && !usersLoading && !usersError && (members.length === 1 ? '1 member' : `${members.length} members`)}
                     </span>
                   </div>
                   {members.length === 0 ? (
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {isAdmin ? 'No members. Grant access above.' : 'Only administrators can see members.'}
+                      {!isAdmin ? 'Only administrators can see members.'
+                        : usersLoading ? 'Loading members…'
+                        : usersError ? 'Member details are unavailable.'
+                        : 'No members. Grant access above.'}
                     </p>
                   ) : (
                     <ul className="mt-1 space-y-1">

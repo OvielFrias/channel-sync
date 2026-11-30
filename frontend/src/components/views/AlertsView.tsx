@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore, type CSSProperties } from 'react';
+import { Check, CircleAlert } from 'lucide-react';
 import type { AlertItem } from '@/types';
 import { cn, formatCurrency } from '@/lib/utils';
 import type { HealthBreaches } from '@/lib/client-health';
@@ -17,6 +18,8 @@ import { StatusDot } from '@/components/ui/status-dot';
 import { Label } from '@/components/ui/label';
 import { Link } from '@/components/ui/link';
 import { Skeleton } from '@/components/ui/skeleton';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Button } from '@/components/ui/button';
 import {
   Table,
   TableBody,
@@ -197,7 +200,7 @@ export function AlertsView() {
   const activeRange: DateRangePreset = parseRangePreset(searchParams.get('range'));
   const rangeDays = RANGE_DAYS[activeRange];
 
-  const { items, stockAlerts, loading, error } = useClientsHealth(activeRange);
+  const { items, stockAlerts, loading, error, refetch } = useClientsHealth(activeRange);
   const alerts = useMemo(
     () => buildAlertFeed(items, rules, stockAlerts),
     [items, rules, stockAlerts],
@@ -237,12 +240,13 @@ export function AlertsView() {
   );
 
   const saveText = saveState !== 'idle' ? SAVE_STATE_TEXT[saveState] : null;
+  const countsUnavailable = Boolean(error) || (loading && items.length === 0);
 
   return (
-    <Page>
+    <Page className="lg:flex-none">
       <PageHeader
         title="Alerts"
-        description={`Clients breaking your rules in the last ${rangeDays} days, and the rules themselves.`}
+        description={`Review client alerts from the last ${rangeDays} days and manage thresholds.`}
         actions={
           <div
             role="group"
@@ -256,7 +260,7 @@ export function AlertsView() {
                 aria-pressed={activeRange === r}
                 onClick={() => selectRange(r)}
                 className={cn(
-                  'rounded-sm px-2.5 py-1 font-medium transition-colors',
+                  'min-h-8 rounded-sm px-3 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                   activeRange === r
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground',
@@ -271,17 +275,16 @@ export function AlertsView() {
 
       <StatStrip
         items={[
-          { label: 'Needs attention', value: String(badCount) },
-          { label: 'Warning', value: String(warnCount) },
-          { label: 'Low stock alerts', value: String(openStockCount) },
-          { label: 'On track', value: String(onTrackCount) },
-          { label: 'No data', value: String(noDataCount) },
-        ]}
+          { label: 'Needs attention', value: badCount },
+          { label: 'Warning', value: warnCount },
+          { label: 'Low stock alerts', value: openStockCount },
+          { label: 'On track', value: onTrackCount },
+          { label: 'No data', value: noDataCount },
+        ].map(({ label, value }) => ({ label, value: countsUnavailable ? '—' : value.toLocaleString() }))}
       />
 
-      <OpenDataRequests />
-
       <PageBody
+        className="lg:flex-none lg:grid-rows-none lg:items-start"
         aside={
           <>
             <Section
@@ -315,9 +318,9 @@ export function AlertsView() {
                     <div key={rule.key} className="py-3 first:pt-0 last:pb-0">
                       <div className="flex items-center justify-between gap-3">
                         <Label htmlFor={`rule-${rule.key}`}>{rule.label}</Label>
-                        <span className="shrink-0 text-sm tabular-nums">{rule.format(value)}</span>
+                        <span className="shrink-0 rounded bg-muted px-2 py-0.5 text-sm font-medium tabular-nums">{rule.format(value)}</span>
                       </div>
-                      <p className="mt-0.5 text-xs text-muted-foreground">{rule.help}</p>
+                      <p id={`rule-help-${rule.key}`} className="mt-0.5 text-xs text-muted-foreground">{rule.help}</p>
                       <input
                         id={`rule-${rule.key}`}
                         type="range"
@@ -325,6 +328,8 @@ export function AlertsView() {
                         max={rule.max}
                         step={rule.step}
                         value={value}
+                        aria-describedby={`rule-help-${rule.key}`}
+                        aria-valuetext={rule.format(value)}
                         disabled={!canEdit}
                         onChange={(event) =>
                           canEdit && setRules({ ...rules, [rule.key]: Number(event.target.value) })
@@ -332,7 +337,7 @@ export function AlertsView() {
                         style={rangeStyle(value, rule.min, rule.max)}
                         className="threshold-range mt-2 w-full disabled:cursor-not-allowed disabled:opacity-60"
                       />
-                      <p className="mt-1.5 text-xs text-muted-foreground">
+                      <p className="mt-1.5 break-words text-xs text-muted-foreground">
                         {breaching.length > 0 ? `Breaching now: ${breaching.join(', ')}` : 'No clients'}
                       </p>
                     </div>
@@ -354,21 +359,43 @@ export function AlertsView() {
           </>
         }
       >
+        <OpenDataRequests />
         <Section
           title="Active alerts"
-          description="One line per rule a client is breaking in the selected range."
+          description="Grouped by client, with the most urgent first."
         >
           {error ? (
-            <p className="py-4 text-sm text-destructive">{error.message}</p>
+            <div role="alert">
+              <EmptyState
+                className="py-8"
+                icon={<CircleAlert aria-hidden />}
+                title="Could not load client alerts"
+                action={<Button variant="outline" size="sm" onClick={() => void refetch().catch(() => {})}>Try again</Button>}
+              />
+            </div>
           ) : loading && items.length === 0 ? (
             <div aria-busy className="space-y-2">
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
           ) : items.length === 0 ? (
-            <p className="py-4 text-sm text-muted-foreground">No connected clients to evaluate yet.</p>
+            <EmptyState
+              className="py-8"
+              title="No connected clients to evaluate yet."
+              action={<Button asChild variant="outline" size="sm"><Link href={ROUTES.clients}>View clients</Link></Button>}
+            />
+          ) : alertGroups.length === 0 && noDataCount === items.length ? (
+            <EmptyState
+              className="py-8"
+              title="No client data in this date range"
+              description="Try a longer date range or check your client connections."
+            />
           ) : alertGroups.length === 0 ? (
-            <p className="py-4 text-sm text-muted-foreground">No client is breaking a rule.</p>
+            <EmptyState
+              className="py-8"
+              icon={<Check aria-hidden className="text-success" />}
+              title="No client is breaking a rule."
+            />
           ) : (
             <ul className="divide-y">
               {alertGroups.map((group) => {
@@ -376,12 +403,12 @@ export function AlertsView() {
                 const groupStock = stockByClient.get(group.clientId) ?? [];
                 return (
                   <li key={group.clientId} className="py-2.5 first:pt-0 last:pb-0">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-2.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
                         <StatusDot status={group.severity} dotOnly className="shrink-0" />
                         <Link
                           href={ROUTES.clientDetail(group.clientId)}
-                          className="truncate text-sm font-medium"
+                          className="min-w-0 break-words text-sm font-medium hover:underline"
                         >
                           {group.clientName}
                         </Link>
@@ -393,9 +420,9 @@ export function AlertsView() {
                         <span className="shrink-0 text-xs text-muted-foreground">Data as of {ago}</span>
                       )}
                     </div>
-                    <ul className="mt-1 space-y-0.5 pl-4">
+                    <ul className="mt-1 space-y-1.5 pl-4">
                       {group.alerts.map((alert) => (
-                        <li key={alert.id} className="text-xs">
+                        <li key={alert.id} className="break-words text-sm">
                           <span
                             className={cn(
                               'font-medium',
@@ -418,11 +445,7 @@ export function AlertsView() {
           )}
         </Section>
 
-        <Section
-          title="All clients"
-          fill
-          description="How the current thresholds classify each client in the selected range."
-        >
+        <Section title="All clients" description="Status and performance against your thresholds.">
           {error ? (
             <p className="py-4 text-sm text-muted-foreground">Couldn&apos;t load clients.</p>
           ) : loading && items.length === 0 ? (
@@ -473,7 +496,7 @@ export function AlertsView() {
                 })}
               </ul>
               <div className="hidden sm:block">
-                <Table>
+                <Table aria-label="Client rule status">
                   <TableHeader>
                     <TableRow className="[&_th]:h-8 [&_th]:px-2 sm:[&_th]:px-3">
                       <TableHead className="pl-0">Client</TableHead>

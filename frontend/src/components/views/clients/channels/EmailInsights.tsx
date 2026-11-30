@@ -38,10 +38,10 @@ export function EmailInsights({ clientId, integrationId, currency }: { clientId:
     <Section title="Insights"
       description={`${covers}Uses approved tags only. Rates count emails the provider reported recipients for; click counts include machine clicks.`}>
       <div className="mb-4 grid max-w-md grid-cols-2 gap-2">
-        <Select aria-label="Metric" value={metric} onChange={(e) => setMetric(e.target.value as EmailInsightMetric)}>
+        <Select className="min-w-0" aria-label="Metric" value={metric} onChange={(e) => setMetric(e.target.value as EmailInsightMetric)}>
           {Object.entries(METRICS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </Select>
-        <Select aria-label="Group by" value={by} onChange={(e) => setBy(e.target.value as EmailInsightGrouping)}>
+        <Select className="min-w-0" aria-label="Group by" value={by} onChange={(e) => setBy(e.target.value as EmailInsightGrouping)}>
           {Object.entries(GROUPS).map(([value, label]) => <option key={value} value={value}>By {label.toLowerCase()}</option>)}
         </Select>
       </div>

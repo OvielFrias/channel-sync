@@ -61,7 +61,7 @@ export function TimezoneDialog({
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 
           <div className="space-y-1.5">
             <Label htmlFor="client-timezone-input">Timezone</Label>
@@ -73,7 +73,7 @@ export function TimezoneDialog({
               required
             />
             <p className="text-xs text-muted-foreground">
-              Dates and day roll-overs for this client will be bucketed in this timezone.
+              Reports use this timezone to determine when each day starts and ends.
             </p>
           </div>
 

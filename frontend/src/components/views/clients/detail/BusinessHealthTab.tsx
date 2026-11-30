@@ -49,11 +49,11 @@ export function BusinessHealthTab({ health, today, openInventory, openSettings }
     : cac?.newCustomers === 0 ? 'No new customers in this date range.' : spendIssue;
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-4 py-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-lg border bg-muted/25 px-4 py-3 text-sm">
         <div>
           <p className="font-medium">{coverage == null ? 'Cost coverage unavailable' : `${coverage}% of net sales have a known unit cost`}</p>
           {health.isEstimate && (
-            <p className="text-muted-foreground">Missing unit costs can make the break-even estimate too low.</p>
+            <p className="mt-1 text-muted-foreground">Missing unit costs can make the break-even estimate too low.</p>
           )}
         </div>
         <Button variant="outline" size="sm" onClick={() => openSettings(health.isEstimate)}>
@@ -62,7 +62,9 @@ export function BusinessHealthTab({ health, today, openInventory, openSettings }
       </div>
 
       {health.computedAt && (
-        <p className="text-xs text-muted-foreground">Last calculated {new Date(health.computedAt).toLocaleString()}.</p>
+        <p className="text-xs text-muted-foreground">
+          Last calculated <time dateTime={health.computedAt}>{new Date(health.computedAt).toLocaleString()}</time>
+        </p>
       )}
       <Section title="Break-even ROAS" description={`Closed reporting days from ${health.from} through ${health.to}.`}>
         <StatStrip items={[
@@ -141,7 +143,7 @@ export function BusinessHealthTab({ health, today, openInventory, openSettings }
           : <>
             <p className="text-sm font-medium">{atRisk} {atRisk === 1 ? 'variant' : 'variants'} at risk</p>
             {urgent.length > 0 && <Table className="mt-2 [&_td]:py-2">
-              <TableHeader><TableRow>
+              <TableHeader className="bg-muted/35"><TableRow>
                 <TableHead>Variant</TableHead><TableHead>Reorder by</TableHead><TableHead>Stock-out date</TableHead>
               </TableRow></TableHeader>
               <TableBody>

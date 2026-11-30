@@ -77,7 +77,7 @@ function SingleStoreOrders({ integration }: { integration: Integration }) {
       )}
 
       {error ? (
-        <p className="text-sm text-destructive">{error.message}</p>
+        <StatusNote tone="error">Could not load Shopify orders: {error.message}</StatusNote>
       ) : loading ? (
         <div className="space-y-2">
           <Skeleton className="h-10 w-full" />
@@ -89,9 +89,9 @@ function SingleStoreOrders({ integration }: { integration: Integration }) {
           No orders found in the last 60 days for this store.
         </p>
       ) : (
-        <div className="overflow-y-auto max-h-[500px] rounded-md border">
+        <div className="max-h-[32rem] overflow-y-auto rounded-lg border">
           <Table className="[&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
-            <TableHeader className="sticky top-0 bg-background z-10 shadow-xs">
+            <TableHeader className="bg-muted/35">
               <TableRow>
                 <TableHead>Order</TableHead>
                 <TableHead>Date</TableHead>
@@ -209,7 +209,7 @@ function AllOrdersView({
       )}
 
       {anyError ? (
-        <p className="text-sm text-destructive">{anyError.message}</p>
+        <StatusNote tone="error">Could not load Shopify orders: {anyError.message}</StatusNote>
       ) : anyLoading && mergedOrders.length === 0 ? (
         <div className="space-y-2">
           <Skeleton className="h-10 w-full" />
@@ -221,9 +221,9 @@ function AllOrdersView({
           No orders found in the last 60 days for these stores.
         </p>
       ) : (
-        <div className="overflow-y-auto max-h-[500px] rounded-md border">
+        <div className="max-h-[32rem] overflow-y-auto rounded-lg border">
           <Table className="[&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
-            <TableHeader className="sticky top-0 bg-background z-10 shadow-xs">
+            <TableHeader className="bg-muted/35">
               <TableRow>
                 <TableHead>Order</TableHead>
                 <TableHead>Date</TableHead>
@@ -292,9 +292,9 @@ function StoredDailyTotals({
           No stored daily totals for this range.
         </p>
       ) : (
-        <div className="max-h-[420px] overflow-y-auto rounded-md border">
+        <div className="max-h-[26rem] overflow-y-auto rounded-lg border">
           <Table className="[&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
-            <TableHeader className="sticky top-0 bg-background z-10 shadow-xs">
+            <TableHeader className="bg-muted/35">
               <TableRow>
                 <TableHead>Date</TableHead>
                 <TableHead className="text-right">Orders</TableHead>

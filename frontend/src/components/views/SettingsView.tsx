@@ -4,6 +4,7 @@ import { useOrganization } from '@/context/OrganizationContext';
 import { ROUTES, settingsNavItems } from '@/lib/routes';
 import { replaceNavigate, useRoute } from '@/lib/router';
 import { Page } from '@/components/ui/page-layout';
+import { Skeleton } from '@/components/ui/skeleton';
 import { ConnectionsView } from './integrations/ConnectionsView';
 import { ConnectedApps } from './settings/ConnectedApps';
 import { MembersView } from './settings/MembersView';
@@ -40,6 +41,15 @@ export function SettingsView() {
     if (!matched && !loading) replaceNavigate(fallback);
   }, [matched, fallback, loading]);
 
-  if (!matched && loading) return null;
+  if (!matched && loading) {
+    return (
+      <Page className="lg:flex-none">
+        <div role="status" aria-label="Loading settings" className="space-y-3">
+          <Skeleton className="h-8 w-40" />
+          <Skeleton className="h-20 w-full" />
+        </div>
+      </Page>
+    );
+  }
   return <Page className="lg:flex-none">{SECTION_COMPONENTS[matched?.href ?? fallback]()}</Page>;
 }

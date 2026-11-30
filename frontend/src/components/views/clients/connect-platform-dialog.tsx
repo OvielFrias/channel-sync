@@ -271,7 +271,7 @@ export function ConnectPlatformDialog({
   if (created) {
     return (
       <Dialog open onOpenChange={(next) => !next && onClose()}>
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Send this link to the merchant</DialogTitle>
             <DialogDescription>
@@ -282,7 +282,7 @@ export function ConnectPlatformDialog({
 
           {created.installUrl ? (
             <div className="space-y-2">
-              <p className="break-all rounded-md border bg-muted/40 p-3 font-mono text-xs">
+              <p className="max-h-28 overflow-y-auto rounded-md border bg-muted/25 p-3 font-mono text-xs wrap-anywhere">
                 {created.installUrl}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -297,7 +297,7 @@ export function ConnectPlatformDialog({
                   </a>
                 </Button>
               </div>
-              {copyError && <p className="text-sm text-destructive">{copyError}</p>}
+              {copyError && <p role="alert" className="text-sm text-destructive">{copyError}</p>}
             </div>
           ) : (
             <p className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-warning">
@@ -319,7 +319,7 @@ export function ConnectPlatformDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Connect platform</DialogTitle>
           <DialogDescription>

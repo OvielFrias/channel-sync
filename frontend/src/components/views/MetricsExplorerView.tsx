@@ -65,14 +65,14 @@ export function MetricsExplorerView() {
   const [to, setTo] = useState(() => iso(1));
 
   const { organizationId, loading: organizationLoading } = useOrganization();
-  const { data: clientsData } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
+  const { data: clientsData, loading: clientsLoading, error: clientsError } = useQuery<{ clients: Client[] }>(GET_CLIENTS, {
     variables: { organizationId },
     skip: organizationLoading,
   });
   const clients = clientsData?.clients ?? [];
   const effectiveClientId = selectedClientId || (clients[0]?.id ?? '');
 
-  const { data: intData } = useQuery<{ integrations: Integration[] }>(GET_INTEGRATIONS, {
+  const { data: intData, loading: integrationsLoading, error: integrationsError } = useQuery<{ integrations: Integration[] }>(GET_INTEGRATIONS, {
     variables: { clientId: effectiveClientId },
     skip: !effectiveClientId,
   });
@@ -134,13 +134,15 @@ export function MetricsExplorerView() {
   });
 
   const metrics = metricsData?.metrics ?? [];
+  const preparingQuery = organizationLoading || clientsLoading || integrationsLoading;
+  const canQuery = !!effectiveIntegrationId && !!metricKey;
 
   return (
     <PageBody
       aside={
         <Section
           title="Query parameters"
-          description="Inspect normalized Metric records directly from the database."
+          description="Choose a client, connection, and date range to inspect the stored data."
           fill
         >
           <div className="grid grid-cols-1 gap-y-2.5">
@@ -149,6 +151,7 @@ export function MetricsExplorerView() {
               <Select
                 id="metric-client"
                 value={effectiveClientId}
+                disabled={preparingQuery || clients.length === 0}
                 onChange={(e) => {
                   setSelectedClientId(e.target.value);
                   setSelectedIntegrationId('');
@@ -157,6 +160,7 @@ export function MetricsExplorerView() {
                   setMetricSelection((current) => ({ ...current, key: '' }));
                 }}
               >
+                {clients.length === 0 && <option value="">{clientsLoading || organizationLoading ? 'Loading clients…' : 'No clients available'}</option>}
                 {clients.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -170,6 +174,7 @@ export function MetricsExplorerView() {
               <Select
                 id="metric-integration"
                 value={effectiveIntegrationId}
+                disabled={preparingQuery || integrations.length === 0}
                 onChange={(e) => {
                   const id = e.target.value;
                   const next = integrations.find((item) => item.id === id);
@@ -177,6 +182,7 @@ export function MetricsExplorerView() {
                   setMetricSelection(firstSelection(next?.platform ?? ''));
                 }}
               >
+                {integrations.length === 0 && <option value="">{integrationsLoading ? 'Loading connections…' : 'No connections available'}</option>}
                 {integrations.map((i) => (
                   <option key={i.id} value={i.id}>
                     {/* Developer screen: the readable name plus the raw id used by the API. */}
@@ -208,8 +214,8 @@ export function MetricsExplorerView() {
               </Select>
             </div>
 
-            <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
-              <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label htmlFor="metric-granularity">Granularity</Label>
                 <Input
                   id="metric-granularity"
@@ -220,7 +226,7 @@ export function MetricsExplorerView() {
                   placeholder="day | event"
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label htmlFor="metric-currency">Currency</Label>
                 <Input
                   id="metric-currency"
@@ -263,19 +269,19 @@ export function MetricsExplorerView() {
                 className="size-4 rounded accent-primary"
               />
               <Label htmlFor="metric-ismock" className="font-normal">
-                Include isMock fixtures
+                Show sample observations
               </Label>
             </div>
           </div>
 
-          {metricsError && (
-            <div className="mt-3 rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
-              {metricsError.message}
+          {(clientsError || integrationsError) && (
+            <div role="alert" className="mt-3 rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
+              {clientsError ? 'Could not load clients.' : 'Could not load connections.'}
             </div>
           )}
 
-          <div className="mt-4 flex gap-2">
-            <Button size="sm" onClick={() => refetch()}>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button size="sm" disabled={!canQuery || preparingQuery || metricsLoading} onClick={() => void refetch().catch(() => {})}>
               <Play className="size-4" />
               Run query
             </Button>
@@ -290,15 +296,21 @@ export function MetricsExplorerView() {
       <Section
         title="Observations"
         description="Stored as scaled BigInt integers; the formatted decimal applies the 10^scale factor."
-        action={<span className="text-xs text-muted-foreground">{metrics.length} observations</span>}
+        action={metrics.length > 0 && <span className="text-xs text-muted-foreground">{metrics.length} {metrics.length === 1 ? 'observation' : 'observations'}</span>}
         fill
       >
-        {metricsLoading ? (
+        {metricsLoading || preparingQuery ? (
           <div className="space-y-2">
             {Array.from({ length: 6 }).map((_, i) => (
               <Skeleton key={i} className="h-9 w-full" />
             ))}
           </div>
+        ) : metricsError ? (
+          <p role="alert" className="rounded-md border border-destructive/30 p-3 text-sm text-destructive [overflow-wrap:anywhere]">
+            Could not load observations. {metricsError.message}
+          </p>
+        ) : !canQuery ? (
+          <EmptyState title="Choose a connection" description="Select a client with a connection to inspect its metrics." />
         ) : metrics.length === 0 ? (
           <EmptyState
             title="No metrics found"

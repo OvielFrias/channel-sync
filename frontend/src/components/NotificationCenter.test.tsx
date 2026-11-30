@@ -104,5 +104,19 @@ describe('NotificationCenter', () => {
     expect(apolloState.variables).toMatchObject({
       filter: { includeDismissed: false, severity: ['CRITICAL'], read: false },
     });
+    expect(screen.getByText('No notifications match these filters.')).toBeInTheDocument();
+  });
+
+  it('closes with Escape and returns keyboard focus to the bell', async () => {
+    const user = userEvent.setup();
+    render(<NotificationCenter />);
+    const bell = screen.getByRole('button', { name: 'Notifications' });
+    await user.click(bell);
+    await user.tab();
+    expect(screen.getByRole('combobox', { name: 'Filter notification severity' })).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: 'Notifications' })).not.toBeInTheDocument();
+    expect(bell).toHaveFocus();
   });
 });

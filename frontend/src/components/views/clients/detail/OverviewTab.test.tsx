@@ -291,10 +291,10 @@ describe('OverviewTab channel breakdown', () => {
     const user = userEvent.setup();
     const { onSelectTab } = renderTab();
     const aside = screen.getByRole('complementary');
-    await user.click(within(aside).getByRole('button', { name: /brand\.myshopify\.com|brand/ }));
+    await user.click(within(aside).getByRole('button', { name: /^Shopify/ }));
     expect(onSelectTab).toHaveBeenLastCalledWith('inventory');
-    const emailRow = within(aside).getByRole('button', { name: /kl-1/ });
-    expect(emailRow).toHaveTextContent('Email account');
+    const emailRow = within(aside).getByRole('button', { name: /^Klaviyo/ });
+    expect(emailRow).toHaveTextContent('Email performance');
     expect(emailRow).not.toHaveTextContent('spend');
     await user.click(emailRow);
     expect(onSelectTab).toHaveBeenLastCalledWith('email');

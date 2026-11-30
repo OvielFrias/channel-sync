@@ -106,7 +106,7 @@ export function NoteDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{note ? 'Edit note' : 'Add note'}</DialogTitle>
           <DialogDescription>
@@ -114,7 +114,7 @@ export function NoteDialog({
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
-          {error && <p className="text-sm text-destructive">Error: {error}</p>}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="note-type">Type</Label>

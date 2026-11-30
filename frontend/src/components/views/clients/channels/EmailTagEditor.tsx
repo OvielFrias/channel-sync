@@ -34,7 +34,7 @@ function EmailPreview({ activityId, name }: { activityId: string; name: string }
   if (!data?.emailActivityContent) {
     return <p className="text-sm text-muted-foreground">No content yet. It is read on the next nightly sync.</p>;
   }
-  return <iframe title={`Email: ${name}`} sandbox="" srcDoc={data.emailActivityContent} className="h-full min-h-[24rem] w-full rounded-md border bg-white" />;
+  return <iframe title={`Email: ${name}`} sandbox="" srcDoc={data.emailActivityContent} className="block h-full w-full rounded-lg border bg-white" />;
 }
 
 /** Approved tags as badges, or the guesses marked as suggested. */
@@ -82,7 +82,7 @@ function ProductPicker({ products, selected, onChange }: {
               <ChevronDown className="size-4 text-muted-foreground" aria-hidden />
             </Button>
           </PopoverTrigger>
-          <PopoverContent className="flex max-h-80 flex-col gap-2">
+          <PopoverContent className="flex max-h-[min(20rem,var(--radix-popover-content-available-height))] max-w-[calc(100vw-2rem)] flex-col gap-2">
             <Input aria-label="Search products" placeholder="Search products" value={search} onChange={(e) => setSearch(e.target.value)} />
             {shown.length === 0 ? (
               <p className="text-xs text-muted-foreground">No products match.</p>
@@ -165,11 +165,11 @@ function EmailStats({ row, currency }: { row: EmailActivityStats; currency: stri
   return (
     <section aria-label="Email stats" className="flex flex-col gap-2">
       <h3 className="text-xs font-medium">Stats</h3>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+      <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         {stats.filter(([, value]) => value != null).map(([label, value]) => (
           <Fragment key={label}>
             <dt className="text-muted-foreground">{label}</dt>
-            <dd className="text-right tabular-nums">{value}</dd>
+            <dd className="text-right tabular-nums wrap-anywhere">{value}</dd>
           </Fragment>
         ))}
       </dl>
@@ -227,16 +227,16 @@ export function EmailTagEditor({ row, products, currency }: { row: EmailActivity
         {label}
       </button>
       <Dialog open={open} onOpenChange={reset}>
-        <DialogContent className="flex h-[85vh] max-w-5xl flex-col">
-          <DialogHeader>
-            <DialogTitle>{name}</DialogTitle>
+        <DialogContent className="flex h-[88dvh] max-w-5xl flex-col gap-3 p-4 sm:h-[85dvh] sm:gap-4 sm:p-6">
+          <DialogHeader className="pr-6 text-left">
+            <DialogTitle className="wrap-anywhere">{name}</DialogTitle>
             <DialogDescription>
               {tags.byClaude && 'Suggested by Claude. '}
               {approval && `${approval}. `}
               {tags.suggested ? 'Check the suggested tags against the email, then approve or change them.' : 'Change this email\'s tags.'}
             </DialogDescription>
           </DialogHeader>
-          <div className="grid min-h-0 flex-1 gap-4 md:grid-cols-[1fr_20rem]">
+          <div className="grid min-h-0 flex-1 grid-rows-[minmax(5.5rem,2fr)_minmax(0,3fr)] gap-3 md:grid-cols-[minmax(0,1fr)_minmax(14rem,20rem)] md:grid-rows-1 md:gap-4">
             <div className="min-h-0 overflow-auto">{open && <EmailPreview activityId={row.activityId} name={name} />}</div>
             <div className="flex min-h-0 flex-col gap-3 text-sm">
               <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
@@ -259,7 +259,7 @@ export function EmailTagEditor({ row, products, currency }: { row: EmailActivity
                   onRemove={(productId) => setProductIds(productIds.filter((selected) => selected !== productId))} />
                 <EmailStats row={row} currency={currency} />
               </div>
-              {error && <p className="text-xs text-destructive">{error}</p>}
+              {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
               <Button size="sm" onClick={save} disabled={saving}>{saving ? 'Saving…' : tags.suggested ? 'Approve' : 'Save'}</Button>
             </div>
           </div>

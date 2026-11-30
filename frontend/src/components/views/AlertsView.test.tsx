@@ -113,7 +113,7 @@ describe('AlertsView', () => {
 
     expect(screen.getByRole('heading', { name: 'Alerts' })).toBeInTheDocument();
     expect(
-      screen.getByText('Clients breaking your rules in the last 30 days, and the rules themselves.'),
+      screen.getByText('Review client alerts from the last 30 days and manage thresholds.'),
     ).toBeInTheDocument();
 
     expect(screen.getByText('MER below floor')).toBeInTheDocument();
@@ -218,6 +218,14 @@ describe('AlertsView', () => {
     render(<AlertsView />);
 
     expect(screen.getByText('No client is breaking a rule.')).toBeInTheDocument();
+  });
+
+  it('explains that there is no data when every client is unevaluated', () => {
+    mockItems = [defaultItems()[3]!];
+    render(<AlertsView />);
+
+    expect(screen.getByText('No client data in this date range')).toBeInTheDocument();
+    expect(screen.queryByText('No client is breaking a rule.')).not.toBeInTheDocument();
   });
 
   it('shows open low-stock alerts next to the rule breaches, counted separately', () => {

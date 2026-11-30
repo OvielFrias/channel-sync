@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { Bell, Check } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -23,6 +23,8 @@ type NotificationsQuery = {
 };
 
 export function NotificationCenter() {
+  const panelId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [severity, setSeverity] = useState<'ALL' | 'INFO' | 'WARNING' | 'CRITICAL'>('ALL');
   const [readState, setReadState] = useState<'ALL' | 'UNREAD' | 'READ'>('ALL');
@@ -49,22 +51,28 @@ export function NotificationCenter() {
 
   const notifications = data?.notifications.edges.map(({ node }) => node) ?? [];
   const unreadCount = data?.notificationUnreadCount ?? 0;
-  const clients = [...new Map(notifications.map((item) => [item.clientId, item.clientName])).entries()]
-    .map(([id, name]) => ({ id, name }));
+  const filtered = severity !== 'ALL' || readState !== 'ALL' || clientId !== 'ALL';
+  const clients = new Map(notifications.map((item) => [item.clientId, item.clientName]));
 
   return (
-    <div className="relative">
+    <div className="relative" onKeyDown={(event) => {
+      if (event.key !== 'Escape' || !open) return;
+      setOpen(false);
+      trigger.current?.focus();
+    }}>
       <button
+        ref={trigger}
         type="button"
         onClick={() => setOpen((current) => !current)}
         aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ''}`}
         aria-expanded={open}
-        className="relative flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+        aria-controls={open ? panelId : undefined}
+        className="relative flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Bell className="size-4" />
         {unreadCount > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-medium tabular-nums text-primary-foreground">
-            {unreadCount}
+          <span aria-hidden className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-medium tabular-nums text-primary-foreground">
+            {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
       </button>
@@ -72,15 +80,15 @@ export function NotificationCenter() {
       {open && (
         <>
           <button type="button" aria-hidden tabIndex={-1} onClick={() => setOpen(false)} className="fixed inset-0 z-40 cursor-default" />
-          <div className="absolute right-0 top-9 z-50 w-80 max-w-[min(20rem,calc(100vw-2rem))] rounded-md border bg-popover p-3 lg:right-auto lg:left-0">
-            <div className="flex items-center justify-between pb-2">
+          <section id={panelId} aria-label="Notifications" className="absolute right-0 top-10 z-50 flex max-h-[calc(100dvh-6rem)] w-88 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto overscroll-contain rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg lg:right-auto lg:left-0">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pb-3">
               <h2 className="text-sm font-medium">
                 Notifications
                 {unreadCount > 0 && (
                   <span className="text-xs font-normal text-muted-foreground"> · {unreadCount} unread</span>
                 )}
               </h2>
-              {unreadCount > 0 && (
+              {!presenting && unreadCount > 0 && (
                 <button
                   type="button"
                   onClick={() => void markAllRead({ variables: { filter: notificationFilter } })}
@@ -90,14 +98,14 @@ export function NotificationCenter() {
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-1 pb-2">
-              <label className="text-[10px] text-muted-foreground">
+            <div className="grid grid-cols-3 gap-2 pb-3">
+              <label className="min-w-0 text-xs text-muted-foreground">
                 Severity
                 <select
                   aria-label="Filter notification severity"
                   value={severity}
                   onChange={(event) => setSeverity(event.target.value as typeof severity)}
-                  className="mt-1 h-7 w-full rounded-md border bg-background px-1 text-xs text-foreground"
+                  className="mt-1 h-8 w-full rounded-md border bg-background px-1.5 text-xs text-foreground"
                 >
                   <option value="ALL">All</option>
                   <option value="INFO">Info</option>
@@ -105,30 +113,30 @@ export function NotificationCenter() {
                   <option value="CRITICAL">Critical</option>
                 </select>
               </label>
-              <label className="text-[10px] text-muted-foreground">
-                Read
+              <label className="min-w-0 text-xs text-muted-foreground">
+                Status
                 <select
                   aria-label="Filter notification read state"
                   value={readState}
                   onChange={(event) => setReadState(event.target.value as typeof readState)}
-                  className="mt-1 h-7 w-full rounded-md border bg-background px-1 text-xs text-foreground"
+                  className="mt-1 h-8 w-full rounded-md border bg-background px-1.5 text-xs text-foreground"
                 >
                   <option value="ALL">All</option>
                   <option value="UNREAD">Unread</option>
                   <option value="READ">Read</option>
                 </select>
               </label>
-              <label className="text-[10px] text-muted-foreground">
+              <label className="min-w-0 text-xs text-muted-foreground">
                 Client
                 <select
                   aria-label="Filter notification client"
                   value={clientId}
                   onChange={(event) => setClientId(event.target.value)}
-                  className="mt-1 h-7 w-full rounded-md border bg-background px-1 text-xs text-foreground"
+                  className="mt-1 h-8 w-full rounded-md border bg-background px-1.5 text-xs text-foreground"
                 >
                   <option value="ALL">All</option>
-                  {clients.map((client) => (
-                    <option key={client.id} value={client.id}>{client.name}</option>
+                  {[...clients].map(([id, name]) => (
+                    <option key={id} value={id}>{name}</option>
                   ))}
                 </select>
               </label>
@@ -140,7 +148,9 @@ export function NotificationCenter() {
                 Could not load notifications.
               </p>
             ) : notifications.length === 0 ? (
-              <p className="px-3 py-5 text-center text-xs text-muted-foreground">Nothing needs attention.</p>
+              <p className="px-3 py-5 text-center text-sm text-muted-foreground">
+                {filtered ? 'No notifications match these filters.' : 'Nothing needs attention.'}
+              </p>
             ) : (
               <ul className="-mx-3 divide-y">
                 {notifications.map((notification) => (
@@ -155,13 +165,15 @@ export function NotificationCenter() {
                       }}
                       className={cn(
                         'flex w-full items-start gap-2.5 px-3 py-2.5 transition-colors hover:bg-muted/50',
-                        notification.read && 'opacity-50',
+                        !notification.read && 'bg-muted/30',
                       )}
                     >
-                      <StatusDot status={notification.severity === 'CRITICAL' ? 'bad' : 'warn'} dotOnly className="mt-0.5 shrink-0" />
+                      <StatusDot status={notification.severity === 'CRITICAL' ? 'bad' : 'warn'}
+                        noData={notification.severity === 'INFO'} label={notification.severity.toLowerCase()}
+                        dotOnly className="mt-2 shrink-0" />
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-medium">{notification.title}</span>
-                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                        <span className={cn('block text-sm wrap-anywhere', !notification.read && 'font-semibold')}>{notification.title}</span>
+                        <span className="mt-0.5 block text-xs leading-relaxed wrap-anywhere text-muted-foreground">
                           <span className="font-medium text-foreground">{notification.clientName}</span> · {notification.message}
                         </span>
                       </span>
@@ -178,7 +190,7 @@ export function NotificationCenter() {
                 View all alerts
               </Link>
             </div>
-          </div>
+          </section>
         </>
       )}
     </div>

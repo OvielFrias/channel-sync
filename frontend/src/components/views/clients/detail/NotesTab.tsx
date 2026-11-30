@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { ExternalLink, Pencil, Plus, StickyNote, Trash2 } from 'lucide-react';
 import type { ClientNote } from '@/types';
 import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
 import { Section } from '@/components/ui/section';
+import { Select } from '@/components/ui/select';
 import { NOTE_TYPE_LABEL } from './note-types';
 
 export interface NotesTabProps {
@@ -11,6 +13,8 @@ export interface NotesTabProps {
   onEditNote: (note: ClientNote) => void;
   onDeleteNote: (id: string) => void;
 }
+
+const noteDate = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' });
 
 export function NotesTab({
   notes,
@@ -27,56 +31,51 @@ export function NotesTab({
       <Section
         fill
         title="Notes & timeline events"
-        description="Record promotions, redesigns, pricing changes, and outages to explain swings in blended metrics."
         action={
-          <div className="flex items-center gap-2">
-            <select
-              value={filterType}
-              onChange={(e) => setFilterType(e.target.value)}
-              className="h-8 rounded-md border bg-background px-2 text-xs"
-              aria-label="Filter notes by type"
-            >
+          <Button size="sm" onClick={onAddNote}>
+            <Plus className="size-4" aria-hidden />
+            Add note
+          </Button>
+        }
+      >
+        {notes.length > 0 && (
+          <div className="mb-3 max-w-40">
+            <Select value={filterType} onChange={(event) => setFilterType(event.target.value)} aria-label="Filter notes by type">
               <option value="ALL">All types</option>
               <option value="PROMO">Promotions</option>
               <option value="SITE_TEST">Site tests</option>
               <option value="OTHER">Other</option>
-            </select>
-            <Button size="sm" onClick={onAddNote}>
-              <Plus className="size-4" />
-              Add note
-            </Button>
+            </Select>
           </div>
-        }
-      >
+        )}
         {filteredNotes.length === 0 ? (
-          <div className="py-12 text-center text-sm text-muted-foreground">
-            {notes.length === 0
-              ? 'No notes yet. Add your first note to give context to your daily charts.'
-              : 'No notes match the selected type filter.'}
-          </div>
+          <EmptyState icon={<StickyNote aria-hidden />}
+            title={notes.length === 0 ? 'No notes yet' : 'No notes match this type'}
+            description={notes.length === 0 ? 'Record a promotion, site test, or outage to add context to daily performance.' : undefined}
+            action={notes.length > 0 && <Button variant="outline" size="sm" onClick={() => setFilterType('ALL')}>Clear filter</Button>} />
         ) : (
           <div className="divide-y overflow-y-auto">
             {filteredNotes.map((note) => (
-              <article key={note.id} className="flex items-start justify-between gap-4 py-3 first:pt-0 last:pb-0">
-                <div className="min-w-0 space-y-1">
+              <article key={note.id} className="flex items-start justify-between gap-2 py-4 first:pt-1 sm:gap-4">
+                <div className="min-w-0 space-y-1.5 wrap-anywhere">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <span className="font-medium text-foreground">{NOTE_TYPE_LABEL[note.type]}</span>
                     <span>·</span>
-                    <span>{new Date(note.startDate).toLocaleDateString()}</span>
+                    <time dateTime={note.startDate}>{noteDate.format(new Date(note.startDate))}</time>
                     {note.endDate && (
                       <>
                         <span>–</span>
-                        <span>{new Date(note.endDate).toLocaleDateString()}</span>
+                        <time dateTime={note.endDate}>{noteDate.format(new Date(note.endDate))}</time>
                       </>
                     )}
                     {note.status && (
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-mono">
+                      <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium">
                         {note.status}
                       </span>
                     )}
                   </div>
                   <h3 className="text-sm font-medium">{note.title}</h3>
-                  <p className="text-sm text-muted-foreground whitespace-pre-wrap">{note.body}</p>
+                  <p className="text-sm leading-relaxed text-muted-foreground whitespace-pre-wrap">{note.body}</p>
                   {note.result && (
                     <p className="text-xs font-medium text-accent-blue">Result: {note.result}</p>
                   )}
@@ -85,9 +84,11 @@ export function NotesTab({
                       href={note.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-block break-all text-xs text-accent-blue underline-offset-4 hover:underline"
+                      title={note.url}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-accent-blue underline-offset-4 hover:underline"
                     >
-                      {note.url}
+                      View reference <ExternalLink aria-hidden className="size-3" />
+                      <span className="sr-only"> (opens in a new tab)</span>
                     </a>
                   )}
                 </div>
@@ -104,6 +105,7 @@ export function NotesTab({
                     variant="ghost"
                     size="icon-sm"
                     aria-label="Delete note"
+                    className="text-muted-foreground hover:text-destructive"
                     onClick={() => onDeleteNote(note.id)}
                   >
                     <Trash2 className="size-4" />

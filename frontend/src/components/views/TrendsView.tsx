@@ -142,7 +142,7 @@ function Segmented<T extends string>({
   compact?: boolean;
 }) {
   return (
-    <div role="group" aria-label={label} className="inline-flex h-8 items-center rounded-md border p-0.5">
+    <div role="group" aria-label={label} className="inline-flex max-w-full flex-wrap items-center rounded-md border bg-muted/30 p-0.5">
       {options.map((option) => (
         <button
           key={option.value}
@@ -150,10 +150,10 @@ function Segmented<T extends string>({
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
           className={cn(
-            'h-7 rounded-sm transition-colors hover:text-foreground',
+            'min-h-8 rounded-sm transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
             compact ? 'px-2 text-xs sm:px-2.5 sm:text-sm' : 'px-2.5 text-sm',
             value === option.value ? 'font-medium text-foreground' : 'text-muted-foreground',
-            option.value === value && 'bg-muted',
+            option.value === value && 'bg-background shadow-sm',
           )}
         >
           {option.label}
@@ -555,15 +555,14 @@ export function TrendsView() {
   const header = (
     <PageHeader
       title="Trends"
-      description={`Last ${rangeDays} days for ${scopeLabel}, compared with the previous ${rangeDays} days.`}
+      description={`Last ${rangeDays} days for ${scopeLabel}. Changes compare with the previous period.`}
       actions={
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">Scope</span>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex min-w-0 max-w-full items-center gap-2">
+            <label htmlFor="trends-scope" className="text-xs font-medium text-muted-foreground">Scope</label>
             <Select
               id="trends-scope"
-              aria-label="Scope"
-              className="h-8 w-52 truncate py-0 leading-5"
+              className="h-9 w-44 max-w-full truncate py-0 leading-5 sm:w-52"
               value={selectedClientId}
               onChange={(e) => updateSearch({ client: e.target.value })}
             >
@@ -579,7 +578,7 @@ export function TrendsView() {
             </Select>
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">Range</span>
+            <span className="text-xs font-medium text-muted-foreground">Range</span>
             <Segmented
               label="Date range"
               value={rangePreset}
@@ -624,7 +623,7 @@ export function TrendsView() {
   ];
 
   return (
-    <Page>
+    <Page className="lg:flex-none">
       {header}
 
       {queryError && (
@@ -689,6 +688,7 @@ export function TrendsView() {
       />
 
       <PageBody
+        className="lg:flex-none lg:grid-rows-none lg:items-start"
         aside={
           <>
             <Section title="Period summary">
@@ -725,7 +725,7 @@ export function TrendsView() {
               )}
             </Section>
 
-            {isSingleClient ? (
+            {isSingleClient && selectedClient ? (
               <Section title="Client">
                 <Link
                   href={ROUTES.clientDetail(selectedClientId)}
@@ -735,7 +735,7 @@ export function TrendsView() {
                   <ChevronRight aria-hidden className="size-3.5" />
                 </Link>
               </Section>
-            ) : (
+            ) : !isSingleClient && (
               <Section
                 title="Clients"
                 description="Revenue share and MER by client."
@@ -790,13 +790,11 @@ export function TrendsView() {
           </>
         }
       >
-        <Section
-          title="Daily trend"
-          description={`${LINE_LABEL[lineMetric]} (line) and ${BAR_LABEL[barMetric].toLowerCase().replace('meta', 'Meta')} (bars). MER on the right axis is Shopify revenue divided by Meta ad spend.`}
-          action={
-            <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
-              <div className="flex items-center gap-1.5">
-                <span className="hidden text-xs text-muted-foreground md:inline">Line</span>
+        <Section title="Daily trend" description="MER is Shopify revenue divided by Meta ad spend.">
+          {hasData && (
+            <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="w-7 shrink-0 text-xs font-medium text-muted-foreground">Line</span>
                 <Segmented
                   label="Line metric"
                   value={lineMetric}
@@ -808,8 +806,8 @@ export function TrendsView() {
                   ]}
                 />
               </div>
-              <div className="flex items-center gap-1.5">
-                <span className="hidden text-xs text-muted-foreground md:inline">Bars</span>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="w-7 shrink-0 text-xs font-medium text-muted-foreground">Bars</span>
                 <Segmented
                   label="Bar metric"
                   value={barMetric}
@@ -823,11 +821,10 @@ export function TrendsView() {
                 />
               </div>
             </div>
-          }
-        >
+          )}
           {isLoading && !hasData ? (
-            <div className="space-y-3 py-6">
-              <Skeleton className="h-48 w-full" />
+            <div aria-busy="true" aria-label="Loading daily trend" className="py-2">
+              <Skeleton className="h-56 w-full lg:h-60 2xl:h-72" />
             </div>
           ) : !hasData ? (
             <EmptyState
@@ -914,11 +911,11 @@ export function TrendsView() {
         </Section>
 
         {hasData && (
-          <Section title="Daily" description="Newest first." fill>
-            <Table className="text-xs [&_td]:px-2 [&_td]:py-1.5 [&_th]:h-8 [&_th]:px-2">
-              <TableHeader className="sticky top-0 bg-background">
+          <Section title="Daily performance">
+            <Table aria-label="Daily performance, most recent date first" className="text-xs [&_td]:px-2 [&_td]:py-2 [&_th]:h-9 [&_th]:px-2">
+              <TableHeader>
                 <TableRow>
-                  <TableHead>Date</TableHead>
+                  <TableHead className="sticky left-0 bg-background">Date</TableHead>
                   <TableHead className="text-right">Meta spend</TableHead>
                   <TableHead className="text-right">Shopify revenue</TableHead>
                   <TableHead className="text-right">MER</TableHead>
@@ -931,7 +928,7 @@ export function TrendsView() {
               <TableBody>
                 {[...trendData].reverse().map((d) => (
                   <TableRow key={d.date}>
-                    <TableCell className="whitespace-nowrap font-medium">{d.label}</TableCell>
+                    <TableCell className="sticky left-0 whitespace-nowrap bg-background font-medium">{d.label}</TableCell>
                     <TableCell className="text-right tabular-nums text-muted-foreground">
                       {formatCurrency(d.spend, 2)}
                     </TableCell>

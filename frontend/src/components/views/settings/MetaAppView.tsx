@@ -56,14 +56,14 @@ export function MetaAppView() {
   return (
     <>
       <div className="space-y-1">
-        <h2 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Meta app</h2>
+        <h1 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Meta app</h1>
         <p className="text-xs text-muted-foreground sm:text-sm">
           The Facebook app used by Connect with Facebook on the Connections page. Find these values
           in the Meta for Developers dashboard under App settings → Basic.
         </p>
       </div>
 
-      {error && <p className="text-sm text-destructive">Could not load the Meta app: {error.message}</p>}
+      {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive [overflow-wrap:anywhere]">Could not load the Meta app: {error.message}</p>}
 
       {!error &&
         (loading && !settings ? (
@@ -81,7 +81,7 @@ export function MetaAppView() {
               <Badge variant={configured ? 'success' : 'warning'}>
                 {configured ? 'Configured' : 'Not configured'}
               </Badge>
-              <span className={configured ? 'text-muted-foreground' : 'text-warning'}>
+              <span className={cn('[overflow-wrap:anywhere]', configured ? 'text-muted-foreground' : 'text-warning')}>
                 {configured
                   ? `App ID ${appIdSaved}`
                   : `Add the ${missingCredentials.join(' and ')} below. Connect with Facebook won't work until this is saved.`}
@@ -90,7 +90,7 @@ export function MetaAppView() {
             {configured && (
               <Link
                 href={ROUTES.connections}
-                className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
+                className="font-medium underline underline-offset-4"
               >
                 Next: connect the agency Meta account
               </Link>
@@ -153,7 +153,7 @@ export function MetaAppView() {
       >
         {settings?.metaRedirectUri ? (
           <div className="flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
-            <p className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+            <p className="min-w-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
               {settings.metaRedirectUri}
             </p>
             <CopyButton value={settings.metaRedirectUri} label="redirect URI" />
