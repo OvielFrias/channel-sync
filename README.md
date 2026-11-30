@@ -1,249 +1,73 @@
 # ChannelSync
 
-**ChannelSync: Unified Marketing Analytics and Multi-Client Intelligence Platform**
+ChannelSync is a marketing analytics dashboard for e-commerce agencies. It brings each client's Shopify, Meta Ads, and Klaviyo or Omnisend data into one workspace so account managers can see which clients need attention and what to check next.
 
-ChannelSync connects each client's Shopify store, Meta Ads account, and Klaviyo or Omnisend email platform into one agency dashboard. It ranks which clients need attention, tracks stock and Business Health (stock runway and break-even ROAS), alerts on low stock and margin problems, tags email campaigns for insights, and can be used from Claude through an MCP connector. It runs as a hosted, invitation-only, multi-organization web app.
+## Quick start
 
-```
- ██████╗ ██╗  ██╗ █████╗ ███╗   ██╗███╗   ██╗███████╗██╗     ███████╗██╗   ██╗███╗   ██╗ ██████╗
-██╔════╝ ██║  ██║██╔══██╗████╗  ██║████╗  ██║██╔════╝██║     ██╔════╝╚██╗ ██╔╝████╗  ██║██╔════╝
-██║      ███████║███████║██╔██╗ ██║██╔██╗ ██║█████╗  ██║     ███████╗ ╚████╔╝ ██╔██╗ ██║██║
-██║      ██╔══██║██╔══██║██║╚██╗██║██║╚██╗██║██╔══╝  ██║     ╚════██║  ╚██╔╝  ██║╚██╗██║██║
-╚██████╗ ██║  ██║██║  ██║██║ ╚████║██║ ╚████║███████╗███████╗███████║   ██║   ██║ ╚████║╚██████╗
- ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝  ╚═══╝╚══════╝╚══════╝╚══════╝   ╚═╝   ╚═╝  ╚═══╝ ╚═════╝
-                unified marketing analytics · multi-client intelligence platform
-```
-
-## Why this project exists
-
-E-commerce agencies run every one of their clients across Shopify, Meta
-Ads, Meta Business Suite, Google Ads, and Klaviyo/Omnisend — each platform
-has its own dashboard and its own definition of the same metric. There's no
-single place that answers the question an account manager actually asks in
-the morning: **which of my client accounts needs attention right now?**
-
-Existing tools each solve one slice (Triple Whale for attribution, Looker
-Studio for reporting, AdManage.ai for controls) but none combine:
-
-- standardized cross-platform data behind one schema,
-- a multi-client agency view instead of single-brand dashboards,
-- user-configurable alert rules (ROAS drops, CPA spikes, stock-outs).
-
-## What we're building
-
-One dashboard that pulls each client's storefront and ad data into
-normalized metrics, evaluates it against rules the user controls, and
-surfaces only the accounts that need attention. Built as a five-person
-university capstone: 8 weeks, 4 two-week sprints, agile — covering
-frontend & dashboard design, backend, database design & standardization
-(+ security/auth), external API integrations, and data analysis / AI
-features as the stretch goal.
-
-## Quick Start
-
-### Backend session API
-
-`login` and `signup` return a short-lived access JWT and an opaque refresh token.
-`refresh(refreshToken: String!)` consumes that refresh token and returns a new
-pair atomically within the same login session. Invalid, expired, rotated, or revoked tokens all return
-`UNAUTHENTICATED` with the message `Invalid refresh token`.
-
-`logout(refreshToken: String): Boolean!` revokes the whole login session,
-including tokens rotated from the presented token. It does not require a valid
-access JWT; possession of any retained refresh token from that session authorizes
-revocation. Missing, unknown, and already-revoked tokens return `true`, so callers
-can always clear local session state. Other logins by the same user and other
-users remain active. Existing access JWTs remain valid until their normal expiry
-(`JWT_ACCESS_TTL`, default 15 minutes).
-
-Reusing a rotated token within 60 seconds fails without revoking the session,
-allowing concurrent tabs to keep the winning refresh response. Reuse more than
-60 seconds after rotation revokes the session. Rotated token hashes are retained
-for logout/replay detection until their expiration; successful rotation prunes
-expired rows in that session. Logout using a pruned token cannot identify its
-former session. Inactive expired sessions are not globally swept by this change.
-This targets the current single-process backend; multi-process SQLite contention
-can still return a transient database error.
-
-### Account access policy
-
-Production account creation is invitation-only after the initial operator account
-has been created. Organization owners and admins create single-use invitations;
-invitees use `/invite` to create an account or join an existing one. A deployment
-may explicitly opt into public signup with `ALLOW_PUBLIC_SIGNUP=true`, but this is
-not the default and should only be used when the operator accepts the additional
-account-provisioning risk.
-
-Password recovery is not part of the current MVP. Users who cannot sign in must
-contact their organization administrator. Demo accounts and demo credentials are
-development-only: production startup and demo seeding do not create or enable
-them.
-
-Migration `20261015000000_refresh_sessions` gives each existing token its own
-session ID and preserves existing logins. Apply migrations before running this
-backend version. Downgrading requires restoring the pre-upgrade database backup.
-
-The frontend (#47) coordinates in-flight refreshes across tabs, reads the latest
-token from shared `localStorage` before each refresh, sends the newest token on
-logout, and discards late refresh responses after logout. A tab refreshing a stale
-in-memory token more than 60 seconds after rotation would revoke every tab's session,
-so keep that coordination in place when changing session code.
-
-### 1. Run both Backend and Frontend
-
-From the project root:
+Install Bun, Make, and OpenSSL. From the repository root, start the development app.
 
 ```bash
 make run
 ```
 
-Or run each service individually:
+The setup installs dependencies, applies SQLite migrations, seeds the demo workspace, and starts the [dashboard](http://localhost:5173) and [GraphQL API](http://localhost:4000/).
 
-- **Backend** (port 4000):
-  ```bash
-  cd backend && npm run dev
-  ```
-- **Frontend** (port 5173):
-  ```bash
-  cd frontend && npm run dev
-  ```
+### Demo accounts
 
-Open [http://localhost:5173](http://localhost:5173) in your browser.
+Use the **Demo accounts** buttons on the sign-in page or enter these development credentials.
 
-### 2. Seed Demo Data (Optional / 1-Click)
+| Role | Email | Password |
+| --- | --- | --- |
+| Admin | `admin@example.com` | `admin1234` |
+| Account manager | `user@example.com` | `user1234` |
 
-To populate sample clients (*Move Fwd Brand A*, *Urban Apparel Co*, *Keto Snacks Direct*), connected Shopify/Meta integrations, and realistic historical metrics:
+The account manager sees only assigned clients. To reload the sample data, sign in as the admin and select **Seed demo data** in the sidebar.
 
-- Click **"Seed Demo Data"** in the UI sidebar footer, OR
-- Run via terminal:
-  ```bash
-  cd backend && npm run seed:demo
-  ```
+For Docker development, environment settings, or running services separately, see [the run guide](RUN.md).
 
-### 3. Demo Credentials
+## What you can do
 
-- **Admin Account**: `admin@example.com` / `admin1234` (Full access to all clients, integrations, and sync actions)
-- **Restricted User**: `user@example.com` / `user1234` (Scoped read access to assigned client memberships)
-- Use the **Quick Presets** in the login modal to switch between identities with one click.
-
----
+- **Prioritize client work.** The Overview ranks clients that need investigation and shows what flagged each client and what to check next.
+- **Compare performance.** Use Trends to track Shopify revenue, Meta Ads spend, blended ROAS (MER), and blended CPA for one client or across the portfolio. Configure thresholds for MER, CPA, and low stock.
+- **Monitor inventory and margins.** Business Health compares stock runway with reorder lead times and actual Meta ROAS with break-even ROAS. It uses configured expenses and product costs. [Business Health formulas](docs/business-health-formulas.md)
+- **Review email performance.** See revenue and orders from Klaviyo or Omnisend, preview emails, and group results by approved campaign tags.
+- **Record client context.** Keep notes on promotions and site tests, with dates, links, status, and results.
+- **Manage workspace access.** Owners and admins can invite teammates and manage client access. Developer tools include a normalized metrics explorer and a Math Lab for statistical analysis.
 
 ## Self-hosting
 
-Run your own copy on a VPS with automatic HTTPS, using your own Meta app:
-see [SELF_HOSTING.md](SELF_HOSTING.md).
+Deploy with Docker Compose and automatic HTTPS, either on a single domain or with the frontend and API hosted separately. [Self-hosting guide](SELF_HOSTING.md)
+
+After the first operator account is created, production signup is invitation-only by default. Operators can enable public signup with `ALLOW_PUBLIC_SIGNUP=true`. Demo accounts are available in development. For help recovering access, contact your organization administrator.
 
 ## Using ChannelSync from Claude
 
-ChannelSync has an MCP connector, so Claude can read your clients' performance, stock and email data and
-help tag emails. Server setup is in [RUN.md](RUN.md#mcp-server-for-claude).
+1. In ChannelSync, open **Settings → Connected apps** and copy the connector URL.
+2. In Claude.ai or Claude Desktop, open **Settings → Connectors → Add custom connector** and paste the URL. In Claude Code, run `claude mcp add --transport http channelsync <url>`, then use `/mcp` to sign in.
+3. Sign in to ChannelSync in the browser Claude opens. Review the app's reported name and return address before approving.
 
-**Connect**
-- Claude.ai and Claude Desktop: Settings, Connectors, Add custom connector. Paste the URL from ChannelSync under
-  Settings > Connected apps (it ends in `/mcp`).
-- Claude Code: `claude mcp add --transport http channelsync <url>`, then run `/mcp` in Claude Code to sign in.
+Claude can read performance, stock alerts, live Shopify inventory, and email data for the clients you can access. It can suggest tags for up to 50 emails per request. Owners and admins can explicitly approve tags through Claude. Email Insights uses approved tags.
 
-**Sign in and consent.** Claude opens a ChannelSync page. Sign in, check the app name and where it returns to
-(the name is whatever the app reports, so it is not verified), and approve. Approve in the browser Claude
-opened: a consent link opened anywhere else cannot finish the sign-in. Claude then acts as you and sees
-only the clients you can see.
+Use the `review_emails` prompt to tag unreviewed sends or `email_test_ideas` to identify tests to run. To remove access immediately, select **Revoke** under **Settings → Connected apps**. [MCP server setup](RUN.md#mcp-server-for-claude)
 
-**Revoke.** Settings > Connected apps > Revoke. Access ends right away. To use Claude again, connect again.
+## Development
 
-**What Claude can do**
-- Read clients, performance, stock alerts and live Shopify inventory, email lists, email text and email insights.
-- Tag emails with a format, an intent and products, up to 50 per request. Tags are saved as suggestions
-  unless you ask for approval in the chat.
-- Use two ready-made prompts: `review_emails` (tag a client's untagged emails) and `email_test_ideas`
-  (a ranked list of tests with evidence and sample sizes). Pick them from the prompt or attachment menu.
+The frontend uses React, TypeScript, and Vite. The backend uses Apollo GraphQL, Prisma, and SQLite. The MCP connector exposes selected GraphQL operations.
 
-**What Claude cannot do.** Change anything else: no other writes, no settings, no connecting or disconnecting
-integrations. It cannot read Meta or Shopify data beyond what ChannelSync stores plus live inventory; use
-those platforms' own connectors for their figures. It treats email text and names as data, not instructions.
+Run these checks from the repository root after `make setup`. The npm commands require Node.js and npm.
 
-**Who may suggest or approve.** Anyone who can see the client, analysts included, can have Claude suggest tags.
-Only the client's owners and admins can have Claude approve them. A suggestion counts in Email insights only
-after a person approves it in the app's tag editor.
+```bash
+(cd backend && npm test && npm run typecheck && npm run build)
+(cd frontend && npm test && npm run lint && npm run build)
+```
 
-## Features & UI Testing Capabilities
+Connector guides cover setup, what gets synced, and metric definitions. [Shopify](backend/docs/shopify-connector.md) · [Meta Ads](backend/docs/meta-connector.md) · [Klaviyo and Omnisend](backend/docs/email-connector.md)
 
-The app's main screens, plus developer screens for checking connectors and models:
+<details>
+<summary>GraphQL session behavior</summary>
 
-1. **Multi-Client Overview (`/`)**
-   - Investigation queue: one entry per client with breached values and thresholds, spend exposure, latest data age, data cautions, and a deterministic next check. Performance severity comes first, followed by data-only checks; each severity groups by currency and ranks by spend within that currency (unknown/mixed currencies last, then name/ID ties). Spend is exposure, not estimated loss.
-   - Investigation links retain the selected 7/30/90-day range and focus in the URL. The client overview highlights the triggering MER or CPA metric, repeats the evidence and next check, and links back to the same portfolio range. Old links explain when the selected rule no longer breaches current data or thresholds.
-   - KPI strip: Aggregate Ad Spend, Blended Store Revenue, Blended ROAS, Clients Requiring Attention.
-   - Client Portfolio Health grid: Live status pills (`STABLE`, `ACTION NEEDED`, `STOCK WARNING`).
-   - Cross-Platform Performance Overlay: Interactive Recharts chart comparing Meta ad spend against Shopify revenue.
-   - Alerts & Anomaly Feed: Rule-driven alerts flagging ROAS drops and CPA spikes. Persisted low-stock, stock-runway, and break-even ROAS alerts appear in the notification bell.
-   - Dynamic Threshold Sliders: Live re-evaluation of client health when modifying ROAS Drop %, CPA Ceiling, or Stock Warning days.
+`login` and `signup` return a short-lived access JWT and an opaque refresh token. `refresh(refreshToken: String!)` atomically rotates the token within the same session. Invalid, expired, rotated, and revoked tokens return `UNAUTHENTICATED` with the message `Invalid refresh token`. Reuse of a retained rotated token within 60 seconds returns that error and leaves the session active. Later reuse revokes the session. The frontend coordinates refresh and logout across tabs using the latest shared token.
 
-2. **Client Accounts (`clients`)**
-   - Manage multi-client boundaries and reporting timezones.
-   - Inspect connected Shopify stores and Meta Ads accounts per client.
-   - Enable / disable integration toggles.
-   - Add new client accounts or platform connections (Admin only).
-   - **Email tab:** Klaviyo or Omnisend revenue and orders, email previews, product and style tagging, and Insights grouped by tag.
-   - **Business Health tab:** stock runway per variant against reorder lead time, break-even ROAS next to actual Meta ROAS, and cost coverage.
-   - **Expenses & product settings:** per-order, percentage, and monthly expenses, fallback unit costs, and lead times.
+`logout(refreshToken: String): Boolean!` accepts any retained refresh token for the session, even after the access JWT expires. It revokes refresh tokens for that session and always returns `true`, including for missing or unknown tokens. Access JWTs stay valid until expiry (`JWT_ACCESS_TTL`, 15 minutes by default). Successful rotation prunes expired token hashes from that session. [Backend implementation](backend/src/resolvers.ts) · [Frontend session handling](frontend/src/lib/session.ts)
 
-3. **Cross-Platform Trends (`trends`)**
-   - Deep-dive multi-metric overlay timeline (Shopify Revenue, Meta Ad Spend, Conversion Value, ROAS, CPA, Clicks).
-   - Scope by individual brand or blended portfolio total.
-   - Granular daily observation table.
-
-4. **Meta Ads Stub Tester (`meta-ads`)**
-   - Live query tester for `query metaAdsInsights`.
-   - Inspect daily synthetic records (Spend, Impressions, Clicks, Conversions, ROAS, CPA, `isMock`).
-   - "Sync to Metrics Table" button to import observations into SQLite via `metaDailyBatch`.
-   - Collapsible raw GraphQL JSON inspector.
-
-5. **Shopify Connector Hub (`shopify`)**
-   - Live order reader querying `query shopifyOrders`.
-   - Run `mutation syncShopifyOrders` with custom day ranges (7–60 days).
-   - Live feedback on orders processed and metrics imported.
-   - Shopify custom app OAuth setup and installation guide.
-
-6. **Raw Normalized Metrics Explorer (`metrics-explorer`)**
-   - Direct query tester for `query metrics(...)`.
-   - Filter by Client, Integration, Metric Key, Granularity (`day` / `event`), Attribution Key, Currency, Date Range, and `isMock`.
-   - Verifies exact BigInt `valueScaled` storage and precision scaling.
-
-7. **Threshold Rules & Anomaly Engine (`rules`)**
-   - Interactive sensitivity controls.
-   - Real-time client evaluation matrix showing exact rule breaches.
-
-8. **Mathematical Analysis Lab (`math-lab`)**
-   - Linear Regression: Meta spend vs Shopify revenue with slope, intercept, and R² fit.
-   - Descriptive Statistics: Mean, median, standard deviation, variance, min, max.
-   - Markov Chains: Transition matrix and next state prediction.
-   - Saved datasets and past analysis job inspector.
-
-9. **Access Control & Roles (`access`)**
-   - Test multi-tenant authorization boundaries between `ADMIN` and `USER`.
-   - Assign / revoke client memberships via `mutation setClientMembership`.
-
-10. **Client Notes**
-   - Record promos, site tests, and other client context with optional date ranges, URLs, status, and results.
-   - Query notes by client and chart window; notes overlap a window when they start before its end and have not ended before its start.
-   - Create, update, and delete notes through the GraphQL API, subject to the same client membership scope as metrics.
-
-The Wizard-of-Oz validation task is intentionally external to the application: collect reactions from one or two staff or survey participants, then file any findings as separate GitHub issues rather than changing behavior silently.
-
----
-
-## Validation & Testing
-
-- **Backend Unit Tests**:
-  ```bash
-  cd backend && npm test
-  ```
-- **Typecheck & Build**:
-  ```bash
-  cd backend && npm run typecheck && npm run build
-  cd frontend && npm run build
-  ```
-- **Linting**:
-  ```bash
-  cd frontend && npm run lint
-  ```
+</details>
