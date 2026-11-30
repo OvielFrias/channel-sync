@@ -64,12 +64,12 @@ export function SignInForm({ onSuccess, mode: modeProp }: SignInFormProps) {
   return (
     <div className="space-y-5">
       {message && (
-        <p className="rounded-md border border-destructive/30 px-3 py-2 text-xs text-destructive">
+        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive [overflow-wrap:anywhere]">
           {message}
         </p>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form onSubmit={handleSubmit} aria-busy={loading} className="space-y-3">
         <div className="space-y-1.5">
           <Label htmlFor="auth-email">Email</Label>
           <Input
@@ -89,7 +89,7 @@ export function SignInForm({ onSuccess, mode: modeProp }: SignInFormProps) {
             id="auth-password"
             type="password"
             autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-            placeholder="Minimum 8 characters"
+            placeholder={mode === 'signup' ? 'Minimum 8 characters' : undefined}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             minLength={8}
@@ -110,7 +110,7 @@ export function SignInForm({ onSuccess, mode: modeProp }: SignInFormProps) {
             <div className="h-px flex-1 bg-border" />
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid gap-2 min-[375px]:grid-cols-2">
             <Button
               type="button"
               variant="outline"

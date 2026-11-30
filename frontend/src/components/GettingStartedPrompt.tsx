@@ -19,7 +19,7 @@ const TUTORIAL_STEPS = [
   {
     label: 'Clients',
     title: 'Understand each client',
-    description: 'Open a client to review orders, inventory, ads, email, notes, integrations, and platform setup.',
+    description: 'Open a client to review Business Health, inventory, ads, email, and notes.',
   },
   {
     label: 'Trends',
@@ -55,17 +55,18 @@ function Tutorial({ step }: { step: number }) {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <aside aria-label="Get Started Tutorial" className="mb-4 rounded-lg border bg-background p-4 shadow-xs">
+      <aside aria-label="Get Started Tutorial" className="mx-4 mt-4 shrink-0 rounded-lg border bg-muted/40 px-4 py-3 sm:mx-6 lg:mx-8">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold">Get Started Tutorial</h2>
-            <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
-              ChannelSync helps agencies and store owners track client performance, spot problems, and decide what to investigate next.
+            <p className="mt-1 text-sm text-muted-foreground">
+              Learn where to find client performance, stock risks, and alerts.
             </p>
           </div>
-          <button type="button" aria-label="Dismiss getting started" disabled={saving} onClick={() => save({ dismissed: true })} className="text-muted-foreground hover:text-foreground">
-            <X className="size-4" />
-          </button>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label="Dismiss getting started" disabled={saving}
+            onClick={() => save({ dismissed: true })} className="-mr-1 -mt-1 text-muted-foreground">
+            <X className="size-4" aria-hidden />
+          </Button>
         </div>
         <div className="mt-3 flex flex-wrap gap-2 text-xs">
           <DialogTrigger asChild>
@@ -73,9 +74,9 @@ function Tutorial({ step }: { step: number }) {
               {step === 0 ? 'Start tutorial' : 'Resume tutorial'}
             </Button>
           </DialogTrigger>
-          <Link href={ROUTES.connections} onClick={() => save({ dismissed: true })} className="rounded-md border px-2.5 py-1.5">
-            Connect a store
-          </Link>
+          <Button variant="outline" size="sm" asChild>
+            <Link href={ROUTES.connections} onClick={() => save({ dismissed: true })}>Connect a store</Link>
+          </Button>
         </div>
         {!open && error && <p role="alert" className="mt-3 text-xs text-destructive">Couldn’t save your tutorial progress. Try again.</p>}
       </aside>

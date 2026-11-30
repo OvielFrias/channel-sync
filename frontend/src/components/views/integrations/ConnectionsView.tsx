@@ -179,7 +179,7 @@ export function ConnectionsView() {
 
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="space-y-1">
-          <h2 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Connections</h2>
+          <h1 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Connections</h1>
           <p className="text-xs text-muted-foreground sm:text-sm">
             Agency accounts and each client&apos;s Shopify store, Meta ad account, and Klaviyo or
             Omnisend account. Data appears on the client detail page.
@@ -208,7 +208,7 @@ export function ConnectionsView() {
       )}
 
       {clientsError && (
-        <p className="text-sm text-destructive">Could not load clients: {clientsError.message}</p>
+        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive [overflow-wrap:anywhere]">Could not load clients: {clientsError.message}</p>
       )}
 
       <IntegrationConnectionsTable
@@ -225,7 +225,7 @@ export function ConnectionsView() {
       />
 
       <details open={!allConnected || metaExpiring} className="group rounded-xl border bg-card">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-4 py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
           <span className="min-w-0">
             <span className="block text-sm font-medium">Agency setup</span>
             <span className="block text-xs text-muted-foreground">

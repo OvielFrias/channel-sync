@@ -29,6 +29,6 @@ describe('InvestigationQueue', () => {
     expect(screen.getByText('Check data')).toBeInTheDocument();
     expect(screen.queryByText(/All clients are on track/)).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Investigate Missing' })).toHaveAttribute('href', '/clients/Missing?range=7d&tab=overview&investigate=data');
-    expect(screen.getByRole('link', { name: 'Edit rules' })).toHaveAttribute('href', '/alerts?range=7d');
+    expect(screen.getByRole('link', { name: 'View alerts' })).toHaveAttribute('href', '/alerts?range=7d');
   });
 });

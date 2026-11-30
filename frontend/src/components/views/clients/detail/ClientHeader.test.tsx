@@ -77,7 +77,7 @@ describe('ClientHeader status and connections', () => {
     expect(screen.queryByText('On track')).not.toBeInTheDocument();
   });
 
-  it('gives each connection chip an accessible state and tooltip', async () => {
+  it('shows the provider and setup state without putting the account ID in the header', async () => {
     const user = userEvent.setup();
     const onSelectTab = vi.fn();
     render(
@@ -86,13 +86,32 @@ describe('ClientHeader status and connections', () => {
       />,
     );
 
-    // The chip reads as a short account label; the raw id stays in the tooltip for support.
-    const chip = screen.getByRole('button', { name: /act_…7465.*Not registered/i });
-    expect(chip).toHaveTextContent('act_…7465');
-    expect(chip).toHaveAttribute('title', 'act_1092837465 · Not registered');
+    const chip = screen.getByRole('button', { name: 'Meta — Not registered' });
+    expect(chip).toHaveTextContent('Meta');
+    expect(chip).toHaveTextContent('Not registered');
+    expect(chip).toHaveAttribute('title', 'Meta · Not registered');
+    expect(chip).not.toHaveTextContent('7465');
 
     await user.click(chip);
     expect(onSelectTab).toHaveBeenCalledWith('ads');
+  });
+
+  it('provides a compact shortcut to the connected email provider', async () => {
+    const onSelectTab = vi.fn();
+    render(<ClientHeader {...props({
+      onSelectTab,
+      integrations: [{
+        ...metaIntegration,
+        platform: 'klaviyo',
+        connectionStatus: 'connected',
+        accountName: 'A very long email account name',
+      }],
+    })} />);
+    const chip = screen.getByRole('button', { name: 'Klaviyo — Connected' });
+    expect(chip).toHaveTextContent(/^Klaviyo$/);
+
+    await userEvent.setup().click(chip);
+    expect(onSelectTab).toHaveBeenCalledWith('email');
   });
 
   it('shows the selected range on the range picker', () => {

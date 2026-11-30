@@ -17,7 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { OverviewChart } from '@/components/OverviewChart';
 import {
   connectionStateLabel,
-  formatConnectionLabel,
+  platformLabel,
 } from '@/components/views/clients/channels';
 import { NOTE_TYPE_LABEL } from './note-types';
 
@@ -185,7 +185,6 @@ export function OverviewTab({
           {/* Channel Breakdown */}
           <Section
             title="Channel breakdown"
-            description="Performance and activity by connected account."
           >
             {overview.channels.length === 0 ? (
               <p className="text-xs text-muted-foreground">No active channels reporting data.</p>
@@ -193,7 +192,8 @@ export function OverviewTab({
               <div className="divide-y">
                 {overview.channels.map((chan) => {
                   const intg = integrationMap.get(chan.integrationId);
-                  const label = formatConnectionLabel(intg ?? chan);
+                  const label = platformLabel(chan.platform);
+                  const accountName = intg?.accountName?.trim();
                   const isShopify = chan.platform === 'shopify';
                   const isMeta = chan.platform === 'meta_ads';
                   const isEmail = EMAIL_PLATFORMS.has(chan.platform);
@@ -212,16 +212,17 @@ export function OverviewTab({
                       key={chan.integrationId}
                       type="button"
                       onClick={() => onSelectTab(targetTab)}
-                      className="flex w-full flex-col gap-1.5 py-3 text-left transition-colors first:pt-0 last:pb-0 hover:bg-muted/30"
+                      className="flex w-full flex-col gap-2 rounded-sm py-3 text-left transition-colors hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="truncate text-xs font-medium" title={chan.sourceAccountId}>
-                            {label}
-                          </span>
+                          <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="shrink-0 text-sm font-medium">{label}</span>
+                          {accountName && accountName !== label && (
+                            <span className="truncate text-xs text-muted-foreground" title={accountName}>{accountName}</span>
+                          )}
                         </div>
-                        <ChevronRight className="size-3 text-muted-foreground" />
+                        <ChevronRight aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                       </div>
 
                       <div className="flex items-baseline justify-between text-xs">
@@ -233,7 +234,7 @@ export function OverviewTab({
                             </>
                           ) : isEmail ? (
                             // Email accounts report no spend; their revenue is on the Email tab.
-                            <span className="font-normal text-muted-foreground">Email account</span>
+                            <span className="font-normal text-muted-foreground">Email performance</span>
                           ) : (
                             <>
                               {formatCurrency(chan.spend)}{' '}
@@ -265,10 +266,10 @@ export function OverviewTab({
 
                       {/* Share bar */}
                       {!isEmail && (
-                        <div className="h-1 w-full overflow-hidden rounded-full bg-border/70">
+                        <div aria-hidden className="h-1 w-full overflow-hidden rounded-full bg-border/70">
                           <div
                             className="h-full rounded-full bg-primary/55 transition-all"
-                            style={{ width: `${Math.max(4, sharePct)}%` }}
+                            style={{ width: `${sharePct}%` }}
                           />
                         </div>
                       )}
@@ -282,12 +283,11 @@ export function OverviewTab({
           {/* Upcoming / active notes mini-list */}
           <Section
             title={hasActiveNotes ? 'Active notes' : 'Recent notes'}
-            description="Context for promo spikes and changes."
             action={
               onAddNote && (
                 <Button size="sm" variant="ghost" onClick={onAddNote}>
-                  <Plus className="size-3.5" />
-                  Add
+                  <Plus aria-hidden className="size-3.5" />
+                  Add note
                 </Button>
               )
             }
@@ -297,14 +297,14 @@ export function OverviewTab({
             ) : (
               <div className="space-y-2.5">
                 {displayNotes.map((note) => (
-                  <article key={note.id} className="rounded-md border p-2.5 text-xs">
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                  <article key={note.id} className="rounded-md border bg-background/70 p-3 text-xs wrap-anywhere">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] text-muted-foreground">
                       <span className="font-medium text-foreground">
                         {NOTE_TYPE_LABEL[note.type]}
                       </span>
                       <span>
-                        {new Date(note.startDate).toLocaleDateString()}
-                        {note.endDate && ` – ${new Date(note.endDate).toLocaleDateString()}`}
+                        {formatDateLabel(note.startDate.slice(0, 10))}
+                        {note.endDate && ` – ${formatDateLabel(note.endDate.slice(0, 10))}`}
                       </span>
                     </div>
                     <h4 className="mt-1 font-medium">{note.title}</h4>

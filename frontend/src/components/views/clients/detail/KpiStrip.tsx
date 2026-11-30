@@ -221,7 +221,7 @@ export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: Kp
       )}
 
       {isCollapsed ? (
-        <div role="group" aria-label="Summary" className="flex items-center gap-3 rounded-xl bg-canvas px-4 py-1.5 sm:px-5">
+        <div role="group" aria-label="Summary" className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-canvas px-4 py-2 sm:flex-nowrap sm:px-5">
           <dl className="flex min-w-0 flex-1 flex-wrap gap-x-5 gap-y-1 text-sm">
             {shown.map((item) => (
               <div key={item.label} className="flex items-baseline gap-1.5">
@@ -233,9 +233,12 @@ export function KpiStrip({ overview, onConnectPlatform, investigationFocus }: Kp
           {controls}
         </div>
       ) : (
-        <div className="relative">
-          <StatStrip items={shown} wrap className="pr-16 sm:pr-16" />
-          <div className="absolute right-2 top-2">{controls}</div>
+        <div className="relative rounded-xl bg-canvas">
+          <div className="flex items-center justify-between px-4 pt-2 sm:absolute sm:right-2 sm:top-2 sm:p-0">
+            <span className="text-xs font-medium text-muted-foreground sm:hidden">Summary</span>
+            {controls}
+          </div>
+          <StatStrip items={shown} wrap className="pt-2 sm:pr-16 sm:pt-4" />
         </div>
       )}
     </div>

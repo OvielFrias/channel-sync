@@ -23,16 +23,14 @@ export function DeveloperView() {
       <PageHeader
         title="Developer"
         description="Tools for verifying the data pipeline and permissions."
-        actions={
-          <Tabs value={tab} onValueChange={(value) => navigate(`/developer/${value}`)}>
-            <TabsList aria-label="Developer tools" className="w-full sm:w-fit">
-              <TabsTrigger value="metrics">Metrics explorer</TabsTrigger>
-              <TabsTrigger value="analysis">Analysis lab</TabsTrigger>
-              <TabsTrigger value="access">Access &amp; roles</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        }
       />
+      <Tabs value={tab} onValueChange={(value) => navigate(`/developer/${value}`)} className="min-w-0 shrink-0">
+        <TabsList aria-label="Developer tools" className="w-full justify-start gap-4 overflow-x-auto px-1">
+          <TabsTrigger value="metrics" className="flex-none">Metrics explorer</TabsTrigger>
+          <TabsTrigger value="analysis" className="flex-none">Analysis lab</TabsTrigger>
+          <TabsTrigger value="access" className="flex-none">Access &amp; roles</TabsTrigger>
+        </TabsList>
+      </Tabs>
       {tab === 'metrics' && <MetricsExplorerView />}
       {tab === 'analysis' && <MathLabView />}
       {tab === 'access' && <AdminView />}

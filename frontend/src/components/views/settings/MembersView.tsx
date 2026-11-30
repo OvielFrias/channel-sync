@@ -19,6 +19,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Section } from '@/components/ui/section';
 import { Select } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
 
 const ROLES: OrganizationRole[] = ['OWNER', 'ADMIN', 'ANALYST'];
 const ROLE_LABEL: Record<OrganizationRole, string> = { OWNER: 'Owner', ADMIN: 'Admin', ANALYST: 'Analyst' };
@@ -35,6 +36,8 @@ export function MembersView() {
   const variables = { organizationId };
   const members = useQuery<{ organizationMembers: OrganizationMember[] }>(GET_ORGANIZATION_MEMBERS, { variables, skip: !manages });
   const invites = useQuery<{ organizationInvites: OrganizationInvite[] }>(GET_ORGANIZATION_INVITES, { variables, skip: !manages });
+  const memberRows = members.data?.organizationMembers ?? [];
+  const inviteRows = invites.data?.organizationInvites ?? [];
   const [createInvite, { loading: inviting }] = useMutation<{ createOrganizationInvite: { token: string } }>(
     CREATE_ORGANIZATION_INVITE, { refetchQueries: [GET_ORGANIZATION_INVITES] },
   );
@@ -79,7 +82,7 @@ export function MembersView() {
   return (
     <>
       <div className="space-y-1">
-        <h2 className="text-lg font-semibold tracking-tight">Members</h2>
+        <h1 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem] lg:leading-9">Members</h1>
         <p className="text-xs text-muted-foreground sm:text-sm">
           {organization ? `People who can open ${organization.name}.` : 'You are not a member of an organization yet.'}
         </p>
@@ -97,7 +100,7 @@ export function MembersView() {
             </p>
           )}
 
-          <Section title="Invite someone" description="Creates a one-time link that works for 7 days. Send it to them yourself.">
+          <Section title="Invite a teammate" description="Share the seven-day invitation link with the person you’re inviting.">
             <form onSubmit={invite} className="flex flex-col gap-3 sm:flex-row sm:items-end">
               <div className="flex-1 space-y-1.5">
                 <Label htmlFor="invite-email">Email address</Label>
@@ -109,10 +112,10 @@ export function MembersView() {
                   {roles.map((item) => <option key={item} value={item}>{ROLE_LABEL[item]}</option>)}
                 </Select>
               </div>
-              <Button type="submit" size="sm" disabled={inviting}>Create invite link</Button>
+              <Button type="submit" size="sm" disabled={inviting}>{inviting ? 'Creating link…' : 'Create invite link'}</Button>
             </form>
             {link && (
-              <div className="mt-3 flex items-center gap-2">
+              <div className="mt-3 flex flex-wrap items-center gap-2 sm:flex-nowrap">
                 <Input readOnly aria-label="Invite link" value={link} onFocus={(event) => event.target.select()} />
                 <Button type="button" variant="outline" size="sm" onClick={() => void copy(link)}>
                   <Copy className="size-4" />
@@ -123,42 +126,54 @@ export function MembersView() {
           </Section>
 
           <Section title="Members">
-            <ul className="divide-y">
-              {(members.data?.organizationMembers ?? []).map((member) => (
-                <li key={member.userId} className="flex items-center justify-between gap-3 py-2">
-                  <span className="min-w-0 flex-1 truncate text-sm">{member.email}</span>
-                  {roles.includes(member.role) ? (
-                    <Select
-                      aria-label={`Role for ${member.email}`}
-                      className="h-8 w-32"
-                      value={member.role}
-                      onChange={(event) =>
-                        void run(() => setMember({ variables: { organizationId, email: member.email, role: event.target.value } }))
-                      }
-                    >
-                      {roles.map((item) => <option key={item} value={item}>{ROLE_LABEL[item]}</option>)}
-                    </Select>
-                  ) : (
-                    <span className="w-32 text-sm text-muted-foreground">{ROLE_LABEL[member.role]}</span>
-                  )}
-                  {roles.includes(member.role) && (
-                    <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>Remove</Button>
-                  )}
-                </li>
-              ))}
-            </ul>
+            {members.loading && !members.data ? (
+              <Skeleton className="h-12 w-full" />
+            ) : members.error ? (
+              <p role="alert" className="text-sm text-destructive">Members could not be loaded.</p>
+            ) : memberRows.length === 0 ? (
+              <p className="py-2 text-sm text-muted-foreground">No members yet.</p>
+            ) : (
+              <ul className="divide-y">
+                {memberRows.map((member) => (
+                  <li key={member.userId} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
+                    <span className="min-w-0 basis-full text-sm [overflow-wrap:anywhere] sm:flex-1">{member.email}</span>
+                    {roles.includes(member.role) ? (
+                      <Select
+                        aria-label={`Role for ${member.email}`}
+                        className="h-8 w-32"
+                        value={member.role}
+                        onChange={(event) =>
+                          void run(() => setMember({ variables: { organizationId, email: member.email, role: event.target.value } }))
+                        }
+                      >
+                        {roles.map((item) => <option key={item} value={item}>{ROLE_LABEL[item]}</option>)}
+                      </Select>
+                    ) : (
+                      <span className="min-w-0 text-sm text-muted-foreground">{ROLE_LABEL[member.role]}</span>
+                    )}
+                    {roles.includes(member.role) && (
+                      <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>Remove</Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
           </Section>
 
           <Section title="Pending invites">
-            {(invites.data?.organizationInvites ?? []).length === 0 ? (
+            {invites.loading && !invites.data ? (
+              <Skeleton className="h-12 w-full" />
+            ) : invites.error ? (
+              <p role="alert" className="text-sm text-destructive">Pending invites could not be loaded.</p>
+            ) : inviteRows.length === 0 ? (
               <p className="py-2 text-sm text-muted-foreground">No pending invites.</p>
             ) : (
               <ul className="divide-y">
-                {invites.data!.organizationInvites.map((item) => (
-                  <li key={item.id} className="flex items-center justify-between gap-3 py-2">
-                    <span className="min-w-0 flex-1 truncate text-sm">{item.email}</span>
+                {inviteRows.map((item) => (
+                  <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
+                    <span className="min-w-0 basis-full text-sm [overflow-wrap:anywhere] sm:flex-1">{item.email}</span>
                     <span className="text-sm text-muted-foreground">{ROLE_LABEL[item.role]}</span>
-                    <span className="hidden text-xs text-muted-foreground sm:inline">
+                    <span className="text-xs tabular-nums text-muted-foreground">
                       Expires {new Date(item.expiresAt).toLocaleDateString()}
                     </span>
                     <Button variant="ghost" size="sm" onClick={() => void run(() => revokeInvite({ variables: { id: item.id } }))}>

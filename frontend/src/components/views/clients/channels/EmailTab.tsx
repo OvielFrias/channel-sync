@@ -12,7 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { StatStrip } from '@/components/ui/stat-strip';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatMoney, platformLabel } from './channel-utils';
-import { StatusNote } from './shared';
+import { EmptyPlatformPrompt, StatusNote } from './shared';
 import { EmailInsights } from './EmailInsights';
 import { EmailTagEditor, EmailTags } from './EmailTagEditor';
 import { EMAIL_FORMATS, EMAIL_INTENTS } from './email-insights';
@@ -20,9 +20,6 @@ import {
   clickRate, filterEmails, formatPerRecipient, formatRate, NO_FILTERS, openRate, PAGE_SIZES, paginate, revenuePerRecipient,
   shortDate, sortEmails, taggedProducts, type EmailFilters, type EmailSort, type EmailSortKey,
 } from './email-table';
-
-const TABLE_HELP = 'Click a column to sort; tag filters use approved tags, or the suggestions before review. '
-  + 'A dash means the provider did not report the number.';
 
 function SortHead({ label, sortKey, sort, onSort, align }: {
   label: string; sortKey: EmailSortKey; sort: EmailSort; onSort: (sort: EmailSort) => void; align?: 'right';
@@ -50,32 +47,32 @@ function EmailFilterBar({ filters, onChange, products, shown, total }: {
   const set = (patch: Partial<EmailFilters>) => onChange({ ...filters, ...patch });
   const filtered = JSON.stringify(filters) !== JSON.stringify(NO_FILTERS);
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Input aria-label="Search emails" placeholder="Search by name" value={filters.search}
-        onChange={(event) => set({ search: event.target.value })} className="w-56" />
-      <Select aria-label="Filter by review status" value={filters.status} className="w-44"
+    <div className="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
+      <Input type="search" aria-label="Search emails" placeholder="Search emails" value={filters.search}
+        onChange={(event) => set({ search: event.target.value })} className="col-span-2 sm:w-48" />
+      <Select aria-label="Filter by review status" value={filters.status} className="min-w-0 sm:w-44"
         onChange={(event) => set({ status: event.target.value as EmailFilters['status'] })}>
         <option value="all">All emails</option>
         <option value="needs-review">Needs review</option>
         <option value="claude">Suggested by Claude</option>
         <option value="approved">Approved</option>
       </Select>
-      <Select aria-label="Filter by format" value={filters.format} className="w-36" onChange={(event) => set({ format: event.target.value })}>
+      <Select aria-label="Filter by format" value={filters.format} className="min-w-0 sm:w-36" onChange={(event) => set({ format: event.target.value })}>
         <option value="any">Any format</option>
         {Object.entries(EMAIL_FORMATS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         <option value="none">No format</option>
       </Select>
-      <Select aria-label="Filter by intent" value={filters.intent} className="w-36" onChange={(event) => set({ intent: event.target.value })}>
+      <Select aria-label="Filter by intent" value={filters.intent} className="min-w-0 sm:w-36" onChange={(event) => set({ intent: event.target.value })}>
         <option value="any">Any intent</option>
         {Object.entries(EMAIL_INTENTS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         <option value="none">No intent</option>
       </Select>
-      <Select aria-label="Filter by product" value={filters.productId} className="w-52" onChange={(event) => set({ productId: event.target.value })}>
+      <Select aria-label="Filter by product" value={filters.productId} className="min-w-0 sm:w-44" onChange={(event) => set({ productId: event.target.value })}>
         <option value="any">Any product</option>
         {products.map((product) => <option key={product.id} value={product.id}>{product.title}</option>)}
         <option value="none">No product</option>
       </Select>
-      <span className="text-xs text-muted-foreground">
+      <span role="status" className="text-xs text-muted-foreground">
         {shown === total ? `${total} emails` : `${shown} of ${total} emails`}
       </span>
       {filtered && <Button variant="ghost" size="sm" onClick={() => onChange(NO_FILTERS)}>Clear filters</Button>}
@@ -113,7 +110,7 @@ function ActivityTable({ title, note, rows, currency, empty, products }: {
   const paged = paginate(shown, page, size);
   const head = { sort, onSort: fromFirstPage(setSort) };
   return (
-    <Section title={title} description={`${note} ${TABLE_HELP}`}>
+    <Section title={title} description={note}>
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{empty}</p>
       ) : (
@@ -125,7 +122,7 @@ function ActivityTable({ title, note, rows, currency, empty, products }: {
           ) : (
             <>
               <Table>
-                <TableHeader>
+                <TableHeader className="bg-muted/35">
                   <TableRow>
                     <SortHead label="Name" sortKey="name" {...head} />
                     <SortHead label="Sent" sortKey="sentAt" {...head} />
@@ -141,7 +138,7 @@ function ActivityTable({ title, note, rows, currency, empty, products }: {
                 <TableBody>
                   {paged.items.map((row) => (
                     <TableRow key={row.id}>
-                      <TableCell className="max-w-[28rem] truncate" title={row.name ?? row.id}>
+                      <TableCell className="max-w-48 truncate sm:max-w-[24rem]" title={row.name ?? row.id}>
                         <EmailTagEditor row={row} products={products} currency={currency} />
                       </TableCell>
                       <TableCell className="whitespace-nowrap">{row.sentAt ? shortDate(row.sentAt.slice(0, 10)) : ''}</TableCell>
@@ -183,7 +180,7 @@ function EmailAccount({ clientId, performance, products, ranged }: {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className="text-base font-semibold">
+        <h2 className="text-base font-semibold wrap-anywhere">
           {label}
           {performance.accountName ? ` · ${performance.accountName}` : ''}
         </h2>
@@ -192,10 +189,10 @@ function EmailAccount({ clientId, performance, products, ranged }: {
         </span>
       </div>
       {performance.lastSyncedAt == null ? (
-        <p className="text-sm text-muted-foreground">
-          Not synced yet. The first sync starts when the account is connected and takes a minute or two, so
-          refresh to check. If it fails, the nightly sync tries again.
-        </p>
+        <div role="status" className="rounded-lg border bg-muted/30 px-4 py-3">
+          <p className="text-sm font-medium">Waiting for the first sync</p>
+          <p className="mt-1 text-sm text-muted-foreground">Campaigns and automations will appear after {label} finishes syncing.</p>
+        </div>
       ) : (
         <>
           <StatStrip
@@ -217,7 +214,7 @@ function EmailAccount({ clientId, performance, products, ranged }: {
             products={products} empty="No automation emails in this window." />
           <p className="text-xs text-muted-foreground">
             Revenue and orders {label} attributes to its emails. Open and click rates are unique opens and clicks over
-            recipients. Last synced {new Date(performance.lastSyncedAt).toLocaleString('en-US')}.
+            recipients. Last synced <time dateTime={performance.lastSyncedAt}>{new Date(performance.lastSyncedAt).toLocaleString('en-US')}</time>.
             {performance.platform === 'omnisend' && ' Omnisend counts each order on the day its email was sent.'}
           </p>
         </>
@@ -252,14 +249,7 @@ export function EmailTab({ clientId, from, to }: { clientId: string; from?: stri
   }
   if (error) return <StatusNote tone="error">Could not load email performance: {error.message}</StatusNote>;
   const accounts = data?.clientEmailPerformance ?? [];
-  if (accounts.length === 0) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        No Klaviyo or Omnisend account is connected to this client. Connect one in Settings → Connections →
-        Connect platform. Email numbers load a minute or two after that.
-      </p>
-    );
-  }
+  if (accounts.length === 0) return <EmptyPlatformPrompt platform="email" />;
   return (
     <div className="flex flex-col gap-8">
       {accounts.map((performance) => (

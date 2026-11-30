@@ -19,12 +19,8 @@ export function LoginPage() {
     setLocalError(null);
 
     try {
-      const success = mode === 'login'
-        ? await login(email, password)
-        : await signup(email, password);
-      if (!success) {
-        setLocalError(null);
-      }
+      if (mode === 'login') await login(email, password);
+      else await signup(email, password);
     } catch (submitError) {
       setLocalError(submitError instanceof Error ? submitError.message : 'Authentication failed.');
     } finally {
@@ -55,29 +51,29 @@ export function LoginPage() {
             </span>
           </div>
           <div>
-            <h1 className="text-xl font-semibold tracking-tight">Welcome to ChannelSync</h1>
-            <p className="mt-1 text-sm text-muted-foreground">Multi-client performance intelligence</p>
+            <h1 className="text-xl font-semibold tracking-tight">{mode === 'login' ? 'Sign in to your workspace' : 'Create an account'}</h1>
           </div>
         </div>
 
         <Tabs value={mode} onValueChange={(value) => setMode(value as 'login' | 'signup')}>
-          <TabsList className="mb-5 grid w-full grid-cols-2">
-            <TabsTrigger value="login">Log in</TabsTrigger>
-            <TabsTrigger value="signup">Create account</TabsTrigger>
+          <TabsList className="mb-5 grid w-full grid-cols-2 gap-2" aria-label="Account access">
+            <TabsTrigger value="login" disabled={loading}>Log in</TabsTrigger>
+            <TabsTrigger value="signup" disabled={loading}>Create account</TabsTrigger>
           </TabsList>
         </Tabs>
-        <p className="mb-4 text-xs text-muted-foreground">
-          Production accounts are created by invitation. Password recovery is not available yet;
-          contact your organization administrator for access or help signing in.
+        <p className="mb-4 text-sm text-muted-foreground">
+          {mode === 'login'
+            ? 'Need help signing in? Contact your organization administrator.'
+            : 'If your organization requires an invitation, open the link from your administrator to set up your account.'}
         </p>
 
         {(localError || error) && (
-          <p className="mb-4 rounded-md border border-destructive/30 px-3 py-2 text-xs text-destructive">
+          <p role="alert" className="mb-4 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive [overflow-wrap:anywhere]">
             {localError || error}
           </p>
         )}
 
-        <form onSubmit={submit} className="space-y-4">
+        <form onSubmit={submit} aria-busy={loading} className="space-y-4">
           <div className="space-y-1.5">
             <Label htmlFor="login-email">Email address</Label>
             <Input
@@ -98,7 +94,7 @@ export function LoginPage() {
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              placeholder="Minimum 8 characters"
+              placeholder={mode === 'signup' ? 'Minimum 8 characters' : undefined}
               minLength={8}
               required
             />
@@ -111,7 +107,7 @@ export function LoginPage() {
         {import.meta.env.DEV && (
           <div className="mt-6 border-t border-border pt-5">
             <p className="mb-3 text-center text-xs text-muted-foreground">Development demo accounts</p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid gap-2 min-[375px]:grid-cols-2">
               <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => demoLogin('admin')}>
                 Agency admin
               </Button>

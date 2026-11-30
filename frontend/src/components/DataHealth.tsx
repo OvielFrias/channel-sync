@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useQuery } from '@apollo/client/react';
 import type { ClientHealthItem } from '@/lib/client-health';
+import { platformLabel } from '@/lib/connection-label';
 import { GET_ALL_INTEGRATIONS } from '@/lib/graphql';
 import { formatAgo, isStale } from '@/lib/relative-time';
 import { ROUTES } from '@/lib/routes';
@@ -24,7 +25,8 @@ const PLATFORM_NOUNS: Record<string, { brand: string; label: string }> = {
 };
 
 function platformNouns(platform: string) {
-  return PLATFORM_NOUNS[platform] ?? { brand: platform, label: platform };
+  const brand = platformLabel(platform);
+  return PLATFORM_NOUNS[platform] ?? { brand, label: brand };
 }
 
 /** Connection, sync and channel gaps that make the portfolio numbers less trustworthy. */
@@ -33,20 +35,21 @@ function buildIssues(items: ClientHealthItem[], integrations: Integration[]): Is
   const issues: Issue[] = [];
 
   for (const integration of integrations) {
-    if (!integration.enabled) continue;
+    const clientName = names.get(integration.clientId);
+    if (!integration.enabled || !clientName) continue;
     const { brand, label } = platformNouns(integration.platform);
     if (integration.connectionStatus === 'awaiting_install') {
       issues.push({
         id: `install:${integration.id}`,
         clientId: integration.clientId,
-        clientName: names.get(integration.clientId) ?? integration.clientId,
+        clientName,
         reason: `${brand} install not finished`,
       });
     } else if (integration.connectionStatus === 'not_registered') {
       issues.push({
         id: `register:${integration.id}`,
         clientId: integration.clientId,
-        clientName: names.get(integration.clientId) ?? integration.clientId,
+        clientName,
         reason: `${label} not registered`,
       });
     }
@@ -149,7 +152,7 @@ export function DataHealth({ items }: { items: ClientHealthItem[] }) {
           href={ROUTES.connections}
           className="text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
-          Manage
+          Connections
         </Link>
       }
     >

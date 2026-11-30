@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { useQuery } from '@apollo/client/react';
+import { ChevronRight, CircleAlert, Users } from 'lucide-react';
 import { GET_BUSINESS_HEALTH_SIGNALS } from '@/lib/graphql';
 import type { BusinessHealthSignal } from '@/lib/business-health';
 import { useOrganization } from '@/context/OrganizationContext';
@@ -81,7 +82,7 @@ export function OverviewView() {
   const activeRange: DateRangePreset = parseRangePreset(searchParams.get('range'));
   const rangeDays = RANGE_DAYS[activeRange];
 
-  const { items, stockAlerts, loading, error } = useClientsHealth(activeRange);
+  const { items, stockAlerts, loading, error, refetch } = useClientsHealth(activeRange);
   const { organizationId, loading: organizationLoading } = useOrganization();
   const signals = useQuery<{ clientsBusinessHealthSignals: BusinessHealthSignal[] }>(GET_BUSINESS_HEALTH_SIGNALS, {
     variables: { organizationId },
@@ -150,13 +151,15 @@ export function OverviewView() {
 
   if (loading && items.length === 0) {
     return (
-      <div aria-busy className="space-y-4">
-        <Skeleton className="h-8 w-64" />
-        <Skeleton className="h-8 w-full max-w-md" />
-        {[0, 1, 2].map((i) => (
-          <Skeleton key={i} className="h-14 w-full" />
-        ))}
-      </div>
+      <Page>
+        <PageHeader title="Overview" />
+        <div aria-busy="true" aria-label="Loading overview" className="space-y-4">
+          <Skeleton className="h-20 w-full" />
+          {[0, 1, 2].map((i) => (
+            <Skeleton key={i} className="h-14 w-full" />
+          ))}
+        </div>
+      </Page>
     );
   }
 
@@ -164,41 +167,39 @@ export function OverviewView() {
     return (
       <Page>
         <PageHeader title="Overview" />
-        <Section title="Clients">
-          <p className="text-sm text-destructive">{error.message}</p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {import.meta.env.DEV
-              ? 'Ensure your API server is running on port 4000. Try clicking “Seed demo data” in the sidebar.'
-              : 'Try refreshing. If client data remains unavailable, contact your administrator.'}
-          </p>
-        </Section>
+        <div role="alert">
+          <EmptyState
+            icon={<CircleAlert aria-hidden />}
+            title="Could not load the workspace overview"
+            description="Refresh the client data to try again."
+            action={<Button variant="outline" size="sm" onClick={() => void refetch().catch(() => {})}>Try again</Button>}
+          />
+        </div>
       </Page>
     );
   }
 
   if (items.length === 0) {
     return (
-      <EmptyState
-        title="No client accounts yet"
-        description={
-          import.meta.env.DEV
-            ? 'Seed demo data from the sidebar to explore a full workspace, or add your first client.'
-            : 'Add a client, or ask your administrator to assign you access.'
-        }
-        action={
-          <Button onClick={() => navigate('/clients')}>Add a client</Button>
-        }
-      />
+      <Page>
+        <PageHeader title="Overview" />
+        <EmptyState
+          icon={<Users aria-hidden />}
+          title="No client accounts yet"
+          description="Add a client or ask your workspace administrator for access."
+          action={<Button onClick={() => navigate(ROUTES.clients)}>View clients</Button>}
+        />
+      </Page>
     );
   }
 
   const clientWord = items.length === 1 ? 'client' : 'clients';
 
   return (
-    <Page>
+    <Page className="lg:flex-none">
       <PageHeader
         title="Overview"
-        description={`Last ${rangeDays} days across ${items.length} ${clientWord}, compared with the ${rangeDays} days before.`}
+        description={`Last ${rangeDays} days across ${items.length} ${clientWord}. Changes compare with the previous period.`}
         actions={
           <div
             role="group"
@@ -212,7 +213,7 @@ export function OverviewView() {
                 aria-pressed={activeRange === r}
                 onClick={() => selectRange(r)}
                 className={cn(
-                  'rounded-sm px-2.5 py-1 font-medium transition-colors',
+                  'min-h-8 rounded-sm px-3 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                   activeRange === r
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
@@ -256,6 +257,7 @@ export function OverviewView() {
       />
 
       <PageBody
+        className="lg:flex-none lg:grid-rows-none lg:items-start"
         aside={
           <>
             <DataHealth items={items} />
@@ -271,16 +273,15 @@ export function OverviewView() {
 
         <Section
           title="Clients"
-          fill
-          className="lg:flex-1"
           action={
-            <Link href="/clients" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
-              View all
+            <Link href={ROUTES.clients} className="inline-flex items-center gap-1 whitespace-nowrap text-sm font-medium text-accent-blue hover:underline">
+              All clients
+              <ChevronRight aria-hidden className="size-3.5" />
             </Link>
           }
         >
-          <Table>
-            <TableHeader className="sticky top-0 bg-background">
+          <Table aria-label="Client performance" className="text-xs sm:text-sm [&_td]:px-2 [&_th]:px-2 sm:[&_td]:px-3 sm:[&_th]:px-3">
+            <TableHeader>
               <TableRow>
                 <TableHead className="pl-0">Name</TableHead>
                 <TableHead className="text-right">MER</TableHead>
@@ -297,12 +298,13 @@ export function OverviewView() {
                   className="cursor-pointer"
                   onClick={() => navigate(ROUTES.clientDetail(c.client.id))}
                 >
-                  <TableCell className="max-w-[14rem] pl-0">
+                  <TableCell className="max-w-28 pl-0 sm:max-w-56">
                     <span className="flex items-center gap-2.5">
                       <StatusDot status={c.health.status} noData={c.health.noData} dotOnly className="shrink-0" />
                       <Link
                         href={ROUTES.clientDetail(c.client.id)}
-                        className="min-w-0 truncate font-medium"
+                        className="min-w-0 truncate font-medium hover:underline"
+                        title={c.client.name}
                         onClick={(e) => e.stopPropagation()}
                       >
                         {c.client.name}
@@ -319,7 +321,7 @@ export function OverviewView() {
                       breached={!c.health.noData && (c.health.breaches.mer || c.health.breaches.merDrop)}
                     />
                     {c.health.merChangePct != null && (
-                      <span className="ml-1.5">
+                      <span className="mt-0.5 block sm:ml-1.5 sm:mt-0 sm:inline">
                         <Delta delta={c.health.merChangePct} />
                       </span>
                     )}

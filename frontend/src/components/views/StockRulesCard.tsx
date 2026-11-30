@@ -23,7 +23,7 @@ import { Skeleton } from '@/components/ui/skeleton';
  * them. Keyed by client id so switching clients starts from a clean form.
  */
 function ClientStockRules({ client, canEdit }: { client: Client; canEdit: boolean }) {
-  const { data, loading, refetch } = useQuery<{ stockAlertRules: StockAlertRule[] }>(
+  const { data, loading, error: loadError, refetch } = useQuery<{ stockAlertRules: StockAlertRule[] }>(
     GET_STOCK_ALERT_RULES,
     { variables: { clientId: client.id } },
   );
@@ -54,7 +54,11 @@ function ClientStockRules({ client, canEdit }: { client: Client; canEdit: boolea
       return;
     }
     setError(null);
-    await save({ thresholdUnits: Number(threshold), ...(enabled === undefined ? {} : { enabled }) });
+    try {
+      await save({ thresholdUnits: Number(threshold), ...(enabled === undefined ? {} : { enabled }) });
+    } catch {
+      setError('Could not save the default threshold. Try again.');
+    }
   };
 
   const addOverride = async (event: FormEvent<HTMLFormElement>) => {
@@ -70,8 +74,12 @@ function ClientStockRules({ client, canEdit }: { client: Client; canEdit: boolea
       return;
     }
     setError(null);
-    await save({ productKey, thresholdUnits: Number(units) });
-    form.reset();
+    try {
+      await save({ productKey, thresholdUnits: Number(units) });
+      form.reset();
+    } catch {
+      setError('Could not save the stock override. Try again.');
+    }
   };
 
   const runCheck = async () => {
@@ -94,18 +102,21 @@ function ClientStockRules({ client, canEdit }: { client: Client; canEdit: boolea
   };
 
   if (loading && rules.length === 0) return <Skeleton className="h-16 w-full" />;
+  if (loadError && !data) return (
+    <div role="alert" className="space-y-2 text-sm text-destructive">
+      <p>Could not load stock thresholds.</p>
+      <Button variant="outline" size="sm" onClick={() => void refetch().catch(() => {})}>Try again</Button>
+    </div>
+  );
 
   return (
     <div className="space-y-3">
       <div className="py-2 first:pt-0">
-        <div className="flex items-center justify-between gap-3">
-          <Label htmlFor="stock-rule-default">Default threshold</Label>
-          <span className="shrink-0 text-sm tabular-nums">{threshold || '—'} units</span>
-        </div>
+        <Label htmlFor="stock-rule-default">Default threshold</Label>
         <p className="mt-0.5 text-xs text-muted-foreground">
           A variant below this many units opens one alert on the next check.
         </p>
-        <div className="mt-2 flex items-center gap-2">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           <Input
             id="stock-rule-default"
             type="number"
@@ -122,6 +133,7 @@ function ClientStockRules({ client, canEdit }: { client: Client; canEdit: boolea
             }}
             className="h-8 w-24 text-xs"
           />
+          <span className="text-xs text-muted-foreground">units</span>
           {fallback && (
             <Button
               type="button"
@@ -153,18 +165,25 @@ function ClientStockRules({ client, canEdit }: { client: Client; canEdit: boolea
                     {rule.thresholdUnits} units
                   </span>
                 </span>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon-sm"
                   aria-label={`Remove override for ${stockKeyLabel(rule.productKey)}`}
                   disabled={!canEdit}
                   onClick={async () => {
-                    await deleteRule({ variables: { id: rule.id } });
-                    await refetch();
+                    setError(null);
+                    try {
+                      await deleteRule({ variables: { id: rule.id } });
+                      await refetch();
+                    } catch {
+                      setError('Could not remove the stock override. Try again.');
+                    }
                   }}
-                  className="shrink-0 rounded-sm p-1 text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  className="text-muted-foreground hover:text-destructive"
                 >
                   <X aria-hidden className="size-3.5" />
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
@@ -179,7 +198,7 @@ function ClientStockRules({ client, canEdit }: { client: Client; canEdit: boolea
               className="h-8 text-xs"
               required
             />
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Input
                 name="thresholdUnits"
                 type="number"

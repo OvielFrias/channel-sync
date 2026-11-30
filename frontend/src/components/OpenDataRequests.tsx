@@ -68,14 +68,14 @@ export function OpenDataRequests() {
       title="Shopify data requests"
       description="Customers asked their store for the data ChannelSync holds. Send each store owner the export within 30 days, then mark it sent."
     >
-      <ul className="divide-y rounded-md border">
+      <ul className="divide-y rounded-lg border bg-card">
         {requests.map((request) => {
           const overdue = Date.parse(request.dueAt) < now;
           return (
-            <li key={request.requestKey} className="py-2">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-3 px-3 text-sm">
-                <span className="font-medium">{request.clientName}</span>
-                <span className={overdue ? 'text-destructive' : 'text-muted-foreground'}>
+            <li key={request.requestKey} className="pt-3">
+              <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 text-sm">
+                <span className="min-w-0 break-words font-medium">{request.clientName}</span>
+                <span className={overdue ? 'text-xs font-medium text-destructive' : 'text-xs text-muted-foreground'}>
                   Received {day(request.receivedAt)} · due {day(request.dueAt)}{overdue ? ' (overdue)' : ''}
                 </span>
               </div>
@@ -88,7 +88,7 @@ export function OpenDataRequests() {
         })}
       </ul>
       {total > PAGE_SIZE && (
-        <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>{offset + 1}–{Math.min(offset + PAGE_SIZE, total)} of {total} open requests</span>
           <span className="flex gap-2">
             <Button size="sm" variant="outline" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>Previous</Button>

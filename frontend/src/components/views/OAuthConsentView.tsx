@@ -64,7 +64,7 @@ export function OAuthConsentView() {
   } else if (presenting) {
     body = <p className="text-sm">Turn off presentation mode in Settings, then start again from Claude.</p>;
   } else if (loading) {
-    body = <Skeleton className="h-48 w-full" />;
+    body = <div role="status" aria-label="Loading connection request"><Skeleton className="h-48 w-full" /></div>;
   } else if (error) {
     body = <p role="alert" className="text-sm text-destructive">{error.message}</p>;
   } else if (!request) {
@@ -72,9 +72,9 @@ export function OAuthConsentView() {
   } else {
     body = (
       <div className="space-y-4 text-sm">
-        <div className="space-y-1.5 rounded-md border p-3">
-          <p className="flex items-center gap-2 font-medium">
-            <span className="min-w-0 truncate">{request.clientName}</span>
+        <div className="space-y-2 rounded-lg border border-warning/30 bg-warning/5 p-3">
+          <p className="flex flex-wrap items-center gap-2 font-medium">
+            <span className="min-w-0 [overflow-wrap:anywhere]">{request.clientName}</span>
             <Badge variant="warning">Unverified</Badge>
           </p>
           <p className="text-xs text-muted-foreground">
@@ -89,10 +89,10 @@ export function OAuthConsentView() {
             {request.scopes.map((scope) => <li key={scope}>{SCOPE_TEXT[scope] ?? scope}</li>)}
           </ul>
         </div>
-        <p>
+        <p className="[overflow-wrap:anywhere]">
           Either way, your browser then goes to <strong>{request.redirectHost}</strong>.
         </p>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
           Signed in as {user?.email}. You can revoke it at any time in Settings, Connected apps. This request
           expires at {new Date(request.expiresAt).toLocaleTimeString()}.
         </p>
@@ -105,8 +105,8 @@ export function OAuthConsentView() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4">
-      <section className="w-full max-w-md space-y-6 py-12">
+    <main className="flex min-h-screen items-center justify-center bg-canvas px-4 py-12">
+      <section className="w-full max-w-md space-y-6 rounded-xl bg-background px-6 py-8 shadow-xs ring-1 ring-border sm:px-8">
         <div className="space-y-1 text-center">
           <h1 className="text-xl font-semibold tracking-tight">Connect an app to ChannelSync</h1>
           <p className="text-sm text-muted-foreground">An app is asking to use ChannelSync as you.</p>

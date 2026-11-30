@@ -120,16 +120,10 @@ function AdsDashboard({
         <TrendOverlayChart data={chartPoints} revenueLabel="Meta-reported revenue" roasLabel="Meta ROAS" />
       </Section>
 
-      {/* Daily Table in internal scroll area */}
       <Section
         title="Daily totals"
         fill
         action={hasMock ? <Badge variant="warning">Sample data</Badge> : undefined}
-        description={
-          hasMock
-            ? 'ROAS and CPA are calculated for each day. Sample data shown.'
-            : 'ROAS and CPA are calculated for each day.'
-        }
       >
         {loading ? (
           <div className="space-y-2">
@@ -138,15 +132,15 @@ function AdsDashboard({
             <Skeleton className="h-10 w-full" />
           </div>
         ) : error ? (
-          <p className="text-sm text-destructive">{error.message}</p>
+          <StatusNote tone="error">Could not load Meta Ads insights: {error.message}</StatusNote>
         ) : insights.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground">
             No Meta Ads insights found for this period.
           </p>
         ) : (
-          <div className="overflow-y-auto max-h-[480px] rounded-md border">
+          <div className="max-h-[30rem] overflow-y-auto rounded-lg border">
             <Table className="text-xs [&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
-              <TableHeader className="sticky top-0 bg-background z-10 shadow-xs">
+              <TableHeader className="bg-muted/35">
                 <TableRow>
                   <TableHead>Date</TableHead>
                   <TableHead className="text-right">Spend</TableHead>
@@ -436,18 +430,12 @@ export function AdsTab({
   const toolbar = showToolbar ? (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {metaIntegrations.length > 1 && (
-            <AccountSelector
-              options={accountOptions}
-              value={selectedId}
-              onChange={setSelectedId}
-            />
-          )}
-        </div>
+        {metaIntegrations.length > 1 && (
+          <AccountSelector options={accountOptions} value={selectedId} onChange={setSelectedId} />
+        )}
 
         {isAdmin && hasSyncTarget && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="ml-auto">
             <Button
               size="sm"
               onClick={handleSync}

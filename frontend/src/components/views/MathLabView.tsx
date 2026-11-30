@@ -10,6 +10,8 @@ import { StatStrip } from '@/components/ui/stat-strip';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
@@ -24,8 +26,8 @@ import {
 function parseNumbers(str: string): number[] {
   return str
     .split(/[,\s]+/)
+    .filter(Boolean)
     .map(Number)
-    .filter((n) => Number.isFinite(n));
 }
 
 type LabTab = 'regression' | 'statistics' | 'markov';
@@ -37,6 +39,7 @@ export function MathLabView() {
   // Calculations are mutations, which presentation mode blocks.
   const { on: presenting } = useDemoMode();
   const [tab, setTab] = useState<LabTab>('regression');
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [statsInput, setStatsInput] = useState('12, 18, 14, 22, 19, 25, 31, 28, 35, 42');
   const [statsResult, setStatsResult] = useState<StatsResult | null>(null);
 
@@ -54,7 +57,7 @@ export function MathLabView() {
   const [runStats, { loading: statsLoading }] = useMutation<{ runStats: StatsResult }>(RUN_STATS);
   const [runReg, { loading: regLoading }] = useMutation<{ runRegression: RegressionResult }>(RUN_REGRESSION);
   const [runMarkov, { loading: markovLoading }] = useMutation<{ runMarkov: MarkovResult }>(RUN_MARKOV);
-  const [createDataset] = useMutation(CREATE_DATASET);
+  const [createDataset, { loading: savingDataset }] = useMutation(CREATE_DATASET);
   const [deleteDataset] = useMutation(DELETE_DATASET);
 
   // Saved datasets a page at a time, newest first (accounts from before the limit can hold more than a page).
@@ -65,7 +68,7 @@ export function MathLabView() {
     // no longer exist.
     fetchPolicy: 'network-only',
   });
-  const { data: jobsData, refetch: refetchJobs } = useQuery<{ jobs: AnalysisJob[] }>(GET_JOBS);
+  const { data: jobsData, loading: jobsLoading, error: jobsError, refetch: refetchJobs } = useQuery<{ jobs: AnalysisJob[] }>(GET_JOBS);
 
   const datasetPage = dsData?.datasets ?? [];
   const datasets = datasetPage.slice(0, DATASET_PAGE);
@@ -76,36 +79,54 @@ export function MathLabView() {
   }, [dsData, datasetPage.length, datasetOffset]);
   const jobs = jobsData?.jobs ?? [];
 
-  const handleStats = async () => {
+  const runAnalysis = async (run: () => Promise<void>) => {
+    setAnalysisError(null);
+    try {
+      await run();
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : 'The analysis could not be completed.');
+    }
+  };
+
+  const handleStats = () => void runAnalysis(async () => {
     const values = parseNumbers(statsInput);
-    if (values.length === 0) return;
+    if (values.length === 0 || values.some((value) => !Number.isFinite(value))) {
+      setAnalysisError('Enter a list of numbers separated by commas or spaces.');
+      return;
+    }
     const res = await runStats({ variables: { values } });
     if (res.data?.runStats) {
       setStatsResult(res.data.runStats);
-      refetchJobs();
+      await refetchJobs();
     }
-  };
+  });
 
-  const handleRegression = async () => {
+  const handleRegression = () => void runAnalysis(async () => {
     const x = parseNumbers(regX);
     const y = parseNumbers(regY);
-    if (x.length !== y.length || x.length < 2) return;
+    if (x.length !== y.length || x.length < 2 || [...x, ...y].some((value) => !Number.isFinite(value))) {
+      setAnalysisError('Enter the same number of values in both series, with at least two numbers in each.');
+      return;
+    }
     const res = await runReg({ variables: { x, y } });
     if (res.data?.runRegression) {
       setRegResult(res.data.runRegression);
-      refetchJobs();
+      await refetchJobs();
     }
-  };
+  });
 
-  const handleMarkov = async () => {
+  const handleMarkov = () => void runAnalysis(async () => {
     const sequence = markovSeq.split(/[,\s]+/).filter(Boolean);
-    if (sequence.length < 2) return;
+    if (sequence.length < 2) {
+      setAnalysisError('Enter at least two states separated by commas or spaces.');
+      return;
+    }
     const res = await runMarkov({ variables: { sequence } });
     if (res.data?.runMarkov) {
       setMarkovResult(res.data.runMarkov);
-      refetchJobs();
+      await refetchJobs();
     }
-  };
+  });
 
   const handleCreateDataset = async (e: FormEvent) => {
     e.preventDefault();
@@ -135,6 +156,7 @@ export function MathLabView() {
               Turn off presentation mode to run calculations.
             </p>
           )}
+          {analysisError && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive [overflow-wrap:anywhere]">{analysisError}</p>}
 
           {tab === 'regression' && (
             <Section title="Linear regression" description="Meta spend vs Shopify revenue.">
@@ -190,20 +212,17 @@ export function MathLabView() {
 
           <Section title="Saved datasets" description={`${datasets.length} saved`} fill>
             <form onSubmit={handleCreateDataset} className="space-y-2">
-              <Input
-                placeholder="Dataset name"
-                value={dsName}
-                onChange={(e) => setDsName(e.target.value)}
-              />
-              <Input
-                placeholder="Data (JSON)"
-                value={dsJson}
-                onChange={(e) => setDsJson(e.target.value)}
-                className="font-mono"
-              />
-              {dsError && <p className="text-xs text-destructive">{dsError}</p>}
-              <Button type="submit" size="sm" variant="secondary" disabled={presenting}>
-                Save dataset
+              <div className="space-y-1.5">
+                <Label htmlFor="dataset-name">Dataset name</Label>
+                <Input id="dataset-name" value={dsName} onChange={(e) => setDsName(e.target.value)} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="dataset-data">Data (JSON)</Label>
+                <Textarea id="dataset-data" value={dsJson} onChange={(e) => setDsJson(e.target.value)} className="font-mono text-xs" />
+              </div>
+              {dsError && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{dsError}</p>}
+              <Button type="submit" size="sm" variant="secondary" disabled={presenting || savingDataset || !dsName.trim()}>
+                {savingDataset ? 'Saving…' : 'Save dataset'}
               </Button>
             </form>
 
@@ -220,12 +239,13 @@ export function MathLabView() {
               <div className="mt-4 divide-y">
                 {datasets.map((d) => (
                   <div key={d.id} className="py-3 first:pt-0">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="min-w-0 truncate text-sm font-medium">{d.name}</span>
-                      <span className="flex shrink-0 items-baseline gap-2 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                      <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{d.name}</span>
+                      <span className="flex flex-wrap items-baseline gap-2 text-xs tabular-nums text-muted-foreground">
                         {new Date(d.createdAt).toLocaleString()}
                         <button
                           type="button"
+                          disabled={presenting}
                           aria-label={`Delete dataset ${d.name}`}
                           onClick={async () => {
                             try {
@@ -270,8 +290,11 @@ export function MathLabView() {
         </>
       }
     >
-      <Tabs value={tab} onValueChange={(value) => setTab(value as LabTab)} className="gap-3">
-        <TabsList aria-label="Analysis tools">
+      <Tabs value={tab} onValueChange={(value) => {
+        setTab(value as LabTab);
+        setAnalysisError(null);
+      }} className="min-w-0 gap-3">
+        <TabsList aria-label="Analysis tools" className="max-w-full overflow-x-auto px-1">
           <TabsTrigger value="regression">Regression</TabsTrigger>
           <TabsTrigger value="statistics">Statistics</TabsTrigger>
           <TabsTrigger value="markov">Markov chain</TabsTrigger>
@@ -366,8 +389,12 @@ export function MathLabView() {
         </TabsContent>
       </Tabs>
 
-      <Section title="Recent jobs" description={`${jobs.length} logged`} fill>
-        {jobs.length === 0 ? (
+      <Section title="Recent jobs" description={jobsData ? `${jobs.length} logged` : undefined} fill>
+        {jobsError ? (
+          <p role="alert" className="text-sm text-destructive">Recent jobs could not be loaded.</p>
+        ) : jobsLoading && !jobsData ? (
+          <Skeleton className="h-12 w-full" />
+        ) : jobs.length === 0 ? (
           <EmptyState title="No analysis jobs yet" description="Run an analysis to see it logged here." />
         ) : (
           <div className="divide-y">

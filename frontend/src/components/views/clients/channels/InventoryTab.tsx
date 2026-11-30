@@ -17,7 +17,7 @@ import {
   formatStockDate, hasInventoryFilters, NO_INVENTORY_FILTERS,
   type InventoryFilters, type InventorySort, type InventorySortKey,
 } from './inventory-table';
-import { AccountSelector, ChannelStatusCard, EmptyPlatformPrompt } from './shared';
+import { AccountSelector, ChannelStatusCard, EmptyPlatformPrompt, StatusNote } from './shared';
 
 function stockClass(quantity: number) {
   if (quantity <= 0) return 'font-semibold text-destructive';
@@ -68,16 +68,16 @@ function InventoryFilterBar({ filters, onChange, shown, total, hasStockPlanning 
 }) {
   const set = (patch: Partial<InventoryFilters>) => onChange({ ...filters, ...patch });
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="grid w-full grid-cols-2 items-center gap-2 sm:flex sm:w-auto sm:flex-wrap">
       <Input
         type="search"
         placeholder="Search product or SKU…"
         aria-label="Search product or SKU"
         value={filters.search}
         onChange={(e) => set({ search: e.target.value })}
-        className="h-8 w-48 text-xs sm:w-60"
+        className="col-span-2 min-w-0 sm:w-56"
       />
-      <Select aria-label="Filter by stock status" value={filters.stock} className="h-8 w-40 py-1 text-xs"
+      <Select aria-label="Filter by stock status" value={filters.stock} className="min-w-0 sm:w-40"
         onChange={(e) => set({ stock: e.target.value as InventoryFilters['stock'] })}>
         <option value="all">All stock levels</option>
         <option value="out">Out of stock</option>
@@ -85,13 +85,13 @@ function InventoryFilterBar({ filters, onChange, shown, total, hasStockPlanning 
         <option value="in">In stock</option>
         {hasStockPlanning && <option value="reorder">Needs reorder</option>}
       </Select>
-      <Select aria-label="Filter by tracking" value={filters.tracking} className="h-8 w-36 py-1 text-xs"
+      <Select aria-label="Filter by tracking" value={filters.tracking} className="min-w-0 sm:w-36"
         onChange={(e) => set({ tracking: e.target.value as InventoryFilters['tracking'] })}>
         <option value="all">Tracked or not</option>
         <option value="tracked">Tracked</option>
         <option value="untracked">Not tracked</option>
       </Select>
-      {shown !== null && <span className="text-xs text-muted-foreground">
+      {shown !== null && <span role="status" className="text-xs text-muted-foreground">
         {shown === total ? `${total} variants` : `${shown} of ${total} variants`}
       </span>}
       {hasInventoryFilters(filters) && (
@@ -214,19 +214,19 @@ function InventoryStoreView({
     <div className="space-y-4">
       {/* Top Toolbar: omit the empty bordered row when there is nothing to filter or switch. */}
       {(connected || accountSelector) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
-          <div className="flex flex-wrap items-center gap-2">{accountSelector}</div>
+        <div className="flex flex-wrap items-center gap-3 border-b pb-3">
+          {accountSelector}
 
           {connected && (
             <InventoryFilterBar filters={activeFilters} onChange={changeFilters}
-              shown={reorderUnavailable ? null : page?.filteredCount ?? null}
+              shown={focusVariant || reorderUnavailable ? null : page?.filteredCount ?? null}
               total={page?.totalCount ?? null} hasStockPlanning={!!stockPlanning} />
           )}
         </div>
       )}
 
       {connected && stockPlanning && (
-        <div className="space-y-1 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-lg border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
           {forecastStatus ? <p role="status">{forecastStatus}</p>
             : needsReorderCount !== null ? <p>
               <span className={cn('font-medium text-foreground', needsReorderCount > 0 && 'text-warning')}>
@@ -271,7 +271,7 @@ function InventoryStoreView({
           }
         />
       ) : error ? (
-        <p className="text-sm text-destructive">{error.message}</p>
+        <StatusNote tone="error">Could not load Shopify inventory: {error.message}</StatusNote>
       ) : reorderUnavailable ? null : loading && !page ? (
         <div className="space-y-2">
           <Skeleton className="h-10 w-full" />
@@ -291,7 +291,7 @@ function InventoryStoreView({
           )}
           <div className="rounded-md border">
             <Table className="[&_td]:px-3 [&_td]:py-2 [&_th]:h-9 [&_th]:px-3">
-              <TableHeader>
+              <TableHeader className="bg-muted/35">
                 <TableRow>
                   <SortHead label="Product" sortKey="product" {...head} />
                   <SortHead label="SKU" sortKey="sku" {...head} />

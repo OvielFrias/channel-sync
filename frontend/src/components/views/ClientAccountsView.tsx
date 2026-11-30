@@ -290,13 +290,12 @@ export function ClientAccountsView() {
 
       <PageHeader
         title="Clients"
-        description="Every client, its status and its connections."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div
               role="group"
               aria-label="Date range"
-              className="inline-flex items-center rounded-md border bg-muted/30 p-0.5 text-xs"
+              className="inline-flex items-center rounded-md border bg-muted/40 p-0.5 text-xs"
             >
               {(['7d', '30d', '90d'] as const).map((range) => (
                 <button
@@ -305,7 +304,7 @@ export function ClientAccountsView() {
                   aria-pressed={activeRange === range}
                   onClick={() => selectRange(range)}
                   className={cn(
-                    'rounded-sm px-2.5 py-1 font-medium transition-colors',
+                    'min-h-7 rounded-sm px-2.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                     activeRange === range
                       ? 'bg-background text-foreground shadow-sm'
                       : 'text-muted-foreground hover:text-foreground',
@@ -328,9 +327,10 @@ export function ClientAccountsView() {
       {notice && <Notice text={notice} />}
 
       {error && (
-        <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          Could not load client health: {error.message}
-        </p>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm">
+          <p className="text-destructive">Could not load client health.</p>
+          <Button size="sm" variant="outline" onClick={() => void refetch().catch(() => {})}>Retry</Button>
+        </div>
       )}
 
       {loading && items.length === 0 ? (
@@ -340,7 +340,7 @@ export function ClientAccountsView() {
           <Skeleton className="h-12 w-full" />
           <Skeleton className="h-12 w-full" />
         </div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && error ? null : items.length === 0 ? (
         <EmptyState
           title="No clients yet"
           description={isAdmin ? 'Add your first client to start tracking metrics.' : 'No clients are shared with you.'}
@@ -382,7 +382,7 @@ export function ClientAccountsView() {
                   aria-pressed={statusFilter === option.value}
                   onClick={() => selectStatus(option.value)}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-sm px-2.5 py-1 font-medium transition-colors',
+                    'inline-flex min-h-7 items-center gap-1 rounded-sm px-2.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                     statusFilter === option.value
                       ? 'bg-background text-foreground shadow-sm'
                       : 'text-muted-foreground hover:text-foreground',
@@ -397,7 +397,7 @@ export function ClientAccountsView() {
 
           <Section
             fill
-            title="All clients"
+            title="Client portfolio"
             description={description}
             action={
               hasFilters && visibleItems.length > 0 ? (
@@ -408,7 +408,7 @@ export function ClientAccountsView() {
             }
           >
             {integrationsError && (
-              <p className="mb-2 text-xs text-muted-foreground">Couldn&apos;t load connection status.</p>
+              <p role="status" className="mb-2 text-xs text-muted-foreground">Connection status is temporarily unavailable.</p>
             )}
 
             {visibleItems.length === 0 ? (
@@ -423,10 +423,10 @@ export function ClientAccountsView() {
               />
             ) : (
               <Table>
-                <TableHeader className="sticky top-0 z-10 bg-background">
+                <TableHeader className="bg-muted/35">
                   <TableRow>
                     <TableHead className="pl-0">Client</TableHead>
-                    <TableHead>
+                    <TableHead aria-sort={statusOrder === 'attention-first' ? 'descending' : 'ascending'}>
                       <button
                         type="button"
                         onClick={toggleStatusSort}

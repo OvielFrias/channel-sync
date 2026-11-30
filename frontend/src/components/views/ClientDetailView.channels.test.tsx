@@ -349,25 +349,15 @@ describe('ClientDetailView', () => {
     expect(screen.getAllByText(/10\.0%/).length).toBeGreaterThanOrEqual(1);
   });
 
-  it('renders channel chips with short labels and clicking a Shopify chip switches to the Inventory tab', async () => {
+  it('renders connection shortcuts by platform and opens Inventory from Shopify', async () => {
     const user = userEvent.setup();
     render(<ClientDetailView clientId="client-1" />);
 
     const header = screen.getByRole('banner');
-    const shopifyChip = within(header).getByTitle(/move-fwd-brand-a\.myshopify\.com/);
-    const metaChip = within(header).getByTitle(/act_1092837465/);
-    expect(shopifyChip).toBeInTheDocument();
-    expect(metaChip).toBeInTheDocument();
-
-    expect(within(shopifyChip).getByText('move-fwd-brand-a')).toBeInTheDocument();
-    expect(within(metaChip).getByText('act_…7465')).toBeInTheDocument();
-
-    // The state dot is not the only carrier of the connection state.
-    expect(within(header).getByRole('button', { name: /move-fwd-brand-a.*Connected/i })).toBe(
-      shopifyChip,
-    );
-    // The chip reads as a short label; the raw account id is still there for support.
-    expect(within(header).getByRole('button', { name: /act_…7465.*Connected/i })).toBe(metaChip);
+    const shopifyChip = within(header).getByRole('button', { name: 'Shopify — Connected' });
+    const metaChip = within(header).getByRole('button', { name: 'Meta — Connected' });
+    expect(shopifyChip).not.toHaveTextContent('move-fwd-brand-a');
+    expect(metaChip).not.toHaveTextContent('act_');
 
     // Click Shopify chip -> switches to Inventory tab
     await user.click(shopifyChip);
@@ -567,10 +557,10 @@ describe('ClientDetailView', () => {
     expect(within(aside).getAllByText(/^Updated /).length).toBeGreaterThanOrEqual(2);
 
     // The row opens the tab that holds that account's data.
-    await user.click(within(aside).getByRole('button', { name: /act_…7465/ }));
+    await user.click(within(aside).getByRole('button', { name: /^Meta/ }));
     expect(window.location.search).toContain('tab=ads');
     await user.click(screen.getByRole('tab', { name: 'Overview' }));
-    await user.click(within(screen.getByRole('complementary')).getByRole('button', { name: /move-fwd-brand-a/ }));
+    await user.click(within(screen.getByRole('complementary')).getByRole('button', { name: /^Shopify/ }));
     expect(window.location.search).toContain('tab=inventory');
   });
 

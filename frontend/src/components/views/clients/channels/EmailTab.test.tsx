@@ -124,7 +124,7 @@ describe('EmailTab', () => {
     expect(screen.getByText('No email campaigns in this window.')).toBeInTheDocument();
     expect(screen.getByText(/counts each order on the day its email was sent/)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Klaviyo · New Brand' })).toBeInTheDocument();
-    expect(screen.getByText(/Not synced yet/)).toBeInTheDocument();
+    expect(screen.getByText('Waiting for the first sync')).toBeInTheDocument();
   });
 
   it('shows the email next to its suggested tags and approves them', async () => {
@@ -244,7 +244,8 @@ describe('EmailTab', () => {
   it('says no account is connected when the server returns none', () => {
     accounts = [];
     render(<EmailTab clientId="client-1" />);
-    expect(screen.getByText(/No Klaviyo or Omnisend account is connected to this client/)).toBeInTheDocument();
+    expect(screen.getByText('No Klaviyo or Omnisend account connected')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Manage connections' })).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
 

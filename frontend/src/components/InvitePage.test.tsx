@@ -5,9 +5,11 @@ import type { InvitationPreview } from '@/types';
 import { InvitePage } from './InvitePage';
 
 let invitation: InvitationPreview | null;
+let lookupError: Error | undefined;
 let auth: Record<string, unknown>;
 const accept = vi.fn();
 const select = vi.fn();
+const refetch = vi.fn();
 
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('@/context/OrganizationContext', () => ({ useOrganization: () => ({ select }) }));
@@ -15,7 +17,7 @@ vi.mock('@apollo/client/react', async () => {
   const actual = await vi.importActual<typeof import('@apollo/client/react')>('@apollo/client/react');
   return {
     ...actual,
-    useQuery: () => ({ data: { invitation }, loading: false }),
+    useQuery: () => ({ data: { invitation }, loading: false, error: lookupError, refetch }),
     useMutation: () => [accept, { loading: false }],
   };
 });
@@ -24,11 +26,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   window.history.replaceState({}, '', '/invite#tok-123');
   invitation = { organizationName: 'Agency A', email: 'new@example.test', role: 'ANALYST', expiresAt: '', accountExists: false };
+  lookupError = undefined;
   auth = {
     user: null, isLoggedIn: false, error: null,
     login: vi.fn().mockResolvedValue(true), logout: vi.fn(), signupWithInvite: vi.fn().mockResolvedValue(true),
   };
   accept.mockResolvedValue({ data: { acceptOrganizationInvite: { id: 'org-a' } } });
+  refetch.mockResolvedValue(undefined);
 });
 
 describe('InvitePage', () => {
@@ -72,5 +76,15 @@ describe('InvitePage', () => {
     invitation = null;
     render(<InvitePage />);
     expect(screen.getByText(/invalid, expired or already used/)).toBeInTheDocument();
+  });
+
+  it('offers to retry a failed invitation lookup', async () => {
+    invitation = null;
+    lookupError = new Error('Network unavailable');
+    render(<InvitePage />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('The invitation could not be loaded.');
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(refetch).toHaveBeenCalledOnce();
   });
 });

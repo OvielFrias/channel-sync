@@ -5,6 +5,8 @@ import type { Integration } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Mail, Megaphone, ShoppingBag } from 'lucide-react';
 import {
   CONNECTION_COPY,
   connectionBadgeVariant,
@@ -15,10 +17,12 @@ import {
 /** Inline result of a sync or other action: a dot plus one line, red only for errors. */
 export function StatusNote({ tone, children }: { tone: 'success' | 'error'; children: ReactNode }) {
   return (
-    <p className="flex items-center gap-2 rounded-md border p-3 text-sm">
+    <p role={tone === 'error' ? 'alert' : 'status'}
+      className={cn('flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm wrap-anywhere',
+        tone === 'error' ? 'border-destructive/30 bg-destructive/5 text-destructive' : 'border-success/25 bg-success/5')}>
       <span
         aria-hidden
-        className={cn('size-1.5 shrink-0 rounded-full', tone === 'success' ? 'bg-success' : 'bg-destructive')}
+        className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', tone === 'success' ? 'bg-success' : 'bg-destructive')}
       />
       {children}
     </p>
@@ -44,7 +48,7 @@ export function ChannelStatusCard({
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={connectionBadgeVariant(status)}>{connectionLabel(status)}</Badge>
           {/* The readable name, with the raw provider id kept in the tooltip for support. */}
-          <span className="truncate text-xs text-muted-foreground" title={integration.sourceAccountId}>
+          <span className="min-w-0 truncate text-xs text-muted-foreground" title={formatConnectionLabel(integration)}>
             {formatConnectionLabel(integration)}
           </span>
         </div>
@@ -83,11 +87,11 @@ export function StoredDataNotice({
       <div className="min-w-0 space-y-1.5">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           {integrations.map((integration) => (
-            <span key={integration.id} className="inline-flex items-center gap-2">
+            <span key={integration.id} className="inline-flex max-w-full items-center gap-2">
               <Badge variant={connectionBadgeVariant(integration.connectionStatus)}>
                 {connectionLabel(integration.connectionStatus)}
               </Badge>
-              <span className="truncate text-xs text-muted-foreground" title={integration.sourceAccountId}>
+              <span className="min-w-0 truncate text-xs text-muted-foreground" title={formatConnectionLabel(integration)}>
                 {formatConnectionLabel(integration)}
               </span>
             </span>
@@ -132,10 +136,10 @@ export function AccountSelector({
   if (options.length <= 3) {
     return (
       <div
-        role="tablist"
+        role="group"
         aria-label="Select account"
         className={cn(
-          'inline-flex h-8 items-center rounded-md border bg-muted/60 p-0.5 text-muted-foreground',
+          'inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-md border bg-muted/40 p-0.5 text-muted-foreground',
           className,
         )}
       >
@@ -145,11 +149,10 @@ export function AccountSelector({
             <button
               key={opt.id}
               type="button"
-              role="tab"
-              aria-selected={isSelected}
+              aria-pressed={isSelected}
               onClick={() => onChange(opt.id)}
               className={cn(
-                'inline-flex items-center justify-center whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                'min-h-7 max-w-full truncate rounded px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                 isSelected
                   ? 'bg-background text-foreground shadow-xs font-semibold'
                   : 'text-muted-foreground hover:text-foreground',
@@ -187,16 +190,16 @@ export function AccountSelector({
 export function EmptyPlatformPrompt({
   platform,
 }: {
-  platform: 'shopify' | 'meta_ads';
+  platform: 'shopify' | 'meta_ads' | 'email';
 }) {
-  const prompt =
-    platform === 'shopify'
-      ? 'No Shopify store connected for this client'
-      : 'No Meta ad account connected for this client';
+  const { icon: Icon, title, description } = {
+    shopify: { icon: ShoppingBag, title: 'No Shopify store connected for this client', description: 'Connect a Shopify store to view live inventory and stock planning.' },
+    meta_ads: { icon: Megaphone, title: 'No Meta ad account connected for this client', description: 'Connect a Meta ad account to see campaign spend and performance.' },
+    email: { icon: Mail, title: 'No Klaviyo or Omnisend account connected', description: 'Connect an email account to see campaign performance and review tags.' },
+  }[platform];
 
   return (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed bg-card/40 p-8 text-center sm:p-12">
-      <p className="text-sm font-medium text-foreground">{prompt}</p>
+    <EmptyState icon={<Icon aria-hidden />} title={title} description={description} action={
       <Button
         size="sm"
         variant="outline"
@@ -204,6 +207,6 @@ export function EmptyPlatformPrompt({
       >
         Manage connections
       </Button>
-    </div>
+    } />
   );
 }

@@ -69,7 +69,7 @@ function FilterToggle({
   ];
 
   return (
-    <div role="group" aria-label="Connection filter" className="inline-flex h-8 items-center rounded-md border p-0.5">
+    <div role="group" aria-label="Connection filter" className="inline-flex min-h-8 max-w-full flex-wrap items-center rounded-md border p-0.5">
       {options.map((option) => (
         <button
           key={option.value}
@@ -78,7 +78,7 @@ function FilterToggle({
           disabled={option.disabled}
           onClick={() => onChange(option.value)}
           className={cn(
-            'h-7 rounded-sm px-2.5 text-xs transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50',
+            'h-7 rounded-sm px-2.5 text-xs transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50',
             filter === option.value ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground',
           )}
         >
@@ -94,7 +94,7 @@ function AccountCell({ integration }: { integration: Integration }) {
   const label = formatConnectionLabel(integration);
   return (
     <TableCell className="max-w-[16rem] text-xs text-muted-foreground">
-      <div className="truncate font-medium text-foreground">{label}</div>
+      <div className="truncate font-medium text-foreground" title={label}>{label}</div>
       {label !== integration.sourceAccountId && (
         <div className="truncate font-mono text-[11px]" title={integration.sourceAccountId}>
           {integration.sourceAccountId}
@@ -311,7 +311,7 @@ export function IntegrationConnectionsTable({
       )}
 
       {(error || actionError) && (
-        <p className="mb-3 text-sm text-destructive">{actionError ?? error}</p>
+        <p role="alert" className="mb-3 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive [overflow-wrap:anywhere]">{actionError ?? error}</p>
       )}
 
       {loading && integrations.length === 0 ? (
@@ -350,7 +350,7 @@ export function IntegrationConnectionsTable({
           }
         />
       ) : (
-        <Table className="[&_td]:px-2 [&_td]:py-2 [&_th]:h-8 [&_th]:px-2">
+        <Table aria-label="Client connections" className="[&_td]:px-2 [&_td]:py-2 [&_th]:h-8 [&_th]:px-2">
           <TableHeader>
             <TableRow>
               <TableHead>Client</TableHead>
@@ -365,7 +365,7 @@ export function IntegrationConnectionsTable({
               <TableRow key={integration.id}>
                 <TableCell className="font-medium">
                   {clientNames.has(integration.clientId) ? (
-                    <Link href={ROUTES.clientDetail(integration.clientId)}>{clientName(integration)}</Link>
+                    <Link href={ROUTES.clientDetail(integration.clientId)} className="hover:underline">{clientName(integration)}</Link>
                   ) : (
                     clientName(integration)
                   )}

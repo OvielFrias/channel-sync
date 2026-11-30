@@ -19,7 +19,7 @@ export function InvitePage() {
   const token = window.location.hash.slice(1);
   const { user, isLoggedIn, login, logout, signupWithInvite, error: authError } = useAuth();
   const { select } = useOrganization();
-  const { data, loading } = useQuery<{ invitation: InvitationPreview | null }>(GET_INVITATION, {
+  const { data, loading, error: lookupError, refetch } = useQuery<{ invitation: InvitationPreview | null }>(GET_INVITATION, {
     variables: { token }, skip: !token, fetchPolicy: 'network-only',
   });
   const [accept] = useMutation<{ acceptOrganizationInvite: { id: string } }>(ACCEPT_ORGANIZATION_INVITE, {
@@ -61,7 +61,14 @@ export function InvitePage() {
 
   let body;
   if (loading) {
-    body = <Skeleton className="h-24 w-full" />;
+    body = <div role="status" aria-label="Loading invitation"><Skeleton className="h-24 w-full" /></div>;
+  } else if (lookupError && !invitation) {
+    body = (
+      <div className="space-y-3">
+        <p role="alert" className="text-sm text-destructive">The invitation could not be loaded.</p>
+        <Button variant="outline" onClick={() => void refetch().catch(() => {})}>Try again</Button>
+      </div>
+    );
   } else if (!invitation) {
     body = (
       <p className="text-sm text-muted-foreground">
@@ -71,18 +78,22 @@ export function InvitePage() {
   } else if (isLoggedIn && user?.email.toLowerCase() !== invitation.email) {
     body = (
       <div className="space-y-4 text-sm">
-        <p>
+        <p className="[overflow-wrap:anywhere]">
           This invite is for <strong>{invitation.email}</strong>, but you are signed in as {user?.email}.
         </p>
         <Button variant="outline" className="w-full" onClick={() => void logout()}>Log out</Button>
       </div>
     );
   } else if (isLoggedIn) {
-    body = <Button className="w-full" disabled={busy} onClick={() => void run(join)()}>Join {invitation.organizationName}</Button>;
+    body = (
+      <Button className="h-auto min-h-9 w-full whitespace-normal [overflow-wrap:anywhere]" disabled={busy} onClick={() => void run(join)()}>
+        {busy ? 'Joining…' : `Join ${invitation.organizationName}`}
+      </Button>
+    );
   } else {
     body = (
-      <form onSubmit={submitPassword} className="space-y-4">
-        <p className="text-sm text-muted-foreground">
+      <form onSubmit={submitPassword} aria-busy={busy} className="space-y-4">
+        <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
           {invitation.accountExists ? 'Sign in as ' : 'Set a password for '}
           <strong className="text-foreground">{invitation.email}</strong> to join.
         </p>
@@ -99,17 +110,17 @@ export function InvitePage() {
           />
         </div>
         <Button type="submit" className="w-full" disabled={busy}>
-          {invitation.accountExists ? 'Sign in and join' : 'Create account and join'}
+          {busy ? 'Joining…' : invitation.accountExists ? 'Sign in and join' : 'Create account and join'}
         </Button>
       </form>
     );
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4">
-      <section className="w-full max-w-sm space-y-6 py-12">
+    <main className="flex min-h-screen items-center justify-center bg-canvas px-4 py-12">
+      <section className="w-full max-w-sm space-y-6 rounded-xl bg-background px-6 py-8 shadow-xs ring-1 ring-border sm:px-8">
         <div className="space-y-1 text-center">
-          <h1 className="text-xl font-semibold tracking-tight">
+          <h1 className="text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">
             {invitation ? `Join ${invitation.organizationName}` : 'ChannelSync invite'}
           </h1>
           {invitation && (

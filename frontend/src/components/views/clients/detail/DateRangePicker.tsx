@@ -57,7 +57,7 @@ function Month({ start, from, to, today, onPick }: {
   const firstWeekday = new Date(`${start}T12:00:00Z`).getUTCDay();
   const days = rangeLength(start, addDays(monthStart(start, 1), -1));
   return (
-    <div className="w-[15.5rem]">
+    <div className="w-full min-w-0 min-[730px]:w-[14rem]">
       <p className="mb-2 text-center text-sm font-medium">{MONTH_LABEL.format(new Date(`${start}T12:00:00Z`))}</p>
       <div className="grid grid-cols-7 text-center text-xs text-muted-foreground">
         {WEEKDAYS.map((day) => <span key={day} className="py-1">{day}</span>)}
@@ -77,7 +77,7 @@ function Month({ start, from, to, today, onPick }: {
               aria-pressed={isEnd || inRange}
               onClick={() => onPick(day)}
               className={cn(
-                'h-8 text-sm tabular-nums transition-colors disabled:text-muted-foreground/40',
+                'h-8 text-sm tabular-nums transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring disabled:text-muted-foreground/40',
                 isEnd && 'rounded-md bg-primary font-medium text-primary-foreground',
                 inRange && 'bg-accent text-accent-foreground',
                 !isEnd && !inRange && 'rounded-md hover:bg-accent',
@@ -137,9 +137,9 @@ export function DateRangePicker({ value, today, onChange }: {
           align="end"
           sideOffset={6}
           collisionPadding={8}
-          className="z-50 flex max-h-[var(--radix-popover-content-available-height)] flex-col gap-3 overflow-y-auto rounded-xl border bg-background p-3 shadow-lg sm:flex-row"
+          className="z-50 flex max-h-[var(--radix-popover-content-available-height)] w-[min(20rem,calc(100vw-1rem))] flex-col gap-3 overflow-y-auto rounded-xl border bg-background p-3 shadow-lg min-[730px]:w-max min-[730px]:flex-row"
         >
-          <div role="group" aria-label="Quick ranges" className="flex flex-wrap gap-1 sm:w-32 sm:flex-col sm:flex-nowrap sm:border-r sm:pr-3">
+          <div role="group" aria-label="Quick ranges" className="grid grid-cols-2 gap-1 min-[730px]:flex min-[730px]:w-32 min-[730px]:flex-col min-[730px]:border-r min-[730px]:pr-3">
             {quickRanges(today).map(({ label, selection }) => (
               <button
                 key={label}
@@ -147,7 +147,7 @@ export function DateRangePicker({ value, today, onChange }: {
                 aria-pressed={isActive(selection, value)}
                 onClick={() => choose(selection)}
                 className={cn(
-                  'rounded-md px-2 py-1 text-left text-sm transition-colors hover:bg-accent',
+                  'min-h-8 rounded-md px-2 text-left text-sm transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring',
                   isActive(selection, value) && 'bg-accent font-medium',
                 )}
               >
@@ -155,21 +155,21 @@ export function DateRangePicker({ value, today, onChange }: {
               </button>
             ))}
           </div>
-          <div className="flex flex-col gap-3">
-            <div className="flex items-start gap-4">
+          <div className="flex min-w-0 flex-col gap-3">
+            <div className="flex items-start gap-1 min-[730px]:gap-3">
               <Button variant="ghost" size="icon-sm" aria-label="Previous month" onClick={() => setMonth(monthStart(month, -1))}>
                 <ChevronLeft className="size-4" />
               </Button>
-              <Month start={month} from={draft.from} to={draft.to} today={today} onPick={pick} />
-              <div className="hidden sm:block">
-                <Month start={monthStart(month, 1)} from={draft.from} to={draft.to} today={today} onPick={pick} />
+              <div className="hidden min-[730px]:block">
+                <Month start={month} from={draft.from} to={draft.to} today={today} onPick={pick} />
               </div>
-              <Button variant="ghost" size="icon-sm" aria-label="Next month" disabled={monthStart(month, 1) > today}
+              <Month start={monthStart(month, 1)} from={draft.from} to={draft.to} today={today} onPick={pick} />
+              <Button variant="ghost" size="icon-sm" aria-label="Next month" disabled={monthStart(month, 2) > today}
                 onClick={() => setMonth(monthStart(month, 1))}>
                 <ChevronRight className="size-4" />
               </Button>
             </div>
-            <div className="flex items-center justify-between gap-3 border-t pt-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
               <span className={cn('text-muted-foreground', tooLong && 'text-destructive')}>
                 {tooLong
                   ? `Pick ${MAX_RANGE_DAYS} days or fewer.`

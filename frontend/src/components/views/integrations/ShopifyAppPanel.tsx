@@ -43,7 +43,7 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
         {copied ? 'Copied' : 'Copy'}
       </Button>
-      {error && <span className="text-xs text-destructive">Copy failed</span>}
+      {error && <span role="status" className="text-xs text-destructive">Copy failed</span>}
     </div>
   );
 }
@@ -92,7 +92,7 @@ export function ShopifyAppPanel() {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         {configured ? (
-          <Badge variant="success">Platform app configured — stores connect with one click</Badge>
+          <Badge variant="success">Platform app configured</Badge>
         ) : (
           <Badge variant="outline">Per-store custom apps</Badge>
         )}
@@ -133,9 +133,9 @@ export function ShopifyAppPanel() {
             const value = setup?.[key] ?? null;
             return (
               <div key={key} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1 basis-40">
                   <p className="text-xs font-medium">{label}</p>
-                  <p className="truncate font-mono text-xs text-muted-foreground">
+                  <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
                     {value ?? 'Not set'}
                   </p>
                 </div>

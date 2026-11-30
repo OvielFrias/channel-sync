@@ -28,6 +28,7 @@ import { cn } from '@/lib/utils';
 import type { Client, ClientNote, ClientOverview, HealthStatus, Integration, Organization } from '@/types';
 import { ConfirmRemoveDialog } from '@/components/ConfirmRemoveDialog';
 import { EmptyState } from '@/components/ui/empty-state';
+import { Button } from '@/components/ui/button';
 import { Link } from '@/components/ui/link';
 import { Page } from '@/components/ui/page-layout';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -272,13 +273,25 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
   };
 
   // Loading skeleton
-  if (clientsQuery.loading || (overviewQuery.loading && !overview)) {
+  if ((clientsQuery.loading && !client) || (activeTab === 'overview' && overviewQuery.loading && !overview)) {
     return (
       <Page className="gap-5 lg:h-full lg:min-h-0">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-20 w-full" />
-        <Skeleton className="h-10 w-96" />
+        <Skeleton className="h-10 w-full max-w-96" />
         <Skeleton className="h-72 w-full flex-1" />
+      </Page>
+    );
+  }
+
+  if (!client && clientsQuery.error) {
+    return (
+      <Page>
+        <EmptyState
+          title="Could not load client details"
+          description="The client list could not be loaded. Try again to open this client."
+          action={<Button size="sm" variant="outline" onClick={() => void clientsQuery.refetch().catch(() => {})}>Retry</Button>}
+        />
       </Page>
     );
   }
@@ -330,10 +343,11 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
       />
 
       {/* Inline overview errors */}
-      {overviewQuery.error && (
-        <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          Could not load performance overview: {overviewQuery.error.message}
-        </p>
+      {overviewQuery.error && (activeTab === 'overview' || overview) && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm">
+          <p className="text-destructive">Could not load performance overview.</p>
+          <Button size="sm" variant="outline" onClick={() => void overviewQuery.refetch().catch(() => {})}>Retry</Button>
+        </div>
       )}
 
       {/* KPI Strip */}
@@ -380,11 +394,7 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
               onSelectTab={(tab) => updateSearch({ tab })}
               onAddNote={() => setNoteDialog({ note: null })}
             />
-          ) : (
-            <div className="py-12 text-center text-sm text-muted-foreground">
-              Loading performance data…
-            </div>
-          )}
+          ) : !overviewQuery.error && <Skeleton aria-label="Loading performance data" className="h-40 w-full" />}
         </TabsContent>
 
         <TabsContent value="inventory" className="mt-0 flex min-h-0 flex-1 flex-col">
@@ -406,7 +416,8 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         </TabsContent>
 
         <TabsContent value="business-health" className="mt-0 min-h-0 flex-1 overflow-y-auto">
-          {businessHealthQuery.error ? <p role="alert" className="text-sm text-destructive">Could not load Business Health.</p>
+          {businessHealthQuery.error ? <EmptyState title="Could not load Business Health"
+            action={<Button size="sm" variant="outline" onClick={() => void businessHealthQuery.refetch().catch(() => {})}>Retry</Button>} />
             : businessHealth ? <BusinessHealthTab health={businessHealth} today={today}
               openInventory={() => updateSearch({ tab: 'inventory', reorderOnly: true })}
               openSettings={(missingCost) => updateSearch({ tab: 'business-settings', missingCost })} />
@@ -423,12 +434,16 @@ export function ClientDetailView({ clientId }: { clientId: string }) {
         </TabsContent>
 
         <TabsContent value="notes" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <NotesTab
-            notes={notes}
-            onAddNote={() => setNoteDialog({ note: null })}
-            onEditNote={(note) => setNoteDialog({ note })}
-            onDeleteNote={handleDeleteNote}
-          />
+          {notesQuery.error && <p role="alert" className="mb-3 text-sm text-destructive">Could not load client notes.</p>}
+          {notesQuery.loading && !notesQuery.data ? <Skeleton aria-label="Loading notes" className="h-28 w-full" />
+            : (!notesQuery.error || notesQuery.data) && (
+              <NotesTab
+                notes={notes}
+                onAddNote={() => setNoteDialog({ note: null })}
+                onEditNote={(note) => setNoteDialog({ note })}
+                onDeleteNote={handleDeleteNote}
+              />
+            )}
         </TabsContent>
       </Tabs>
 
