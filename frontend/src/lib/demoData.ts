@@ -512,10 +512,43 @@ function fixedExpenses(expenses: Expense[], from: string, to: string): string {
 // Lead times set on single products (kits and imported linen), so Product settings has saved rows to show.
 const LEAD_TIMES: Record<string, number> = { 'Botanical Gift Set': 30, 'Pour-Over Starter Kit': 30, 'Linen Cover-Up': 45 };
 
+function demoFinancialSummary(brand: Brand, from: string, to: string, now: number) {
+  const sampleDays = (start: string, end: string) => daysBetween(start, end).map(day => demoDay(brand, day, now));
+  const newCustomersIn = (days: ClientOverviewDay[]) => days.reduce((sum, day) => sum + Math.floor(day.orders / 2), 0);
+  const days = sampleDays(from, to);
+  const { revenue, spend, orders, metaRoas } = totalsOf(days);
+  // The brand's break-even ROAS fixes its contribution margin before ads.
+  const contribution = revenue / brand.breakEven;
+  const newCustomers = newCustomersIn(days);
+  const cohortEnd = addDays(to, -90);
+  const cohort = sampleDays(addDays(cohortEnd, -364), cohortEnd);
+  const cohortSize = newCustomersIn(cohort);
+  const cohortTotals = totalsOf(cohort);
+  // In the sample, a quarter of new customers make one more purchase within 90 days.
+  const cohortContributionPerCustomer = cohortTotals.aov == null ? null : cohortTotals.aov / brand.breakEven * 1.25;
+  return {
+    metaRoas,
+    profitPerOrder: {
+      orderCount: orders,
+      perOrder: {
+        contributionBeforeAds: orders ? (contribution / orders).toFixed(2) : null,
+        contributionAfterAds: orders ? ((contribution - spend) / orders).toFixed(2) : null,
+        adSpend: orders ? (spend / orders).toFixed(2) : null,
+      },
+    },
+    cac: {
+      newCustomers, guestOrdersExcluded: 0, cohortSize, reason: null, isFirstOrderFloor: false,
+      actualNewCustomerCac: newCustomers ? (spend / newCustomers).toFixed(2) : null,
+      maxAffordableCac: cohortSize && cohortContributionPerCustomer != null ? cohortContributionPerCustomer.toFixed(2) : null,
+    },
+  };
+}
+
 export function demoBusinessHealth(clientId: string, from: string, to: string, now = Date.now()): ClientBusinessHealth {
   const brand = brandFor(clientId);
   const today = reportingToday(brand?.timezone ?? 'UTC', new Date(now));
-  const actual = brand ? demoClientOverview(clientId, from, to, now)?.totals.metaRoas ?? null : null;
+  const financials = brand ? demoFinancialSummary(brand, from, to < today ? to : addDays(today, -1), now) : null;
+  const actual = financials?.metaRoas ?? null;
   const breakEven = brand?.breakEven ?? null;
   const prices = new Map(brand?.products.map((product, p) => [productGid(brand, p), product.price]));
   const stockRunway = (brand ? demoInventory(shopifyId(brand)).items : []).map((item, index) => {
@@ -546,7 +579,7 @@ export function demoBusinessHealth(clientId: string, from: string, to: string, n
     notReachable: false, costCoverage: coverage?.toString() ?? null, isEstimate: coverage != null && coverage < 100,
     belowBreakEven: actual !== null && breakEven !== null && actual < breakEven,
     fixedExpenses: brand ? fixedExpenses(demoClientExpenses(clientId), from, to) : null, stockRunway,
-    profitPerOrder: null, cac: null,
+    profitPerOrder: financials?.profitPerOrder ?? null, cac: financials?.cac ?? null,
   };
 }
 

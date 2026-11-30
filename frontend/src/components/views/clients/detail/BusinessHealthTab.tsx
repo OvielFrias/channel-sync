@@ -4,6 +4,7 @@ import { Section } from '@/components/ui/section';
 import { StatStrip } from '@/components/ui/stat-strip';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { variantName, type ClientBusinessHealth, type MarginStatus } from '@/lib/business-health';
+import { formatMoney } from '../channels/channel-utils';
 import { formatStockDate, reorderDeadline } from '../channels/inventory-table';
 
 const marginHints: Record<Exclude<MarginStatus, 'READY'>, string> = {
@@ -15,6 +16,13 @@ const marginHints: Record<Exclude<MarginStatus, 'READY'>, string> = {
 
 const number = (value: number | null) => value == null ? '—' : value.toLocaleString('en-US', { maximumFractionDigits: 2 });
 const ratio = (value: string | null) => value == null ? '—' : `${number(Number(value))}×`;
+const summaryUnavailable: Record<MarginStatus, string> = {
+  NO_SHOPIFY: 'Connect Shopify to see these figures.',
+  HISTORY_UNAVAILABLE: 'Shopify order access does not cover the full range. Try a shorter range.',
+  MIXED_CURRENCY: 'Shopify sales and expenses need to use one currency.',
+  UNAVAILABLE: 'Shopify sales or costs could not be loaded.',
+  READY: 'These figures are unavailable for this date range.',
+};
 
 export function BusinessHealthTab({ health, today, openInventory, openSettings }: {
   health: ClientBusinessHealth;
@@ -28,6 +36,17 @@ export function BusinessHealthTab({ health, today, openInventory, openSettings }
   const urgent = plans.filter(({ plan }) => plan.reorderNow || plan.reorderBy !== null)
     .sort((a, b) => (a.plan.reorderBy ?? today).localeCompare(b.plan.reorderBy ?? today))
     .slice(0, 5);
+  const { profitPerOrder, cac } = health;
+  const money = (amount: string | null) => amount == null ? '—'
+    : health.currency ? formatMoney(amount, health.currency) : number(Number(amount));
+  // A missing spend record can yield an API zero. A complete Meta report or a nonzero
+  // spend-based result confirms spend without requiring ROAS for either card.
+  const spendUnconfirmed = !health.metaRoasAvailable && !Number(profitPerOrder?.perOrder.adSpend) && !Number(cac?.actualNewCustomerCac);
+  const spendIssue = !health.hasMeta ? 'Connect Meta to include ad spend.'
+    : health.metaCurrencyMismatch ? 'Meta spend and Shopify sales use different currencies.'
+    : spendUnconfirmed ? 'Synced Meta spend could not be confirmed for this date range.' : null;
+  const actualCacIssue = !health.hasMeta ? 'Connect Meta to see actual CAC.'
+    : cac?.newCustomers === 0 ? 'No new customers in this date range.' : spendIssue;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-4 py-3 text-sm">
@@ -67,6 +86,50 @@ export function BusinessHealthTab({ health, today, openInventory, openSettings }
           },
         ]} />
       </Section>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Section title="Profit per order" className="first:border-t first:pt-4"
+          action={!!profitPerOrder?.orderCount && health.isEstimate ? <Badge variant="outline">Estimate</Badge> : undefined}>
+          {!profitPerOrder ? <p className="text-sm text-muted-foreground">{summaryUnavailable[health.marginStatus]}</p>
+            : profitPerOrder.orderCount === 0 ? <p className="text-sm text-muted-foreground">No Shopify orders in this date range.</p>
+            : <StatStrip items={[
+              {
+                label: 'Before ads',
+                value: money(profitPerOrder.perOrder.contributionBeforeAds),
+                hint: 'Average contribution after product costs and per-order expenses. Fixed costs are calculated for the whole period.',
+              },
+              {
+                label: 'After ads',
+                value: money(spendIssue ? null : profitPerOrder.perOrder.contributionAfterAds),
+                hint: spendIssue ?? (profitPerOrder.perOrder.contributionAfterAds == null
+                  ? 'After-ads contribution is unavailable.' : 'Average contribution after synced Meta spend.'),
+              },
+            ]} />}
+        </Section>
+
+        <Section title="Customer acquisition cost" className="first:border-t first:pt-4">
+          {!cac ? <p className="text-sm text-muted-foreground">{summaryUnavailable[health.marginStatus]}</p>
+            : cac.reason === 'history_unavailable' ? <p className="text-sm text-muted-foreground">CAC needs complete Shopify order history.</p>
+            : <StatStrip items={[
+              {
+                label: 'Actual CAC',
+                value: money(actualCacIssue ? null : cac.actualNewCustomerCac),
+                hint: actualCacIssue ?? (cac.actualNewCustomerCac == null
+                  ? 'Actual CAC is unavailable.' : 'Synced Meta spend per new customer in this date range.'),
+              },
+              {
+                label: 'Max affordable CAC',
+                value: <>{money(cac.maxAffordableCac)} {cac.maxAffordableCac != null && cac.isFirstOrderFloor && (
+                  <Badge variant="outline">First-order floor</Badge>
+                )}</>,
+                hint: cac.cohortSize === 0 ? 'No eligible customers for the payback estimate.'
+                  : cac.maxAffordableCac == null ? 'Max affordable CAC is unavailable.'
+                  : cac.isFirstOrderFloor ? 'Uses first-order contribution when too few customers have 90 days of history.'
+                  : 'Average contribution before ads over a customer’s first 90 days.',
+              },
+            ]} />}
+        </Section>
+      </div>
 
       <Section title="Stock runway" action={health.hasShopify && (
         <Button variant="outline" size="sm" onClick={openInventory}>Open in Inventory</Button>

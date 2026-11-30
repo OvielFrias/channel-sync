@@ -59,7 +59,8 @@ describe('Business Health', () => {
       ...health, hasMeta: false, metaRoasAvailable: false, actualMetaRoas: null, breakEvenRoas: null, notReachable: true, belowBreakEven: false,
     }} openSettings={openSettings} />);
     expect(screen.getByText('Not reachable')).toBeInTheDocument();
-    expect(screen.getByText('Estimate')).toBeInTheDocument();
+    const breakEven = screen.getByRole('heading', { name: 'Break-even ROAS' }).closest('section')!;
+    expect(within(breakEven).getByText('Estimate')).toBeInTheDocument();
     expect(screen.getByText('Connect Meta to see actual ROAS.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Review missing costs' }));
     expect(openSettings).toHaveBeenCalledWith(true);
@@ -79,6 +80,49 @@ describe('Business Health', () => {
     expect(screen.getByText('2×')).toBeInTheDocument();
     expect(screen.getByText(/Shopify order access/)).toBeInTheDocument();
     expect(screen.queryByText('Below break-even')).not.toBeInTheDocument();
+  });
+
+  it('shows profit per order, CAC, and the floor using the client currency', () => {
+    render(<BusinessHealthTab today={today} openInventory={vi.fn()} openSettings={vi.fn()} health={{
+      ...health, currency: 'GBP', metaRoasAvailable: false,
+      profitPerOrder: { orderCount: 2, perOrder: { contributionBeforeAds: '3.25', contributionAfterAds: '-1.40', adSpend: '4.65' } },
+      cac: { newCustomers: 1, guestOrdersExcluded: 1, actualNewCustomerCac: '9.30', maxAffordableCac: '3.25', cohortSize: 1,
+        isFirstOrderFloor: true, reason: null },
+    }} />);
+    const profit = within(screen.getByRole('heading', { name: 'Profit per order' }).closest('section')!);
+    expect(profit.getByText('£3.25')).toBeInTheDocument();
+    expect(profit.getByText('-£1.40')).toBeInTheDocument();
+    expect(profit.getByText('Estimate')).toBeInTheDocument();
+    const cac = within(screen.getByRole('heading', { name: 'Customer acquisition cost' }).closest('section')!);
+    expect(cac.getByText('£9.30')).toBeInTheDocument();
+    expect(cac.getByText('£3.25')).toBeInTheDocument();
+    expect(cac.getByText('First-order floor')).toBeInTheDocument();
+  });
+
+  it.each([
+    [true, true, '$0.00'],
+    [true, false, 'Synced Meta spend could not be confirmed for this date range.'],
+    [false, false, 'Connect Meta to see actual CAC.'],
+  ])('shows a confirmed zero CAC or explains unavailable Meta spend', (hasMeta, metaRoasAvailable, expected) => {
+    render(<BusinessHealthTab today={today} openInventory={vi.fn()} openSettings={vi.fn()} health={{
+      ...health, hasMeta, metaRoasAvailable,
+      profitPerOrder: { orderCount: 1, perOrder: { contributionBeforeAds: '9.20', contributionAfterAds: '9.20', adSpend: '0.00' } },
+      cac: { ...health.cac!, actualNewCustomerCac: '0.00' },
+    }} />);
+    const cac = within(screen.getByRole('heading', { name: 'Customer acquisition cost' }).closest('section')!);
+    expect(cac.getByText(expected)).toBeInTheDocument();
+    if (!metaRoasAvailable) expect(cac.queryByText('$0.00')).not.toBeInTheDocument();
+  });
+
+  it('explains when the date range has no orders or Shopify history is incomplete', () => {
+    render(<BusinessHealthTab today={today} openInventory={vi.fn()} openSettings={vi.fn()} health={{
+      ...health,
+      profitPerOrder: { orderCount: 0, perOrder: { contributionBeforeAds: null, contributionAfterAds: null, adSpend: null } },
+      cac: { newCustomers: null, guestOrdersExcluded: 0, actualNewCustomerCac: null, maxAffordableCac: null, cohortSize: null,
+        isFirstOrderFloor: null, reason: 'history_unavailable' },
+    }} />);
+    expect(screen.getByText('No Shopify orders in this date range.')).toBeInTheDocument();
+    expect(screen.getByText('CAC needs complete Shopify order history.')).toBeInTheDocument();
   });
 
   it('counts all variants at risk and shows only the five earliest reorder deadlines', () => {
