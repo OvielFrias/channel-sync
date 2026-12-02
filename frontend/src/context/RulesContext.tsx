@@ -86,7 +86,16 @@ function ConnectedRulesProvider({ children }: { children: ReactNode }) {
     pending.current = null;
     const sequence = ++saveSequence.current;
     try {
-      await updateRules({ variables: { input: next } });
+      await updateRules({
+        variables: {
+          input: {
+            roasDrop: next.roasDrop,
+            merFloor: next.merFloor,
+            cpaCeiling: next.cpaCeiling,
+            stockDays: next.stockDays,
+          },
+        },
+      });
       // A newer change may have queued while this request was in flight.
       if (sequence === saveSequence.current && !pending.current) setSaveState('saved');
     } catch {
