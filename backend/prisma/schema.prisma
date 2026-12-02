@@ -16,6 +16,7 @@ model User {
   datasets                Dataset[]
   jobs                    AnalysisJob[]
   refreshTokens           RefreshToken[]
+  passwordResetTokens     PasswordResetToken[]
   metaOAuthStates         MetaOAuthState[]
   role                    UserRole                 @default(USER)
   memberships             ClientMembership[]
@@ -51,6 +52,18 @@ model RefreshToken {
   createdAt DateTime @default(now())
 
   @@index([sessionId])
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 // An app that registered itself for MCP sign-in (RFC 7591). Public clients only, so there is

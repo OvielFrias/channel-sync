@@ -6,7 +6,7 @@ import { RemoveTypenameFromVariablesLink } from '@apollo/client/link/remove-type
 import { handleDemoOperation } from './demoMode';
 import { graphqlUrl, readAccessToken, readRefreshToken, refreshSession } from './session';
 
-const SKIP_REFRESH = new Set(['Login', 'Signup', 'SignupWithInvite', 'Refresh', 'Logout']);
+const SKIP_REFRESH = new Set(['Login', 'Signup', 'SignupWithInvite', 'RequestPasswordReset', 'ResetPassword', 'Refresh', 'Logout']);
 
 function isAuthFailure(error: unknown): boolean {
   if (ServerError.is(error)) return error.statusCode === 401;

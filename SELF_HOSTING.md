@@ -64,6 +64,12 @@ It refuses to overwrite an existing `.env.production`. Pass `--force` to change 
 
 **Back up `.env.production`** together with your database backups. Without the encryption key a restored database cannot decrypt its stored credentials.
 
+### Password reset email
+
+Password recovery is sent by the backend over SMTP with implicit TLS (port 465 by default). Add `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` to `.env.production` using credentials from your SMTP provider. The sender address must be verified with that provider. `FRONTEND_ORIGIN` must point to the HTTPS app origin so reset links return to the right site. Keep SMTP credentials only in the server's environment file.
+
+Local development works without SMTP credentials: request a reset and copy the one-time link from the backend log. The link expires after 30 minutes.
+
 Check that it is up: open `https://app.example.com` (single mode) or `https://api.example.com/healthz` (API mode). The first certificate can take a minute.
 
 To pin a release instead of `latest`, add `CHANNELSYNC_VERSION=1.2.3` to `.env` (the version of a `v1.2.3` tag).

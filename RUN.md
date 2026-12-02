@@ -33,6 +33,8 @@ docker compose -f compose.dev.yml down -v
 docker compose -f compose.dev.yml logs -f backend
 ```
 
+**Password reset:** the local setup does not send email by default. Use **Forgot password?** and copy the one-time link from the backend log. To receive actual email, configure SMTP variables in `backend/.env`; use a verified sender and never commit those credentials. Local accounts are stored in SQLite, so a reset only affects the database used by that backend.
+
 **One-off backend commands** (working directory inside the container is `/app`):
 
 ```bash
@@ -73,6 +75,8 @@ make run
 This runs the setup script first, then starts both services:
 - **UI Dashboard**: http://localhost:5173
 - **Backend API**: http://localhost:4000
+
+In this local setup, **Forgot password?** prints a reset link to the backend terminal unless SMTP is configured. Each local database has its own accounts.
 
 The setup step is idempotent, so re-running it costs nothing.
 

@@ -38,7 +38,7 @@ For Docker development, environment settings, or running services separately, se
 
 Deploy with Docker Compose and automatic HTTPS, either on a single domain or with the frontend and API hosted separately. [Self-hosting guide](SELF_HOSTING.md)
 
-After the first operator account is created, production signup is invitation-only by default. Operators can enable public signup with `ALLOW_PUBLIC_SIGNUP=true`. Demo accounts are available in development. For help recovering access, contact your organization administrator.
+After the first operator account is created, production signup is invitation-only by default. Operators can enable public signup with `ALLOW_PUBLIC_SIGNUP=true`. Demo accounts are available in development. Password reset email requires SMTP settings; see the [self-hosting guide](SELF_HOSTING.md#password-reset-email).
 
 ## Using ChannelSync from Claude
 
@@ -53,6 +53,8 @@ Use the `review_emails` prompt to tag unreviewed sends or `email_test_ideas` to 
 ## Development
 
 The frontend uses React, TypeScript, and Vite. The backend uses Apollo GraphQL, Prisma, and SQLite. The MCP connector exposes selected GraphQL operations.
+
+For local password-reset development, request a reset from the login page and copy the one-time URL printed in the backend log. No email is sent unless SMTP is configured. Local accounts live in the developer's SQLite database; they are not shared with other developers or a deployed instance.
 
 Run these checks from the repository root after `make setup`. The npm commands require Node.js and npm.
 

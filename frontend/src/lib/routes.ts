@@ -16,6 +16,7 @@ import {
 export const ROUTES = {
   home: '/',
   login: '/login',
+  resetPassword: '/reset-password',
   clients: '/clients',
   clientDetail: (id: string) => `/clients/${id}`,
   trends: '/trends',

@@ -8,6 +8,7 @@ import { replaceNavigate, useRoute } from '@/lib/router';
 import { AppShell } from '@/components/AppShell';
 import { LoginPage } from '@/components/LoginPage';
 import { InvitePage } from '@/components/InvitePage';
+import { ResetPasswordPage } from '@/components/ResetPasswordPage';
 import { OAuthConsentView } from '@/components/views/OAuthConsentView';
 import { OverviewView } from '@/components/views/OverviewView';
 import { ClientAccountsView } from '@/components/views/ClientAccountsView';
@@ -86,9 +87,10 @@ export function ApplicationRouter() {
   const status = session === 'expired' ? 'unauthenticated' : session;
   // Invite links work signed in or out, so they skip the login redirects.
   const invite = path === ROUTES.invite;
+  const resetPassword = path === ROUTES.resetPassword;
 
   useEffect(() => {
-    if (status === 'loading' || invite) return;
+    if (status === 'loading' || invite || resetPassword) return;
 
     if (status === 'authenticated' && isLoginPath(path)) {
       const next = validateSafeNextPath(new URLSearchParams(window.location.search).get('next'));
@@ -100,7 +102,7 @@ export function ApplicationRouter() {
       const returnTo = `${path}${window.location.search}`;
       replaceNavigate(loginRedirectUrl(returnTo));
     }
-  }, [status, path, invite]);
+  }, [status, path, invite, resetPassword]);
 
   if (status === 'loading') {
     return <AuthLoadingBoundary />;
@@ -108,6 +110,10 @@ export function ApplicationRouter() {
 
   if (invite) {
     return <InvitePage />;
+  }
+
+  if (resetPassword) {
+    return <ResetPasswordPage />;
   }
 
   if (status === 'unauthenticated' && !isLoginPath(path)) {

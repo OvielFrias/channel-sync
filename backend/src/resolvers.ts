@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { clientQueries, clientMutations, integrationResolvers } from './client-resolvers.js';
 import { shopifyQueries, shopifyMutations } from './shopify-resolvers.js';
 import { metaQueries, metaMutations } from './meta-resolvers.js';
@@ -8,7 +9,7 @@ import { stockAlertQueries, stockAlertMutations } from './stock-alert-resolvers.
 import { settingsQueries, settingsMutations } from './settings-resolvers.js';
 import { businessHealthFields, businessHealthQueries, businessHealthMutations } from './business-health-resolvers.js';
 import { oauthQueries, oauthMutations } from './oauth-resolvers.js';
-import { loginSucceeded, retryAfter, throttleLogin } from './rate-limit.js';
+import { addressKey, loginSucceeded, retryAfter, throttleLogin } from './rate-limit.js';
 import { GraphQLError } from 'graphql';
 import { prisma } from './prisma.js';
 import { Prisma } from '../generated/client.js';
@@ -26,6 +27,7 @@ import {
 import { actor, admin, badInput, clientScope, emailRe } from './access.js';
 import { seedDemoEnvironment } from './services/seed-data.js';
 import { onboardingQueries, onboardingMutations } from './onboarding-resolvers.js';
+import { passwordResetEmailConfigured, passwordResetLink, sendPasswordResetEmail } from './services/password-reset-email.js';
 
 function needAuth(ctx: Context): string {
   if (!ctx.userId) throw new GraphQLError('Unauthorized', { extensions: { code: 'UNAUTHENTICATED' } });
@@ -38,6 +40,8 @@ const MATH_RUNS_PER_MINUTE = 30;
 // history keeps only the newest jobs.
 const MAX_SAVED_DATASETS = 100;
 const KEEP_JOBS = 200;
+const PASSWORD_RESET_TTL_MS = 30 * 60_000;
+const PASSWORD_RESET_WINDOW_MS = 15 * 60_000;
 
 function mathUser(ctx: Context, input: Parameters<typeof mathInputProblem>[0] = {}): string {
   const uid = needAuth(ctx);
@@ -201,6 +205,79 @@ export const resolvers = {
       }
       loginSucceeded(args.email);
       return issueAuth(user.id);
+    },
+    requestPasswordReset: async (_: unknown, args: { email: string }, ctx: Context) => {
+      const email = args.email.trim().toLowerCase();
+      const wait = (ctx.ip ? retryAfter(`password-reset:ip:${addressKey(ctx.ip)}`, 20, PASSWORD_RESET_WINDOW_MS) : 0)
+        || retryAfter(`password-reset:email:${email.slice(0, 254)}`, 5, PASSWORD_RESET_WINDOW_MS);
+      if (wait) {
+        throw new GraphQLError(`Too many password reset requests. Try again in ${Math.ceil(wait / 60)} minutes.`, {
+          extensions: { code: 'TOO_MANY_REQUESTS' },
+        });
+      }
+      // Mis-typed addresses and unknown accounts receive the same successful response.
+      if (!emailRe.test(email)) return true;
+      if (process.env.NODE_ENV === 'production' && !passwordResetEmailConfigured()) {
+        throw new GraphQLError('Password reset email is not configured on this server', {
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+      }
+      try {
+        passwordResetLink('0'.repeat(64));
+      } catch {
+        throw new GraphQLError('Password reset links are not configured on this server', {
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+      }
+
+      const users = await prisma.$queryRaw<{ id: string; email: string }[]>`
+        SELECT id, email FROM User WHERE lower(email) = ${email} LIMIT 1`;
+      const user = users[0];
+      if (!user) return true;
+
+      const token = randomBytes(32).toString('hex');
+      const tokenHash = hashToken(token);
+      await prisma.$transaction(async tx => {
+        await tx.passwordResetToken.deleteMany({ where: { userId: user.id } });
+        await tx.passwordResetToken.create({
+          data: { userId: user.id, tokenHash, expiresAt: new Date(Date.now() + PASSWORD_RESET_TTL_MS) },
+        });
+      });
+      const link = passwordResetLink(token);
+      if (!passwordResetEmailConfigured() && process.env.NODE_ENV !== 'production') {
+        console.info(`Password reset link for ${user.email}: ${link}`);
+        return true;
+      }
+      try {
+        await sendPasswordResetEmail(user.email, link);
+      } catch (error) {
+        await prisma.passwordResetToken.deleteMany({ where: { tokenHash } });
+        console.error('Unable to send password reset email:', error);
+        // Keep the response indistinguishable from the unknown-account path.
+      }
+      return true;
+    },
+    resetPassword: async (_: unknown, args: { token: string; password: string }, ctx: Context) => {
+      const wait = ctx.ip ? retryAfter(`password-reset-complete:${addressKey(ctx.ip)}`, 10, PASSWORD_RESET_WINDOW_MS) : 0;
+      if (wait) {
+        throw new GraphQLError(`Too many password reset attempts. Try again in ${Math.ceil(wait / 60)} minutes.`, {
+          extensions: { code: 'TOO_MANY_REQUESTS' },
+        });
+      }
+      if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
+      if (!/^[a-f\d]{64}$/i.test(args.token)) return false;
+      const now = new Date();
+      const passwordHash = await hashPassword(args.password);
+      return prisma.$transaction(async tx => {
+        const reset = await tx.passwordResetToken.findUnique({ where: { tokenHash: hashToken(args.token) } });
+        if (!reset || reset.expiresAt <= now) return false;
+        const consumed = await tx.passwordResetToken.deleteMany({ where: { id: reset.id, expiresAt: { gt: now } } });
+        if (consumed.count !== 1) return false;
+        await tx.user.update({ where: { id: reset.userId }, data: { passwordHash } });
+        await tx.refreshToken.deleteMany({ where: { userId: reset.userId } });
+        await tx.passwordResetToken.deleteMany({ where: { userId: reset.userId } });
+        return true;
+      });
     },
     refresh: async (_: unknown, args: { refreshToken: string }) => {
       const result = await prisma.$transaction(async tx => {

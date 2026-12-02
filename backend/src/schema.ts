@@ -926,6 +926,8 @@ export const typeDefs = /* GraphQL */ `
     signup(email: String!, password: String!): AuthPayload!
     signupWithInvite(token: String!, password: String!): AuthPayload!
     login(email: String!, password: String!): AuthPayload!
+    requestPasswordReset(email: String!): Boolean!
+    resetPassword(token: String!, password: String!): Boolean!
     refresh(refreshToken: String!): AuthPayload!
     logout(refreshToken: String): Boolean!
     # Both return one-time API URLs that clear the consent cookie and redirect to the client.

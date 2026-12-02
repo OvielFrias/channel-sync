@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "bun --watch src/index.ts",
+    "dev": "prisma migrate deploy && bun --watch src/index.ts",
     "build": "tsc",
     "start": "node dist/src/index.js",
     "prisma:generate": "prisma generate",
