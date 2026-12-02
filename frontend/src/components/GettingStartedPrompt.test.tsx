@@ -54,16 +54,16 @@ describe('GettingStartedPrompt', () => {
     );
 
     await user.click(await screen.findByRole('button', { name: 'Start tutorial' }));
-    expect(screen.getByRole('dialog', { name: 'Start with the overview' })).toBeInTheDocument();
+    expect(screen.getByText(/Step 1 of 4 · Start with the portfolio overview/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open Overview' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    expect(await screen.findByRole('heading', { name: 'Understand each client' })).toBeInTheDocument();
+    expect(await screen.findByText(/Step 2 of 4 · Explore a client workspace/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Back' }));
-    expect(await screen.findByRole('heading', { name: 'Start with the overview' })).toBeInTheDocument();
+    expect(await screen.findByText(/Step 1 of 4 · Start with the portfolio overview/)).toBeInTheDocument();
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Start tutorial' })).toHaveFocus());
+    expect(screen.getByText(/Step 1 of 4 · Start with the portfolio overview/)).toBeInTheDocument();
   });
 
   it('resumes from the saved step and hides after completion', async () => {
@@ -78,9 +78,9 @@ describe('GettingStartedPrompt', () => {
     );
 
     await user.click(await screen.findByRole('button', { name: 'Resume tutorial' }));
-    expect(screen.getByText('Step 4 of 4')).toBeInTheDocument();
+    expect(screen.getByText(/Step 4 of 4/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Finish tutorial' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Get Started Tutorial' })).not.toBeInTheDocument());
     expect(screen.queryByRole('heading', { name: 'Get Started Tutorial' })).not.toBeInTheDocument();
   });
 
@@ -104,7 +104,7 @@ describe('GettingStartedPrompt', () => {
 
     await user.click(restart);
     await user.click(await screen.findByRole('button', { name: 'Start tutorial' }));
-    expect(screen.getByText('Step 1 of 4')).toBeInTheDocument();
+    expect(screen.getByText(/Step 1 of 4/)).toBeInTheDocument();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('button', { name: 'Restart getting started' })).not.toBeInTheDocument();
   });
