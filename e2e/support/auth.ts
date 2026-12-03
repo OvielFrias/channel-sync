@@ -33,7 +33,7 @@ export async function signInAs(page: Page, role: Role): Promise<void> {
 /** The admin demo account; the common case. */
 export async function signIn(page: Page): Promise<void> {
   await signInAs(page, 'admin');
-  await expect(page.getByText(accounts.admin.email)).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Sidebar' }).getByText(accounts.admin.email)).toBeVisible();
 }
 
 /** Signs out from the desktop sidebar, then confirms the login screen. */
