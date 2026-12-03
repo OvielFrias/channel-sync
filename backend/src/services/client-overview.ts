@@ -169,17 +169,30 @@ export function validateOverviewDates(from: string, to: string): { daysCount: nu
   }
   const prevTo = addDays(from, -1);
   const prevFrom = addDays(from, -daysCount);
+  // The comparison period and the day after `to` are read too, converted to the client's local
+  // midnight, and date arithmetic leaves the four-digit window below 0001 or above 9999
+  // (addDays then yields "+010000-01", which neither the range walk nor Prisma can use). So a
+  // range has to leave a day on both sides of the calendar the rest of the code can represent.
+  if (![...[prevFrom, prevTo, addDays(to, 1)].map(isFourDigitDay)].every(Boolean)
+    || prevFrom < '0001-01-02' || to > '9999-12-30') {
+    return badInput('Date range must stay between 0001-01-02 and 9999-12-30');
+  }
   return { daysCount, prevFrom, prevTo };
 }
 
+function isFourDigitDay(text: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(text);
+}
+
 export function generateDateRange(from: string, to: string): string[] {
-  const dates: string[] = [];
-  let current = from;
-  while (current <= to) {
-    dates.push(current);
-    current = addDays(current, 1);
-  }
-  return dates;
+  const fromMs = Date.parse(from + 'T00:00:00Z');
+  const toMs = Date.parse(to + 'T00:00:00Z');
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs > toMs) return [];
+  // The length comes from the timestamps, not from comparing formatted days: addDays leaves the
+  // four-digit window past 9999-12-31 and such a day never sorts after `to`, so walking the
+  // strings could spin forever. Callers validate the range first, so this is a bounded walk.
+  const days = Math.round((toMs - fromMs) / 86_400_000);
+  return Array.from({ length: days + 1 }, (_, index) => addDays(from, index));
 }
 
 export function computeTotals(days: ClientOverviewDay[]): ClientOverviewTotals {
