@@ -1,0 +1,21 @@
+{
+  "name": "channelsync-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Black-box Playwright tests: the real GraphQL backend on a fresh SQLite database with the demo seed, plus the Vite dev frontend.",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:ui": "playwright test --ui",
+    "report": "playwright show-report",
+    "typecheck": "tsc --noEmit",
+    "install-browsers": "playwright install --with-deps chromium",
+    "db:prepare": "node scripts/prepare-db.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^24.13.3",
+    "typescript": "~5.9.3"
+  }
+}
