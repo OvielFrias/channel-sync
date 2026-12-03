@@ -1,0 +1,65 @@
+name: Performance
+
+# Times the dashboard's main GraphQL queries against seeded tiers of clients and reports p50/p95
+# against a per-query budget. The budgets, and the measurements behind them, are in
+# backend/docs/performance.md; `cd backend && PERF_TIERS=10 npm run test:perf` reproduces it locally.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  graphql-performance:
+    runs-on: ubuntu-latest
+    # Seeding three tiers of up to 500 clients and running each query 20 times takes several
+    # minutes; the timeout only stops a hung run.
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npx prisma generate
+      - name: Run the GraphQL performance check
+        env:
+          # Written whether or not a budget was exceeded, so it can always be uploaded.
+          PERF_JSON: ${{ runner.temp }}/perf-results.json
+        run: npm run test:perf
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-results
+          path: ${{ runner.temp }}/perf-results.json
+          if-no-files-found: warn
+      - name: Add the results table to the run summary
+        if: always()
+        run: |
+          if [ ! -f "$PERF_JSON" ]; then echo 'No results were written.' >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          {
+            echo '### GraphQL performance'
+            echo ''
+            echo 'Each cell is measured milliseconds for that client tier.'
+            echo ''
+            echo '| query | 10 p50/p95 | 100 p50/p95 | 500 p50/p95 | budget |'
+            echo '| --- | --- | --- | --- | --- |'
+            node -e '
+              const report = require(process.env.PERF_JSON);
+              const names = report.tiers[0].queries.map(q => q.name);
+              for (const name of names) {
+                const cells = report.tiers.map(tier => {
+                  const q = tier.queries.find(candidate => candidate.name === name);
+                  return q ? q.p50 + " / " + q.p95 : "-";
+                });
+                console.log("| " + name + " | " + cells.join(" | ") + " | " + report.tiers[0].queries.find(q => q.name === name).budgetMs + " ms |");
+              }
+            '
+          } >> "$GITHUB_STEP_SUMMARY"
