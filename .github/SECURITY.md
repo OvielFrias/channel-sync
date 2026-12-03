@@ -5,14 +5,14 @@ ChannelSync stores store owners' order, refund and marketing data, and Shopify c
 ## How to report
 
 - **Do not** open an issue or pull request, or post details in a shared chat channel.
-- Message the repository owner directly with:
+- Send a private, one-to-one message to a maintainer (the repository owner or a team lead) on a channel you already use with them, such as direct message or email. Do not use a group chat. If you get no reply within 3 working days, message another maintainer. Include:
   - what you found and where (file and line, endpoint, or screen)
   - steps to reproduce, or a test that shows it
   - what an attacker could read or change, and which stores, clients or users it affects
   - whether you think it is being exploited now
 - If you are unsure whether it is a security issue, report it anyway.
 
-You should get an acknowledgement within 3 working days. We will agree a fix and tell you when it ships.
+We aim to acknowledge reports within 3 working days. After looking into it, we will tell you whether we treat it as a security issue. If we do, we will tell you when the fix ships; if not, we will tell you why.
 
 ## What counts
 
