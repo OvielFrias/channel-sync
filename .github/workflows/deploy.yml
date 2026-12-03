@@ -35,6 +35,8 @@ jobs:
       - run: npx prisma generate
       - run: npx tsc --noEmit
       - run: npm test
+      # The same fuzzer fuzz.yml runs on pull requests, so a document it finds unsafe never ships.
+      - run: npm run test:fuzz
 
   deploy-api:
     if: github.ref == 'refs/heads/main'

@@ -184,3 +184,44 @@ test('the run history is pruned to the newest per user; saved datasets are never
   assert.equal(await prisma.analysisJob.count({ where: { userId: 'math-d' } }), 300);
   assert.equal(await prisma.dataset.count({ where: { userId: 'math-d' } }), 150);
 });
+
+// Regression: a finite but huge input overflowed the sum to Infinity, and a GraphQL Float cannot
+// carry that, so the response failed with an internal error naming the scalar instead of the input.
+test('Math Lab results that overflow to a non-finite number are refused as bad input', async () => {
+  const stats = await gql('mutation($v: [Float!]!) { runStats(values: $v) { mean variance } }', { v: [1e308, 1e308] }, 'math-a');
+  assert.equal(stats.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+  assert.match(stats.body.errors![0]!.message, /not a finite number/);
+
+  const regression = await gql('mutation($x: [Float!]!, $y: [Float!]!) { runRegression(x: $x, y: $y) { slope r2 } }',
+    { x: [1e308, -1e308, 0], y: [1e308, 1e308, 0] }, 'math-a');
+  assert.equal(regression.body.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  // A refused run stores no history row, so a rejected request leaves the table as it was.
+  assert.equal(await prisma.analysisJob.count({ where: { userId: 'math-a', type: { in: ['STATS', 'REGRESSION'] } } }), 0);
+});
+
+test('a lone surrogate in a string input is refused before it reaches the query engine', async () => {
+  // A lone surrogate cannot be written as UTF-8, so it never arrives over HTTP; a GraphQL client
+  // that sends variables directly can still produce one. The database would answer by quoting its
+  // own source (an internal error), so the API refuses the text before any resolver runs.
+  const { variablesWithLoneSurrogates } = await import('../src/query-limits.js');
+  assert.deepEqual(variablesWithLoneSurrogates({ search: 'ok\ud800tail' }), ['search']);
+  assert.deepEqual(variablesWithLoneSurrogates({ filter: { clientId: 'x\udc00' } }), ['filter']);
+  // Well-formed text, including astral characters such as emoji, passes.
+  assert.deepEqual(variablesWithLoneSurrogates({ search: '☃️', emoji: '🙂', plain: 'x'.repeat(10_000) }), []);
+
+  const operation = await server.executeOperation({
+    query: 'query($search: ID) { notifications(filter: { clientId: $search }) { edges { cursor } } }',
+    variables: { search: '\ud800' },
+  }, { contextValue: { userId: 'math-a' as never } });
+  assert.equal(operation.body.kind, 'single');
+  if (operation.body.kind !== 'single') throw new Error('Expected single response');
+  assert.equal(operation.body.singleResult.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+  assert.match(operation.body.singleResult.errors![0]!.message, /lone surrogate/);
+
+  // The same character already stored cannot make a read fail either: only the request is refused.
+  const fine = await gql('query($search: ID) { notifications(filter: { clientId: $search }) { edges { cursor } } }',
+    { search: '☃️' }, 'math-a');
+  assert.equal(fine.body.errors, undefined);
+  assert.deepEqual(fine.body.data?.notifications, { edges: [] });
+});

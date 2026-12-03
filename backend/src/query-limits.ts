@@ -68,11 +68,36 @@ function countFields(schema: GraphQLSchema, selectionSet: SelectionSetNode, pare
 /** Passed to ApolloServer as parseOptions: the parser stops at the token limit before building an AST. */
 export const queryParseOptions = { maxTokens: MAX_QUERY_TOKENS };
 
+/**
+ * A lone UTF-16 surrogate is not text: it cannot be encoded as UTF-8 or JSON, and the query engine
+ * rejects a value holding one with an internal error that quotes its own source. A request carrying
+ * one is malformed, so it is refused before any resolver runs. Valid pairs (emoji and the like) pass.
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function hasLoneSurrogate(value: unknown, seen = new Set<unknown>()): boolean {
+  if (typeof value === 'string') return LONE_SURROGATE.test(value);
+  if (!value || typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  return Object.values(value as Record<string, unknown>).some(each => hasLoneSurrogate(each, seen));
+}
+
+/** Names of the variables that carry a lone surrogate, at any depth, for the error message. */
+export function variablesWithLoneSurrogates(variables: Record<string, unknown> | null | undefined): string[] {
+  return Object.entries(variables ?? {}).filter(([, value]) => hasLoneSurrogate(value)).map(([name]) => name);
+}
+
 export const queryLimits: ApolloServerPlugin<Context> = {
   async requestDidStart() {
     return {
-      async didResolveOperation({ operation, document, schema }) {
+      async didResolveOperation({ operation, document, schema, request }) {
         if (!operation) return;
+        const malformed = variablesWithLoneSurrogates(request.variables);
+        if (malformed.length) {
+          throw new GraphQLError(`${malformed.join(', ')} must contain valid text: a lone surrogate is not a character.`, {
+            extensions: { code: 'BAD_USER_INPUT', http: { status: 400 } },
+          });
+        }
         const fragments = new Map(document.definitions
           .filter((definition): definition is FragmentDefinitionNode => definition.kind === Kind.FRAGMENT_DEFINITION)
           .map(fragment => [fragment.name.value, fragment]));
