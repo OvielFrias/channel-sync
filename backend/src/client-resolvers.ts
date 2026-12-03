@@ -3,7 +3,8 @@ import { Prisma } from '../generated/client.js';
 import type { Context } from './context.js';
 import { actor, admin, badInput, boundedText, clientScope, forbidden, managedClient, managedClientScope, managedOrganization, organizationClientScope, platform, timezone } from './access.js';
 import { hasShopifyAllOrders, installUrl as shopifyInstallUrl, requestsShopifyAllOrders } from './services/shopify-oauth.js';
-import { fetchBusinessHealthSignals, fetchClientOverview, fetchClientsOverview, validateOverviewDates } from './services/client-overview.js';
+import { fetchBusinessHealthSignals, fetchClientOverview, validateOverviewDates } from './services/client-overview.js';
+import { fetchClientsOverview } from './services/client-overview-summary.js';
 import { deleteIntegrations, revokeShopifyTokens } from './services/integration-removal.js';
 import { invalidateInventoryScans } from './services/shopify-inventory-scans.js';
 import { invalidateBusinessHealthReads } from './services/client-business-health.js';
@@ -171,15 +172,20 @@ export const clientQueries = {
     });
     return withClientDataRevisions(clients.map(client => client.id), () => fetchBusinessHealthSignals(clients));
   },
-  clientsOverview: async (_: unknown, args: { organizationId?: string; from: string; to: string }, ctx: Context) => {
+  clientsOverview: async (_: unknown, args: {
+    organizationId?: string; from: string; to: string; limit?: number; after?: string;
+  }, ctx: Context) => {
     const user = await actor(ctx);
     const { prevFrom, prevTo } = validateOverviewDates(args.from, args.to);
 
+    // One page of clients, ordered and paged exactly like `clients`. The default page is the 500
+    // that used to be the hard cap: a larger portfolio pages through with `after` instead of being
+    // silently truncated (the dashboard hook follows every page).
     const clients = await prisma.client.findMany({
-      where: await organizationClientScope(user, args.organizationId),
+      where: { AND: [await organizationClientScope(user, args.organizationId), args.after ? { id: { gt: args.after } } : {}] },
       select: { id: true, reportingTimezone: true },
       orderBy: { id: 'asc' },
-      take: 500,
+      take: pageSize(args.limit ?? 500),
     });
 
     return withClientDataRevisions(clients.map(client => client.id), () => fetchClientsOverview({

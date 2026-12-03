@@ -819,7 +819,8 @@ export const typeDefs = /* GraphQL */ `
   type Query {
     clients(organizationId: ID, limit: Int, after: ID): [Client!]!
     clientOverview(clientId: ID!, from: String!, to: String!): ClientOverview!
-    clientsOverview(organizationId: ID, from: String!, to: String!): [ClientOverviewSummary!]!
+    """One page of the visible clients' summaries. Page with after (the last clientId) like clients; the default page is 500 clients."""
+    clientsOverview(organizationId: ID, from: String!, to: String!, limit: Int, after: ID): [ClientOverviewSummary!]!
     clientNotes(clientId: ID!, from: String!, to: String!): [ClientNote!]!
     integrations(clientId: ID!): [Integration!]!
     allIntegrations(organizationId: ID): [Integration!]!

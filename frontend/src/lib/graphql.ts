@@ -934,8 +934,8 @@ export const GET_CLIENT_OVERVIEW = gql`
 `;
 
 export const GET_CLIENTS_OVERVIEW = gql`
-  query GetClientsOverview($organizationId: ID, $from: String!, $to: String!) {
-    clientsOverview(organizationId: $organizationId, from: $from, to: $to) {
+  query GetClientsOverview($organizationId: ID, $from: String!, $to: String!, $limit: Int, $after: ID) {
+    clientsOverview(organizationId: $organizationId, from: $from, to: $to, limit: $limit, after: $after) {
       clientId
       currency
       mixedCurrency
