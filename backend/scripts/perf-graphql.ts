@@ -61,14 +61,11 @@ assert.ok(Number.isFinite(BUDGET_SCALE) && BUDGET_SCALE > 0, 'PERF_BUDGET_SCALE 
  * smaller tiers use a fraction of the budget because they do far less work.
  */
 const BUDGETS: Record<string, { base: number; largest: number }> = {
-  // The dashboard's first paint: every visible client summarised over 30 days. This is the slow
-  // path, and the budget is set from measurement rather than from what it should cost: the query
-  // loads every stored Meta and Shopify row in the 60-day comparison window (about 150k rows at
-  // 500 clients) and the libsql adapter spends roughly 20-30 microseconds turning each row into an
-  // object, so the floor is several seconds before our own code runs. The budget is generous enough
-  // for a slow CI runner while still failing on a real regression, and the tier-to-tier check below
-  // still catches per-client round trips. docs/testing/performance.md records the measurements.
-  clientsOverview: { base: 1200, largest: 25_000 },
+  // The dashboard's first paint: every visible client summarised over 30 days. It sums the stored
+  // series in SQL per client instead of loading every row, so it no longer grows with the number of
+  // stored days at all and the largest tier costs about 0.8 s on the machine it was calibrated on.
+  // docs/performance.md records the before and after measurements.
+  clientsOverview: { base: 250, largest: 2_000 },
   // The overview's alert cards: unresolved alerts across the whole portfolio.
   stockAlerts: { base: 150, largest: 600 },
   notifications: { base: 150, largest: 600 },
@@ -263,7 +260,8 @@ function buildQueries(tier: number, ids: { lastClientId: string; lastShopifyId: 
         clientsOverview(from: $from, to: $to) { clientId currency mixedCurrency isMock hasShopify hasMeta lastDataAt ${totals} }
       }`,
       variables: { from, to },
-      // clientsOverview also pages at 500 clients (see the note in the report).
+      // One page of the summaries; a larger portfolio is paged through with `after`. The seeded
+      // tiers are all within one default page.
       check: (data: Record<string, any>) => assert.equal(data.clientsOverview.length, Math.min(500, tier)),
     },
     {

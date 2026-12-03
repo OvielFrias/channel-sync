@@ -46,7 +46,7 @@ multiplied by `PERF_BUDGET_SCALE`. They are in `BUDGETS` in `scripts/perf-graphq
 | Query | 10 clients | 500 clients |
 | --- | --- | --- |
 | `clients` | 120 ms | 300 ms |
-| `clientsOverview` | 1 200 ms | 25 000 ms |
+| `clientsOverview` | 250 ms | 2 000 ms |
 | `stockAlerts` | 150 ms | 600 ms |
 | `notifications` | 150 ms | 600 ms |
 | `clientOverview` | 250 ms | 800 ms |
@@ -58,9 +58,30 @@ multiplied by `PERF_BUDGET_SCALE`. They are in `BUDGETS` in `scripts/perf-graphq
 These are set from measurement on one development machine (a WSL2 box) plus a wide margin, because
 the point is to catch a tenfold regression on a shared CI runner rather than to hold a number.
 
+`clientsOverview` was 1 200 ms and 25 000 ms before the portfolio read was moved into SQL (see
+[From rows to sums](#from-rows-to-sums-in-clientsoverview) below). The largest tier now measures
+about 0.8 s, so its budget is roughly 2.3× the measured p95; the 10-client tier is mostly connection
+overhead and mostly noise, so it keeps a wider margin.
+
 ## Recorded results
 
 Measured with `PERF_RUNS=20 PERF_WARMUP=3`, 90 days of data, in milliseconds.
+
+After the portfolio read moved to SQL (the current budgets):
+
+| Query | 10 p50 | 10 p95 | 100 p50 | 100 p95 | 500 p50 | 500 p95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `clients` | 9.2 | 15.9 | 7.1 | 11.8 | 9.2 | 15.9 |
+| `clientsOverview` | 24.9 | 29.5 | 157.7 | 181.2 | 810.7 | 867.2 |
+| `stockAlerts` | 4.5 | 5.2 | 8.5 | 10.5 | 14.6 | 16.9 |
+| `notifications` | 5.8 | 6.1 | 7.1 | 9.3 | 9.4 | 11.7 |
+| `clientOverview` | 26.9 | 32.7 | 24.1 | 26.8 | 24.4 | 27.4 |
+| `clientOverviewYear` | 35.6 | 39.7 | 32.5 | 34.8 | 32.5 | 36.1 |
+| `integrations` | 5.6 | 6.6 | 4.7 | 5.1 | 4.9 | 5.4 |
+| `metaDailyStats` | 8.6 | 12.4 | 7.0 | 7.5 | 7.3 | 9.2 |
+| `shopifyDailyStats` | 6.5 | 9.2 | 5.4 | 7.4 | 5.4 | 7.7 |
+
+Before it (the numbers the old budgets were set from):
 
 | Query | 10 p50 | 10 p95 | 100 p50 | 100 p95 | 500 p50 | 500 p95 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -74,38 +95,59 @@ Measured with `PERF_RUNS=20 PERF_WARMUP=3`, 90 days of data, in milliseconds.
 | `metaDailyStats` | 9.8 | 15.0 | 10.3 | 17.2 | 17.4 | 32.4 |
 | `shopifyDailyStats` | 7.3 | 9.9 | 10.2 | 16.2 | 9.3 | 15.0 |
 
-## Known cost in `clientsOverview`
+The other queries move with the machine and the seed order, so their two tables are not a
+comparison; the `clientsOverview` row is.
 
-`clientsOverview` is by far the slowest read, and it grows linearly with the number of clients and
-the number of days of stored metrics: about 0.2 s at 10 clients, 3 s at 100 and 12–19 s at 500 with
-90 days of data.
+## From rows to sums in `clientsOverview`
 
-The cause is the amount of row traffic, not a missing index. The query reads every stored Meta and
-Shopify daily row in the 60-day comparison window (roughly 150,000 rows at the 500-client tier) and
-the libsql adapter that Prisma uses spends roughly 20–30 µs turning each row into a JavaScript
-object. A CPU profile of the 200-client tier attributes about 54% of the time to
-`LibsqlStatement#getReport`, and `EXPLAIN QUERY PLAN` shows the reads already use the covering
-`Metric_integrationId_metricKey_granularity_sourceKey_attributionKey_currency_isMock_key` index, so
-adding an index would not help.
+`clientsOverview` used to be by far the slowest read, and it grew linearly with the number of clients
+and the number of days of stored metrics: about 0.2 s at 10 clients, 3 s at 100 and 12–19 s at 500
+with 90 days of data.
 
-What would help, in rough order of payoff, if this needs to get faster:
+The cause was row traffic, not a missing index. The query read every stored Meta and Shopify daily
+row in the 60-day comparison window (roughly 150,000 rows at the 500-client tier) and the libsql
+adapter that Prisma uses spent roughly 20–30 µs turning each row into a JavaScript object: a CPU
+profile of the 200-client tier attributed about 54% of the time to `LibsqlStatement#getReport`, and
+`EXPLAIN QUERY PLAN` showed the reads already used the covering
+`Metric_integrationId_metricKey_granularity_sourceKey_attributionKey_currency_isMock_key` index.
 
-1. Aggregate the 30-day and previous-30-day totals in SQL (a `groupBy` per metric and integration)
-   instead of loading rows and summing them in JavaScript. The per-day rows are only needed for the
-   `days` array on the client detail query, not for the portfolio summaries.
-2. Give `clientsOverview` its own leaner read: the portfolio table only shows totals, currency,
-   channel presence and `lastDataAt`, none of which need per-day rows.
-3. Cache a client's summary for a short time, invalidated by the existing `dataRevision`.
+It now sums in SQL (`services/client-overview-summary.ts`), grouped per client, and only the buckets
+come back — a handful of rows per client instead of a row per metric per day:
 
-None of these is a small, safe change, so the check reports the cost and the budgets accommodate it
-rather than shipping a rewrite with the tests.
+1. **One grouped statement per platform scope**, over both periods at once, with a `SUM(CASE ...)`
+   column per period. A period with no rows sums to `NULL`, which is how "no sessions stored"
+   stays distinguishable from a stored zero.
+2. **The real-over-mock rule is a `real_days` CTE** of the integration days that have a real row, and
+   mock rows on those days are dropped — the rule is per integration *day*, even across metrics, so
+   it cannot be a `WHERE isMock = 0`. The join is only added when the scope holds mock rows at all.
+3. **Shopify order events still fill days without daily rows.** They are bucketed into the client's
+   reporting timezone, which SQLite cannot do, so the events of integrations whose daily rows miss a
+   day are read and bucketed in JavaScript. Only those integrations are read, so a complete store
+   costs nothing extra.
+4. **`lastDataAt` is one grouped pass** (`MAX(periodStart)` and the real-row `MAX`) instead of two
+   `groupBy`s over every stored row of the portfolio.
+5. **The 500-client cap became pagination.** `clientsOverview` takes `limit`/`after` exactly like
+   `clients` and defaults to a page of 500, so nothing that used to work changes; the dashboard hook
+   follows the pages to the end, and `clients` — which pages at 100 — is followed the same way so a
+   name is available for every summary.
+
+The sums are exact integers until the final conversion, so a total can differ from the old float
+accumulation only below the sixth decimal, which `cleanNum` rounds away either way. A test
+(`tests/client-overview-sql.test.ts`) keeps the two paths identical on a seeded portfolio with two
+integrations per platform, missing days, stored zeros, superseded and used mock rows, order events
+near a timezone boundary and a mixed-currency client.
+
+What is still linear in clients, in rough order: the per-client `Integration` read, the grouped
+sums, and the response serialisation. Caching a client's summary for a short time, invalidated by
+the existing `dataRevision`, is the next step if this is ever not fast enough.
 
 ## Two limits worth knowing
 
 - `clients` answers at most 100 rows per call and paginates with `after`.
-- `clientsOverview` and `allIntegrations` cap at 500 clients (`take: 500` in
-  `backend/src/client-resolvers.ts`). A portfolio larger than 500 clients is silently truncated by
-  the dashboard query; the perf check's 500-client tier is exactly at that cap.
+- `clientsOverview` answers 500 clients per call by default (up to 500 with `limit`) and paginates
+  with `after`, the last `clientId` of the page. The dashboard follows the pages. `allIntegrations`
+  still caps at 500 with no way to page past it, so a portfolio larger than 500 clients sees a
+  truncated integration list there.
 
 ## Environment
 
