@@ -76,8 +76,11 @@ export function stockKeyLabel(productKey: string): string {
 
 /** Why a typed threshold is not usable, or null when it is. */
 export function thresholdProblem(value: string): string | null {
+  // Plain decimal digits only: Number() would also accept "1e6" and "0x10", which is not a number
+  // of units anyone types into this field, and the stored value has to match what was typed.
+  if (!/^\d+$/.test(value.trim())) return 'Use a whole number of units from 0 to 1,000,000.';
   const units = Number(value);
-  if (value.trim() === '' || !Number.isInteger(units) || units < 0 || units > 1_000_000) {
+  if (!Number.isInteger(units) || units < 0 || units > 1_000_000) {
     return 'Use a whole number of units from 0 to 1,000,000.';
   }
   return null;

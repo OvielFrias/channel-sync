@@ -6,6 +6,7 @@ import {
   stockAlertItems,
   stockAlertsByClient,
   stockWarning,
+  thresholdProblem,
 } from './stock-alerts';
 import type { AlertItem, Notification } from '@/types';
 
@@ -112,5 +113,16 @@ describe('stock alerts', () => {
     ]);
     // Every rule breach is kept: merging adds stock alerts, it never replaces them.
     expect(merged).toHaveLength(3);
+  });
+});
+
+// Regression: the typed threshold accepted "1e6" and "0x10" because it validated Number(value),
+// so a field showing one thing could save another. Only plain decimal digits are a unit count.
+describe('thresholdProblem', () => {
+  it('accepts only plain whole numbers from 0 to 1,000,000', () => {
+    for (const value of ['0', '1', ' 42 ', '999', '1000000']) expect(thresholdProblem(value)).toBeNull();
+    for (const value of ['', '   ', '1.5', '-1', '1000001', '1e6', '0x10', '1,000', 'NaN', 'Infinity', '١٢٣', '0.0']) {
+      expect(thresholdProblem(value)).toBe('Use a whole number of units from 0 to 1,000,000.');
+    }
   });
 });
