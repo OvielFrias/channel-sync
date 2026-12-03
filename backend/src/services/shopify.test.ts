@@ -2818,6 +2818,13 @@ test('refund amounts stored before refunds named their order are linked afterwar
   await assert.rejects(backfillShopifyRefundLinks(integrationId), /installation changed/);
   assert.equal((await prisma.metric.findFirstOrThrow({ where: { integrationId, sourceKey: 'refund:9912' } })).parentKey, null);
 
+  // A token replaced before the request reads it: nothing is sent with the new installation's token.
+  const { shopifyGraphql } = await import('./shopify-orders.js');
+  const sent: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (...args: unknown[]) => { sent.push(args); return Response.json({ data: { nodes: [] } }); });
+  await assert.rejects(shopifyGraphql(integrationId, '{ shop { id } }', {}, undefined, { expectedToken: 'an-earlier-token' }), /installation changed/);
+  assert.deepEqual(sent, []);
+
   // An erased store is left alone.
   await prisma.shopifyCredential.update({ where: { integrationId }, data: { shopErasedAt: new Date() } });
   assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 0, linkedFromShopify: 0, unresolved: 0 });
