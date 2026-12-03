@@ -246,3 +246,24 @@ test('rotation prunes expired rows only within its own session', async () => {
   assert.equal(await prisma.refreshToken.count({ where: { tokenHash: hashToken(original.refreshToken) } }), 0);
   assert.equal(await prisma.refreshToken.count({ where: { tokenHash: hashToken(otherUser.refreshToken) } }), 1);
 });
+
+// Regression: a duplicate address, a malformed one and a short password were answered as
+// INTERNAL_SERVER_ERROR because those errors carried no code, so a caller's mistake looked like a
+// server fault (and the deploy check treats a 500 as a broken API).
+test('signup and password reset refusals are the caller\'s mistake, not an internal error', async () => {
+  const taken = await request(`mutation { signup(email: "session-1@example.test", password: "test-password") { accessToken } }`);
+  assert.equal(taken.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+  assert.equal(taken.errors?.[0]?.message, 'Email taken');
+
+  const malformed = await request('mutation { signup(email: "not-an-email", password: "test-password") { accessToken } }');
+  assert.equal(malformed.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+  assert.equal(malformed.errors?.[0]?.message, 'Invalid email');
+
+  const short = await request('mutation { signup(email: "fresh@example.test", password: "short") { accessToken } }');
+  assert.equal(short.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+  assert.equal(short.errors?.[0]?.message, 'Password min 8 chars');
+
+  const reset = await request('mutation { resetPassword(token: "' + 'a'.repeat(64) + '", password: "short") }');
+  assert.equal(reset.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+  assert.equal(await prisma.user.count({ where: { email: 'fresh@example.test' } }), 0);
+});
