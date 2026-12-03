@@ -13,6 +13,7 @@
     "test:fuzz": "tsx scripts/fuzz-graphql.ts",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
     "shopify:register": "tsx scripts/register-shopify-app.ts",
+    "shopify:backfill-refund-links": "tsx scripts/backfill-refund-links.ts",
     "seed:demo": "tsx scripts/seed-demo.ts",
     "mcp:schema": "tsx scripts/print-schema.ts"
   },

@@ -38,6 +38,8 @@ For Docker development, environment settings, or running services separately, se
 
 Deploy with Docker Compose and automatic HTTPS, either on a single domain or with the frontend and API hosted separately. [Self-hosting guide](SELF_HOSTING.md)
 
+Before real stores use it, work through the [before going live checklist](SELF_HOSTING.md#before-going-live): a one-time refund backfill, password reset email, Shopify privacy webhooks, and a security contact.
+
 After the first operator account is created, production signup is invitation-only by default. Operators can enable public signup with `ALLOW_PUBLIC_SIGNUP=true`. Demo accounts are available in development. Password reset email requires SMTP settings; see the [self-hosting guide](SELF_HOSTING.md#password-reset-email).
 
 ## Using ChannelSync from Claude

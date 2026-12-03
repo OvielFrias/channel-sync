@@ -60,7 +60,14 @@ export type InventoryScanScope = { connection: string; signal: AbortSignal };
 /** Runs one Admin API GraphQL request against a connected store and returns its `data`. */
 export async function shopifyGraphql<T>(integrationId: string, query: string, variables: Record<string, unknown> = {},
   storeScope?: { clientId: string; sourceAccountId: string; enabled: true; platform: 'shopify' },
-  options: { allowMissingUnitCost?: boolean; retryThrottled?: boolean; inventoryScan?: InventoryScanScope } = {}): Promise<T> {
+  options: {
+    allowMissingUnitCost?: boolean; retryThrottled?: boolean; inventoryScan?: InventoryScanScope;
+    // The encrypted token the caller's data belongs to: a reconnect since then refuses the request,
+    // checked in the same read that supplies the token.
+    expectedToken?: string;
+    // Errors about single entries of a nodes(ids:) list leave those entries null instead of failing the query.
+    allowNodeErrors?: boolean;
+  } = {}): Promise<T> {
   const scan = options.inventoryScan;
   const lookup = { where: { id: integrationId, ...storeScope }, include: { shopifyCredential: true } } as const;
   const readIntegration = async () => {
@@ -77,6 +84,7 @@ export async function shopifyGraphql<T>(integrationId: string, query: string, va
   const integration = await readIntegration();
   const encryptedToken = integration.shopifyCredential?.encryptedAccessToken;
   if (!encryptedToken) throw new Error('Shopify store is not connected yet: finish the app install first');
+  if (options.expectedToken !== undefined && encryptedToken !== options.expectedToken) throw new Error('Shopify installation changed');
 
   if (!isValidShopDomain(integration.sourceAccountId)) throw new Error('Invalid Shopify store domain');
   const url = `https://${integration.sourceAccountId}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`;
@@ -99,7 +107,8 @@ export async function shopifyGraphql<T>(integrationId: string, query: string, va
       } } };
     };
     const errors = body.errors?.filter(error => !(options.allowMissingUnitCost
-      && error.path?.at(-1) === 'unitCost' && error.extensions?.code === 'ACCESS_DENIED'));
+      && error.path?.at(-1) === 'unitCost' && error.extensions?.code === 'ACCESS_DENIED')
+      && !(options.allowNodeErrors && error.path?.[0] === 'nodes' && typeof error.path[1] === 'number'));
     if (options.retryThrottled && attempt < 3 && errors?.length
       && errors.every(error => error.extensions?.code === 'THROTTLED')) {
       const cost = body.extensions?.cost;
