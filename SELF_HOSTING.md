@@ -123,6 +123,23 @@ Each client store gets its own app in the Shopify Dev Dashboard with custom dist
 
 `API_PUBLIC_URL` and `FRONTEND_ORIGIN` must both be set; the installer sets them. The operator CLI (`npm run shopify:register`) still works. Details are in [backend/docs/shopify-connector.md](backend/docs/shopify-connector.md).
 
+## Before going live
+
+Do these once the stack is running, before real stores and store owners use it.
+
+- [ ] **Take a backup** (see [Backups and upgrades](#backups-and-upgrades)).
+- [ ] **Link older refund amounts to their orders.** Run this once, after deploying a release that includes it:
+
+  ```bash
+  sh scripts/production.sh exec backend node dist/scripts/backfill-refund-links.js
+  ```
+
+  It prints, for each store, how many refunds it linked and how many are still unlinked. It only matters for stores that synced refunds before migration `20261120000800`; on a fresh install it links nothing. It is safe to run again.
+- [ ] **Set up password reset email** ([Password reset email](#password-reset-email)). Without SMTP settings, a reset request still shows success, but no email is sent.
+- [ ] **Turn on Shopify's privacy webhooks for each store's app.** In the Shopify Dev Dashboard, point the compliance webhooks (`customers/data_request`, `customers/redact`, `shop/redact`) at the **Webhook URL** shown in ChannelSync's Shopify setup. Shopify requires them for apps that read orders.
+- [ ] **Set a security contact.** Replace the contact line in [.github/SECURITY.md](.github/SECURITY.md) with an address you monitor, and publish the same address at `/.well-known/security.txt` on your site.
+- [ ] **Test the privacy flow on a Shopify development store** with [docs/shopify-privacy-live-test.md](docs/shopify-privacy-live-test.md).
+
 ## Variant: frontend on Vercel
 
 Use this with `--mode api`. The API server never serves the web app; Vercel does.
