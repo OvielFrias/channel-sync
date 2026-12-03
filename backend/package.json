@@ -12,7 +12,8 @@
     "test": "node scripts/test.mjs",
     "test:fuzz": "tsx scripts/fuzz-graphql.ts",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
-    "shopify:register": "tsx scripts/register-shopify-app.ts",    "seed:demo": "tsx scripts/seed-demo.ts",
+    "shopify:register": "tsx scripts/register-shopify-app.ts",
+    "seed:demo": "tsx scripts/seed-demo.ts",
     "mcp:schema": "tsx scripts/print-schema.ts"
   },
   "dependencies": {
@@ -29,6 +30,7 @@
   "devDependencies": {
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.5.0",
+    "fast-check": "^4.11.0",
     "prisma": "^6.19.3",
     "tsx": "^4.23.13",
     "typescript": "^5.9.3"
