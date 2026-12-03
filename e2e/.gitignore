@@ -1,0 +1,6 @@
+node_modules/
+# Per-run database, Playwright artifacts and the blocked-request log
+.tmp/
+playwright-report/
+blob-report/
+test-results/
