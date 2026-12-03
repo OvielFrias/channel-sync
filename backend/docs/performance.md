@@ -64,20 +64,20 @@ Measured with `PERF_RUNS=20 PERF_WARMUP=3`, 90 days of data, in milliseconds.
 
 | Query | 10 p50 | 10 p95 | 100 p50 | 100 p95 | 500 p50 | 500 p95 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `clients` | 10.1 | 20.5 | 8.0 | 14.1 | 9.6 | 12.6 |
-| `clientsOverview` | 299 | 463 | 1 914 | 2 079 | 10 857 | 16 651 |
-| `stockAlerts` | 8.6 | 13.0 | 10.1 | 12.8 | 28.6 | 44.6 |
-| `notifications` | 9.9 | 14.8 | 8.3 | 10.6 | 18.8 | 35.8 |
-| `clientOverview` | 63.0 | 94.0 | 23.6 | 27.2 | 45.6 | 80.3 |
-| `clientOverviewYear` | 48.2 | 54.6 | 31.9 | 35.0 | 68.3 | 118.9 |
-| `integrations` | 9.8 | 12.8 | 4.6 | 5.0 | 9.4 | 12.1 |
-| `metaDailyStats` | 12.2 | 17.0 | 7.0 | 11.2 | 14.3 | 20.7 |
-| `shopifyDailyStats` | 10.4 | 12.2 | 5.5 | 8.4 | — | — |
+| `clients` | 6.0 | 13.3 | 8.0 | 16.6 | 27.1 | 56.4 |
+| `clientsOverview` | 195 | 226 | 3 055 | 3 456 | 12 238 | 18 635 |
+| `stockAlerts` | 4.8 | 5.6 | 16.4 | 28.4 | 22.5 | 40.9 |
+| `notifications` | 5.9 | 10.5 | 13.7 | 17.8 | 18.9 | 38.3 |
+| `clientOverview` | 25.4 | 27.8 | 43.7 | 48.0 | 44.5 | 64.7 |
+| `clientOverviewYear` | 33.9 | 36.8 | 58.6 | 108.9 | 61.1 | 126.8 |
+| `integrations` | 5.2 | 6.0 | 8.3 | 9.7 | 8.8 | 12.8 |
+| `metaDailyStats` | 9.8 | 15.0 | 10.3 | 17.2 | 17.4 | 32.4 |
+| `shopifyDailyStats` | 7.3 | 9.9 | 10.2 | 16.2 | 9.3 | 15.0 |
 
 ## Known cost in `clientsOverview`
 
 `clientsOverview` is by far the slowest read, and it grows linearly with the number of clients and
-the number of days of stored metrics: about 0.3 s at 10 clients, 2 s at 100 and 11–17 s at 500 with
+the number of days of stored metrics: about 0.2 s at 10 clients, 3 s at 100 and 12–19 s at 500 with
 90 days of data.
 
 The cause is the amount of row traffic, not a missing index. The query reads every stored Meta and
