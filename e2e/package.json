@@ -11,7 +11,7 @@
     "report": "playwright show-report",
     "typecheck": "tsc --noEmit",
     "install-browsers": "playwright install --with-deps chromium",
-    "db:reset": "E2E_FRESH_DB=1 node scripts/prepare-db.mjs"
+    "db:prepare": "node scripts/prepare-db.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
