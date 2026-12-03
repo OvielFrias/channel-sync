@@ -2,17 +2,27 @@
 
 ChannelSync stores store owners' order, refund and marketing data, and Shopify customer privacy requests. If you find a problem that could expose that data, let someone change it without permission, or break a privacy obligation, report it privately so it can be fixed before anyone else learns of it.
 
+## Security contact
+
+**This repository is not monitored for security reports.** There is no maintainer on call and no promised response time.
+
+If you deploy ChannelSync, you are responsible for the security of your deployment. Before going live:
+
+1. Replace the contact line below with an address **you** monitor (for example `security@your-domain`).
+2. Publish the same address at `/.well-known/security.txt` on your site, so store owners and outside researchers can reach you. They cannot see this repository.
+3. Decide how quickly you will respond, and say so here.
+
+> Security contact: **not set**. Whoever deploys ChannelSync should replace this line with their own address.
+
 ## How to report
 
-- **Do not** open an issue or pull request, or post details in a shared chat channel.
-- Send a private, one-to-one message to a maintainer (the repository owner or a team lead) on a channel you already use with them, such as direct message or email. Do not use a group chat. If you get no reply within 3 working days, message another maintainer. Include:
+- **Do not** open a public issue or pull request, or post details in a shared chat channel.
+- Send the report privately to the security contact of the deployment you found it in. Include:
   - what you found and where (file and line, endpoint, or screen)
   - steps to reproduce, or a test that shows it
   - what an attacker could read or change, and which stores, clients or users it affects
   - whether you think it is being exploited now
 - If you are unsure whether it is a security issue, report it anyway.
-
-We aim to acknowledge reports within 3 working days. After looking into it, we will tell you whether we treat it as a security issue. If we do, we will tell you when the fix ships; if not, we will tell you why.
 
 ## What counts
 
@@ -41,9 +51,9 @@ Out of scope:
 
 ## Supported versions
 
-Only the `main` branch and the current production deployment receive security fixes.
+No version receives scheduled security fixes. Fixes land on `main` only if someone chooses to make them; a deployment is only as current as its operator keeps it.
 
-## Handling a report (for maintainers)
+## Handling a report (for whoever runs a deployment)
 
 1. Acknowledge the report and record it privately (not in a public issue).
 2. Assess impact: which data, which tenants, and whether it was used. If Shopify customer data or store data was exposed, check whether the store owner must be told.
