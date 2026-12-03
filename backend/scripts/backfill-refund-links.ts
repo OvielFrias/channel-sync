@@ -10,7 +10,7 @@ try {
     try {
       const result = await backfillShopifyRefundLinks(store.id, { lookupShopify: !localOnly });
       console.log(`${store.sourceAccountId}: ${result.linkedFromHistory} linked from stored refunds, `
-        + `${result.linkedFromShopify} linked from Shopify, ${result.failedLookups} Shopify could not answer, ${result.unresolved} still unlinked`);
+        + `${result.linkedFromShopify} linked from Shopify, ${result.unresolved} still unlinked`);
     } catch (error) {
       failed++;
       console.error(`${store.sourceAccountId}: ${error instanceof Error ? error.message : 'backfill failed'}`);

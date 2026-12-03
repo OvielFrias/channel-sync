@@ -9,7 +9,7 @@ import { shopifyGraphql } from './shopify-orders.js';
  * which order each remaining refund belongs to. It only fills a missing link, never replaces one, and
  * never links a refund to an order Shopify asked to redact.
  */
-export type RefundLinkResult = { linkedFromHistory: number; linkedFromShopify: number; failedLookups: number; unresolved: number };
+export type RefundLinkResult = { linkedFromHistory: number; linkedFromShopify: number; unresolved: number };
 
 const REFUND_KEY = /^refund:([1-9]\d{0,19})$/;
 const ORDER_GID = /^gid:\/\/shopify\/Order\/([1-9]\d{0,19})$/;
@@ -24,6 +24,7 @@ const REFUND_ORDERS_QUERY = `#graphql
 type RefundOrdersResponse = { nodes: Array<{ id?: string; order?: { id?: string } | null } | null> };
 type Candidate = { id: string; refundGid: string };
 type Installation = { token: string | null; clientId: string; sourceAccountId: string };
+type ConnectedInstallation = Installation & { token: string };
 
 /** Unlinked refund amounts after `afterId`, in id order. Malformed keys are skipped (and stay unresolved). */
 async function unlinkedPage(integrationId: string, afterId: string | null, take: number): Promise<{ rows: Candidate[]; lastId: string | null }> {
@@ -87,42 +88,22 @@ function linksFor(batch: Candidate[], orderOf: Map<string, string>): Map<string,
   }));
 }
 
-/** Refund gid -> order:<id> for the refunds Shopify can name an order for, and how many lookups failed. */
-async function lookupOrders(integrationId: string, installation: Installation, refundGids: string[]): Promise<{ orderOf: Map<string, string>; failed: number }> {
+/**
+ * Refund gid -> order:<id> for the refunds Shopify can name an order for. Shopify reports a refund it
+ * will not resolve (its order older than it exposes without read_all_orders, say) as an error on that
+ * entry; the entry stays unlinked. An error about the query or the store fails the lookup.
+ */
+async function lookupOrders(integrationId: string, installation: ConnectedInstallation, refundGids: string[]): Promise<Map<string, string>> {
+  const { nodes } = await shopifyGraphql<RefundOrdersResponse>(integrationId, REFUND_ORDERS_QUERY, { ids: refundGids },
+    // Only the enabled store, and only with the token the backfill started with.
+    { clientId: installation.clientId, sourceAccountId: installation.sourceAccountId, enabled: true, platform: 'shopify' },
+    { retryThrottled: true, allowNodeErrors: true, expectedToken: installation.token });
   const orderOf = new Map<string, string>();
-  const query = async (ids: string[]) => {
-    // Never send this installation's ids with another installation's token.
-    await assertSameInstallation(prisma, integrationId, installation);
-    // Scoped to the enabled store, so one disabled since the check above is never asked.
-    const { nodes } = await shopifyGraphql<RefundOrdersResponse>(integrationId, REFUND_ORDERS_QUERY, { ids },
-      { clientId: installation.clientId, sourceAccountId: installation.sourceAccountId, enabled: true, platform: 'shopify' }, { retryThrottled: true });
-    for (const node of nodes ?? []) {
-      const order = node?.order?.id ? ORDER_GID.exec(node.order.id)?.[1] : undefined;
-      if (node?.id && ids.includes(node.id) && order) orderOf.set(node.id, 'order:' + order);
-    }
-  };
-  // A GraphQL error for one refund (its order outside the 60 days Shopify exposes without
-  // read_all_orders, say) fails the whole query. Ask for each refund alone so the rest are still
-  // linked, and leave the failing one unlinked. Transport, authentication and installation failures
-  // stop the backfill.
-  // Throttling that outlasted its retries is store-wide, not about one refund.
-  const isRefundError = (error: unknown) => error instanceof Error && error.message.startsWith('Shopify query failed:')
-    && !/throttled/i.test(error.message);
-  try {
-    await query(refundGids);
-    return { orderOf, failed: 0 };
-  } catch (error) {
-    if (!isRefundError(error)) throw error;
-    if (refundGids.length === 1) return { orderOf, failed: 1 };
+  for (const node of nodes ?? []) {
+    const order = node?.order?.id ? ORDER_GID.exec(node.order.id)?.[1] : undefined;
+    if (node?.id && refundGids.includes(node.id) && order) orderOf.set(node.id, 'order:' + order);
   }
-  let failed = 0;
-  let lastError: unknown;
-  for (const id of refundGids) {
-    try { await query([id]); } catch (single) { if (!isRefundError(single)) throw single; failed++; lastError = single; }
-  }
-  // Every refund failing on its own points at the store or the query, not at single refunds.
-  if (failed === refundGids.length) throw lastError;
-  return { orderOf, failed };
+  return orderOf;
 }
 
 /** Links one store's unlinked refund amounts to their orders. Safe to run again: linked rows are skipped. */
@@ -131,7 +112,7 @@ export async function backfillShopifyRefundLinks(integrationId: string, options:
     where: { integrationId }, select: { encryptedAccessToken: true, shopErasedAt: true },
   });
   const integration = await prisma.integration.findUnique({ where: { id: integrationId }, select: { clientId: true, sourceAccountId: true } });
-  if (!credential || credential.shopErasedAt || !integration) return { linkedFromHistory: 0, linkedFromShopify: 0, failedLookups: 0, unresolved: 0 };
+  if (!credential || credential.shopErasedAt || !integration) return { linkedFromHistory: 0, linkedFromShopify: 0, unresolved: 0 };
   const installation: Installation = { token: credential.encryptedAccessToken ?? null, ...integration };
 
   // 1. Refund details the order history sync already stored name their order.
@@ -152,21 +133,21 @@ export async function backfillShopifyRefundLinks(integrationId: string, options:
   }
 
   // 2. The rest: ask Shopify which order each refund belongs to.
-  let linkedFromShopify = 0, failedLookups = 0;
-  if (options.lookupShopify !== false && installation.token) {
+  let linkedFromShopify = 0;
+  const token = installation.token;
+  if (options.lookupShopify !== false && token) {
     for (let after: string | null = null; ;) {
       const page = await unlinkedPage(integrationId, after, LOOKUP_PAGE);
       if (page.lastId === null) break;
       after = page.lastId;
       if (!page.rows.length) continue;
-      const { orderOf, failed } = await lookupOrders(integrationId, installation, page.rows.map(row => row.refundGid));
-      failedLookups += failed;
+      const orderOf = await lookupOrders(integrationId, { ...installation, token }, page.rows.map(row => row.refundGid));
       linkedFromShopify += await writeLinks(integrationId, installation, linksFor(page.rows, orderOf));
     }
   }
 
   const unresolved = await prisma.metric.count({ where: { integrationId, metricKey: 'refund_amount', isMock: false, parentKey: null } });
-  return { linkedFromHistory, linkedFromShopify, failedLookups, unresolved };
+  return { linkedFromHistory, linkedFromShopify, unresolved };
 }
 
 /** Every connected Shopify store whose data has not been erased. */

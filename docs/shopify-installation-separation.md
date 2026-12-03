@@ -15,7 +15,7 @@ Webhooks are verified against **one** secret per store: the store's custom app s
 1. Store installs (installation A) and syncs.
 2. Store uninstalls. Shopify sends `shop/redact` about 48 hours later.
 3. Before it arrives, the store installs again (installation B) on the same integration. B's token replaces A's.
-4. A's `shop/redact` arrives. The delivery id is not signed, so ChannelSync cannot tell which installation it is about:
+4. A `shop/redact` for A arrives late: Shopify retried it, or sent it before the reinstall registered. The delivery id is not signed, so ChannelSync cannot tell which installation it is about:
    - **B's token is stored and Shopify accepts it.** The erasure is treated as stale and **skipped**. A's data stays.
    - **No token is stored**, or Shopify reports B's token revoked when the uninstall check runs. The erasure **applies to everything**, including B's data.
 

@@ -2782,17 +2782,17 @@ test('refund amounts stored before refunds named their order are linked afterwar
   await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 9900 }, orders_requested: [9902], data_request: { id: 9907 } })));
   assert.deepEqual(await shopifyDataRequestReview(integrationId, '9907'), []);
 
-  assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 1, linkedFromShopify: 1, failedLookups: 1, unresolved: 4 });
-  // Only the refunds without stored details were looked up; the failed batch was retried one refund at a time.
+  assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 1, linkedFromShopify: 1, unresolved: 4 });
+  // Only the refunds without stored details were looked up, in one request; Shopify's error about 9915 only leaves 9915 unlinked.
   const lookedUp = ['gid://shopify/Refund/9912', 'gid://shopify/Refund/9913', 'gid://shopify/Refund/9915', 'gid://shopify/Refund/9916', 'gid://shopify/Refund/9918'];
-  assert.deepEqual(asked, [lookedUp, ...lookedUp.map(id => [id])]);
+  assert.deepEqual(asked, [lookedUp]);
   const links = Object.fromEntries((await prisma.metric.findMany({ where: { integrationId, metricKey: 'refund_amount' }, select: { sourceKey: true, parentKey: true } }))
     .map(row => [row.sourceKey, row.parentKey]));
   assert.deepEqual(links, { 'refund:9911': 'order:9901', 'refund:9912': 'order:9902', 'refund:9913': null, 'refund:9914': 'order:9903', 'refund:9915': null, 'refund:9916': null, 'refund:9918': null });
   // Now the manager is asked to review order 9902 before answering the request.
   assert.deepEqual(await shopifyDataRequestReview(integrationId, '9907'), ['gid://shopify/Order/9902']);
   // Running again links nothing new.
-  assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 0, linkedFromShopify: 0, failedLookups: 1, unresolved: 4 });
+  assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 0, linkedFromShopify: 0, unresolved: 4 });
   await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
   await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
   await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
@@ -2800,14 +2800,12 @@ test('refund amounts stored before refunds named their order are linked afterwar
   // A store disabled before the lookup is not asked about.
   await prisma.integration.update({ where: { id: integrationId }, data: { enabled: false } });
   asked.length = 0;
-  await assert.rejects(backfillShopifyRefundLinks(integrationId), /installation changed/);
+  await assert.rejects(backfillShopifyRefundLinks(integrationId));
   assert.deepEqual(asked, []);
   await prisma.integration.update({ where: { id: integrationId }, data: { enabled: true } });
 
-  // When every refund fails on its own too, the failure is the store's, and the backfill stops.
-  await prisma.metric.deleteMany({ where: { integrationId, sourceKey: { in: ['refund:9916', 'refund:9918'] } } });
-  // Two refunds left to ask about (9913, 9915), and Shopify refuses each of them.
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ errors: [{ message: 'Access denied for nodes field.' }] }));
+  // An error about the query itself, not one refund, is the store's, and the backfill stops.
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ errors: [{ message: 'Access denied for nodes field.', path: ['nodes'] }] }));
   await assert.rejects(backfillShopifyRefundLinks(integrationId), /Access denied/);
 
   // A reconnect while Shopify is being asked: the answer may belong to another installation and is not written.
@@ -2822,7 +2820,7 @@ test('refund amounts stored before refunds named their order are linked afterwar
 
   // An erased store is left alone.
   await prisma.shopifyCredential.update({ where: { integrationId }, data: { shopErasedAt: new Date() } });
-  assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 0, linkedFromShopify: 0, failedLookups: 0, unresolved: 0 });
+  assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 0, linkedFromShopify: 0, unresolved: 0 });
   await prisma.shopifyCredential.update({ where: { integrationId }, data: { shopErasedAt: null } });
   await prisma.metric.deleteMany({ where: { integrationId } });
   await prisma.shopifyOrder.deleteMany({ where: { integrationId } });

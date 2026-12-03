@@ -26,10 +26,11 @@ Record each result as pass or fail, plus anything surprising. For failures, add 
 
 ## 2. Refund links (after running the backfill)
 
-1. On the server, run `npm run shopify:backfill-refund-links` in `backend/`. Note the counts it prints for the store.
-2. [ ] Running it a second time reports 0 newly linked.
-3. [ ] Pick a customer whose stored order has a refund older than the sync window. Their export shows that refund amount.
-4. [ ] Note how many refunds the script reports as "could not answer" or "still unlinked". Without `read_all_orders`, refunds on orders older than 60 days can stay unlinked. That is expected, but record the numbers.
+1. Before running it, note one refund amount stored without its order. In the database, that is a `Metric` row with `metricKey = 'refund_amount'` and an empty `parentKey`, whose order has no refund details stored.
+2. Run the backfill. On production Docker: `sh scripts/production.sh exec backend node dist/scripts/backfill-refund-links.js`. Locally: `npm run shopify:backfill-refund-links` in `backend/`. Note the counts it prints for the store.
+3. [ ] The noted row now has `parentKey` set to its order. Request that customer's data: the refund amount is in the export if the order is stored, or the order is on the manager's review list if it is not.
+4. [ ] Running it a second time reports 0 newly linked.
+5. [ ] Note how many refunds the script reports as "still unlinked". Without `read_all_orders`, refunds on orders older than 60 days can stay unlinked. That is expected, but record the numbers.
 
 ## 3. Customer redaction
 
@@ -47,7 +48,7 @@ Do this last: it deletes the store's data in ChannelSync.
 3. [ ] About 48 hours later Shopify sends `shop/redact`. The store's orders, metrics and data requests are gone from ChannelSync, and its data request alerts are deleted.
 4. [ ] Reconnect the store. A fresh sync starts and old data does not come back from ChannelSync's own storage.
 
-Optional, if time allows: reinstall **before** `shop/redact` arrives. The log should show `Ignoring a Shopify shop/redact: the store is installed again`, and the new installation's data must be untouched. This is one of the known limitations (see `docs/shopify-installation-separation.md`); record exactly what happens.
+Optional, if time allows: uninstall, then reinstall within 48 hours. Shopify may not send `shop/redact` at all for a store that is installed again, so no delivery and no log line is a valid result. If one does arrive, the log should show `Ignoring a Shopify shop/redact: the store is installed again` and the new installation's data must be untouched. This is one of the known limitations (see `docs/shopify-installation-separation.md`); record exactly what happens.
 
 ## Results
 
