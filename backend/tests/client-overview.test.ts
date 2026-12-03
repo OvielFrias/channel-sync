@@ -730,3 +730,26 @@ test('email: per-day totals, campaign sends in the reporting timezone, and total
   assert.equal(plain.totals.emailRevenue, null);
   assert.equal(plain.previousTotals.emailOrders, null);
 });
+
+// Regression: a range at the edge of the four-digit year window used to walk past 9999-12-31
+// forever (addDays yields "+010000-01", which never sorts after "to"), exhausting the heap, and
+// the comparison period of an early range fell to a year Prisma refuses.
+test('a range at the edge of the calendar is refused instead of hanging or failing inside Prisma', async () => {
+  const edge = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '9999-12-31', to: '9999-12-31' });
+  assert.equal(edge.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+  assert.match(edge.errors![0]!.message, /0001-01-02 and 9999-12-30/);
+
+  for (const [from, to] of [['0000-01-01', '0000-06-01'], ['9999-12-31', '9999-12-31'], ['0001-01-01', '0001-12-31']]) {
+    const result = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from, to });
+    assert.equal(result.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT', `${from}..${to}`);
+    assert.doesNotMatch(result.errors![0]!.message, /prisma|Invalid `/, 'a bad day must not surface the query engine');
+  }
+
+  // The last range the guard admits answers normally. (The earliest admitted range still needs a
+  // comparison period in year 0000, which the local-midnight conversion cannot represent, so the
+  // lower bound is the first day whose whole comparison period fits.)
+  const last = await request(OVERVIEW_QUERY, 'owner-a', { clientId: 'client-a', from: '9999-12-29', to: '9999-12-30' });
+  noErrors(last);
+  assert.deepEqual((last.data?.clientOverview as Record<string, any>).days.map((day: { date: string }) => day.date),
+    ['9999-12-29', '9999-12-30']);
+});

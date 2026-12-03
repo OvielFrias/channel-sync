@@ -212,3 +212,51 @@ describe('evaluateHealth', () => {
     });
   });
 });
+
+// Boundary values around the alert thresholds: the rule is "below" for MER and "above" for CPA,
+// so exactly at the threshold is not a breach, and one ulp past it is.
+describe('evaluateHealth threshold boundaries', () => {
+  const at = (mer: number | null, blendedCpa: number | null) => ({ totals: makeTotals({ mer, blendedCpa }) });
+
+  it('treats MER exactly at the floor as healthy and below it as a breach', () => {
+    expect(evaluateHealth(at(2, 20), defaultRules).breaches.mer).toBe(false);
+    expect(evaluateHealth(at(1.999999999, 20), defaultRules).breaches.mer).toBe(true);
+    expect(evaluateHealth(at(0, 20), defaultRules).breaches.mer).toBe(true);
+    expect(evaluateHealth(at(-5, 20), defaultRules).breaches.mer).toBe(true);
+  });
+
+  it('treats CPA exactly at the ceiling as healthy and above it as a breach', () => {
+    expect(evaluateHealth(at(3, 35), defaultRules).breaches.cpa).toBe(false);
+    expect(evaluateHealth(at(3, 35.000001), defaultRules).breaches.cpa).toBe(true);
+    expect(evaluateHealth(at(3, Number.MAX_SAFE_INTEGER), defaultRules).breaches.cpa).toBe(true);
+  });
+
+  it('treats a drop exactly at roasDrop as an alert and just under it as none', () => {
+    const previous = makeTotals({ mer: 2.5 });
+    // 20% of 2.5 is 0.5, so 2.0 is the boundary.
+    expect(evaluateHealth({ totals: makeTotals({ mer: 2 }), previousTotals: previous }, defaultRules).breaches.merDrop).toBe(true);
+    expect(evaluateHealth({ totals: makeTotals({ mer: 2.0001 }), previousTotals: previous }, defaultRules).breaches.merDrop).toBe(false);
+    // The boundary is inclusive at 100% too: a MER of 0 is a full drop.
+    expect(evaluateHealth({ totals: makeTotals({ mer: 0 }), previousTotals: previous }, defaultRules).breaches.merDrop).toBe(true);
+  });
+
+  it('never treats a non-finite or missing ratio as a breach, and never renders NaN', () => {
+    for (const value of [NaN, Infinity, -Infinity]) {
+      const result = evaluateHealth(at(value, value), defaultRules);
+      expect(result.breaches.mer).toBe(false);
+      expect(result.breaches.cpa).toBe(false);
+      expect(result.status).toBe('stable');
+      for (const reason of result.reasons) expect(reason).not.toMatch(/NaN|Infinity/);
+    }
+    // A previous period with a non-finite MER yields no percentage rather than a NaN one.
+    const change = evaluateHealth({ totals: makeTotals({ mer: 3 }), previousTotals: makeTotals({ mer: Infinity }) }, defaultRules);
+    expect(change.merChangePct).toBeNull();
+    expect(change.breaches.merDrop).toBe(false);
+  });
+
+  it('does not let a missing rule value hide a breach', () => {
+    // A report with no MER cannot breach the floor, whatever the floor is.
+    expect(evaluateHealth(at(null, 20), defaultRules).breaches.mer).toBe(false);
+    expect(evaluateHealth(at(null, 20), { ...defaultRules, merFloor: 0.1 }).breaches.mer).toBe(false);
+  });
+});

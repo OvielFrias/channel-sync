@@ -42,6 +42,14 @@ export function evaluateHealth(
   const totals = summary.totals;
   const previousTotals = summary.previousTotals;
 
+  // A missing or non-numeric ratio (a report built from a NaN total, say) is no evidence of a
+  // breach: comparisons against NaN are always false, so such a value would silently pass anyway.
+  const ratio = (value: number | null | undefined): number | null =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null;
+  const mer = ratio(totals.mer);
+  const blendedCpa = ratio(totals.blendedCpa);
+  const previousMer = ratio(previousTotals?.mer);
+
   const isNoData = (totals.spend ?? 0) === 0 && (totals.revenue ?? 0) === 0;
   if (isNoData) {
     return {
@@ -54,30 +62,24 @@ export function evaluateHealth(
   }
 
   const reasons: string[] = [];
-  const badMer = totals.spend > 0 && totals.mer != null && totals.mer < rules.merFloor;
-  const badCpa = totals.blendedCpa != null && totals.blendedCpa > rules.cpaCeiling;
+  const badMer = totals.spend > 0 && mer != null && mer < rules.merFloor;
+  const badCpa = blendedCpa != null && blendedCpa > rules.cpaCeiling;
 
-  if (badMer && totals.mer != null) {
-    reasons.push(`MER ${totals.mer.toFixed(1)}x is below the ${rules.merFloor.toFixed(1)}x floor`);
+  if (badMer && mer != null) {
+    reasons.push(`MER ${mer.toFixed(1)}x is below the ${rules.merFloor.toFixed(1)}x floor`);
   }
-  if (badCpa && totals.blendedCpa != null) {
+  if (badCpa && blendedCpa != null) {
     reasons.push(
-      `Blended CPA ${formatCurrency(totals.blendedCpa, 2)} is above your ${formatCurrency(rules.cpaCeiling)} ceiling`,
+      `Blended CPA ${formatCurrency(blendedCpa, 2)} is above your ${formatCurrency(rules.cpaCeiling)} ceiling`,
     );
   }
 
   let merChangePct: number | null = null;
   let merDropBreach = false;
 
-  if (
-    totals.mer != null &&
-    previousTotals?.mer != null &&
-    previousTotals.mer > 0
-  ) {
-    const prevMer = previousTotals.mer;
-    const currMer = totals.mer;
-    merChangePct = ((currMer - prevMer) / prevMer) * 100;
-    const dropPct = ((prevMer - currMer) / prevMer) * 100;
+  if (mer != null && previousMer != null && previousMer > 0) {
+    merChangePct = ((mer - previousMer) / previousMer) * 100;
+    const dropPct = ((previousMer - mer) / previousMer) * 100;
     if (dropPct >= rules.roasDrop) {
       merDropBreach = true;
       reasons.push(`MER down ${Math.round(dropPct)}% vs previous period`);

@@ -75,6 +75,19 @@ async function recordJob(userId: string, type: string, input: unknown, output: u
   });
 }
 
+/**
+ * A Math Lab result must be a finite number: sums of huge but finite inputs (1e308 twice) overflow
+ * to Infinity, and a GraphQL Float field cannot carry that back. Refusing says why instead of
+ * failing the response with an internal error.
+ */
+function finiteResult<T extends object>(result: T): T {
+  const infinite = Object.entries(result).filter(([, value]) => typeof value === 'number' && !Number.isFinite(value));
+  if (infinite.length) {
+    return badInput(`The result is not a finite number (${infinite.map(([key]) => key).join(', ')}). Use smaller values.`);
+  }
+  return result;
+}
+
 function toUser(u: { id: string; email: string; createdAt: Date; role: string }) {
   return { id: u.id, email: u.email, role: u.role, createdAt: u.createdAt.toISOString() };
 }
@@ -168,10 +181,10 @@ export const resolvers = {
     ...stockAlertMutations,
     ...oauthMutations,
     signup: async (_: unknown, args: { email: string; password: string }) => {
-      if (!emailRe.test(args.email)) throw new GraphQLError('Invalid email');
-      if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
+      if (!emailRe.test(args.email)) throw badInput('Invalid email');
+      if (args.password.length < 8) throw badInput('Password min 8 chars');
       const exists = await prisma.user.findUnique({ where: { email: args.email } });
-      if (exists) throw new GraphQLError('Email taken');
+      if (exists) throw badInput('Email taken');
       // In production, signup only creates the first account (the operator then promotes it to admin)
       // unless ALLOW_PUBLIC_SIGNUP=true. Everyone after that is added by an admin.
       if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PUBLIC_SIGNUP !== 'true' && await prisma.user.count() > 0) {
@@ -186,7 +199,7 @@ export const resolvers = {
     },
     // The invite is the authorization, so this works while public signup is closed.
     signupWithInvite: async (_: unknown, args: { token: string; password: string }) => {
-      if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
+      if (args.password.length < 8) throw badInput('Password min 8 chars');
       const passwordHash = await hashPassword(args.password);
       return prisma.$transaction(async db => {
         const invite = await pendingInvite(db, args.token);
@@ -264,7 +277,7 @@ export const resolvers = {
           extensions: { code: 'TOO_MANY_REQUESTS' },
         });
       }
-      if (args.password.length < 8) throw new GraphQLError('Password min 8 chars');
+      if (args.password.length < 8) throw badInput('Password min 8 chars');
       if (!/^[a-f\d]{64}$/i.test(args.token)) return false;
       const now = new Date();
       const passwordHash = await hashPassword(args.password);
@@ -334,21 +347,21 @@ export const resolvers = {
     },
     runRegression: async (_: unknown, args: { x: number[]; y: number[] }, ctx: Context) => {
       const uid = mathUser(ctx, { values: args.x });
-      if (args.x.length !== args.y.length || args.x.length < 2) throw new GraphQLError('x and y min length 2, equal');
-      const out = await linearRegression(args.x, args.y);
+      if (args.x.length !== args.y.length || args.x.length < 2) throw badInput('x and y min length 2, equal');
+      const out = finiteResult(await linearRegression(args.x, args.y));
       await recordJob(uid, 'REGRESSION', args, out);
       return out;
     },
     runStats: async (_: unknown, args: { values: number[] }, ctx: Context) => {
       const uid = mathUser(ctx, { values: args.values });
-      if (args.values.length === 0) throw new GraphQLError('values required');
-      const out = await descriptiveStats(args.values);
+      if (args.values.length === 0) throw badInput('values required');
+      const out = finiteResult(await descriptiveStats(args.values));
       await recordJob(uid, 'STATS', args, out);
       return out;
     },
     runMarkov: async (_: unknown, args: { sequence: string[] }, ctx: Context) => {
       const uid = mathUser(ctx, { sequence: args.sequence });
-      if (args.sequence.length < 2) throw new GraphQLError('sequence min 2');
+      if (args.sequence.length < 2) throw badInput('sequence min 2');
       const out = markovChain(args.sequence);
       await recordJob(uid, 'MARKOV', args, out);
       return { states: out.states, matrix: out.matrix, nextFromLast: JSON.stringify(out.nextFromLast) };
