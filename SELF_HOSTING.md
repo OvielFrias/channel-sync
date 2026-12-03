@@ -135,8 +135,8 @@ Do these once the stack is running, before real stores and store owners use it.
   ```
 
   It prints, for each store, how many refunds it linked and how many are still unlinked. It only matters for stores that synced refunds before migration `20261120000800`; on a fresh install it links nothing. It is safe to run again.
-- [ ] **Set up password reset email** ([Password reset email](#password-reset-email)). Without SMTP settings, a reset request still shows success, but no email is sent.
-- [ ] **Turn on Shopify's privacy webhooks for each store's app.** In the Shopify Dev Dashboard, point the compliance webhooks (`customers/data_request`, `customers/redact`, `shop/redact`) at the **Webhook URL** shown in ChannelSync's Shopify setup. Shopify requires them for apps that read orders.
+- [ ] **Set up password reset email** ([Password reset email](#password-reset-email)). Until it is set up, the forgot-password form shows "Password reset email is not configured on this server" and nobody can reset a password.
+- [ ] **Turn on Shopify's privacy webhooks for each store's app.** In the Shopify Dev Dashboard, point the compliance webhooks (`customers/data_request`, `customers/redact`, `shop/redact`) at the **Webhook URL** shown in ChannelSync's Shopify setup. ChannelSync records and handles these requests only when they arrive, and Shopify requires them for apps distributed through the App Store.
 - [ ] **Set a security contact.** Replace the contact line in [.github/SECURITY.md](.github/SECURITY.md) with an address you monitor, and publish the same address at `/.well-known/security.txt` on your site.
 - [ ] **Test the privacy flow on a Shopify development store** with [docs/shopify-privacy-live-test.md](docs/shopify-privacy-live-test.md).
 
