@@ -2747,3 +2747,88 @@ test('an order sync records the Shopify shop id for a store connected before it 
   await syncShopifyOrderHistory(integrationId, new Date('2026-11-21T02:00:00Z'));
   assert.equal((await prisma.shopifyCredential.findUniqueOrThrow({ where: { integrationId } })).shopifyShopId, '4242');
 });
+
+test('refund amounts stored before refunds named their order are linked afterwards', async t => {
+  const { backfillShopifyRefundLinks } = await import('./shopify-refund-links.js');
+  await cleanHistory();
+  await prisma.metric.deleteMany({ where: { integrationId } });
+  const at = new Date('2026-11-01T03:00:00Z');
+  const order = await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/9901', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, customerId: 'gid://shopify/Customer/9900', currency: 'USD' } });
+  // Refund 9911's details were stored by the order history sync.
+  await prisma.shopifyRefund.create({ data: { orderId: order.id, shopifyId: 'gid://shopify/Refund/9911', processedAt: at, standaloneAmount: '0', shippingAmount: '0', taxAmount: '0' } });
+  const refund = (sourceKey: string, parentKey: string | null = null) => ({
+    integrationId, metricKey: 'refund_amount', granularity: 'event', periodStart: at, sourceKey, attributionKey: 'none',
+    valueScaled: 1_000_000n, scale: 6, unit: 'money', currency: 'USD', isMock: false, parentKey,
+  });
+  // 9911: linked from stored details; 9912: only Shopify knows its order; 9913: Shopify no longer has it;
+  // 9914: already linked, and stays as it is; 9915: Shopify refuses its order (older than it exposes);
+  // 9916: its order was redacted by name, and 9918's as a redacted customer's order, so neither is linked.
+  await prisma.metric.createMany({ data: [refund('refund:9911'), refund('refund:9912'), refund('refund:9913'), refund('refund:9914', 'order:9903'), refund('refund:9915'), refund('refund:9916'), refund('refund:9918')] });
+  await prisma.shopifyRedactedOrder.create({ data: { integrationId, orderId: 'gid://shopify/Order/9906' } });
+  await prisma.shopifyOrder.create({ data: { integrationId, shopifyId: 'gid://shopify/Order/9908', createdAt: at, processedAt: at, shopifyUpdatedAt: at, test: false, customerId: null, customerRedacted: true, currency: 'USD' } });
+  const orders: Record<string, string> = { 'gid://shopify/Refund/9912': 'gid://shopify/Order/9902', 'gid://shopify/Refund/9915': 'gid://shopify/Order/9905', 'gid://shopify/Refund/9916': 'gid://shopify/Order/9906', 'gid://shopify/Refund/9918': 'gid://shopify/Order/9908' };
+  const asked: string[][] = [];
+  t.mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+    const { variables } = JSON.parse(String(init?.body)) as { variables: { ids: string[] } };
+    asked.push([...variables.ids].sort());
+    const nodes = variables.ids.map(id => orders[id] && id !== 'gid://shopify/Refund/9915' ? { id, order: { id: orders[id] } } : null);
+    // Shopify answers the rest but reports an error for the refund whose order it will not expose.
+    return Response.json(variables.ids.includes('gid://shopify/Refund/9915')
+      ? { data: { nodes }, errors: [{ message: 'Access denied for order field.', path: ['nodes', variables.ids.indexOf('gid://shopify/Refund/9915'), 'order'] }] }
+      : { data: { nodes } });
+  });
+  // Before the backfill, a request naming order 9902 (held only as a refund amount) is not flagged for review.
+  const { applyShopifyWebhook, shopifyDataRequestReview } = await import('./shopify-oauth.js');
+  await applyShopifyWebhook(SHOP, 'customers/data_request', Buffer.from(JSON.stringify({ shop_domain: SHOP, customer: { id: 9900 }, orders_requested: [9902], data_request: { id: 9907 } })));
+  assert.deepEqual(await shopifyDataRequestReview(integrationId, '9907'), []);
+
+  assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 1, linkedFromShopify: 1, unresolved: 4 });
+  // Only the refunds without stored details were looked up, in one request; Shopify's error about 9915 only leaves 9915 unlinked.
+  const lookedUp = ['gid://shopify/Refund/9912', 'gid://shopify/Refund/9913', 'gid://shopify/Refund/9915', 'gid://shopify/Refund/9916', 'gid://shopify/Refund/9918'];
+  assert.deepEqual(asked, [lookedUp]);
+  const links = Object.fromEntries((await prisma.metric.findMany({ where: { integrationId, metricKey: 'refund_amount' }, select: { sourceKey: true, parentKey: true } }))
+    .map(row => [row.sourceKey, row.parentKey]));
+  assert.deepEqual(links, { 'refund:9911': 'order:9901', 'refund:9912': 'order:9902', 'refund:9913': null, 'refund:9914': 'order:9903', 'refund:9915': null, 'refund:9916': null, 'refund:9918': null });
+  // Now the manager is asked to review order 9902 before answering the request.
+  assert.deepEqual(await shopifyDataRequestReview(integrationId, '9907'), ['gid://shopify/Order/9902']);
+  // Running again links nothing new.
+  assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 0, linkedFromShopify: 0, unresolved: 4 });
+  await prisma.shopifyDataRequest.deleteMany({ where: { integrationId } });
+  await prisma.notification.deleteMany({ where: { clientId: 'client-a', metricType: 'privacy' } });
+  await prisma.shopifyRedactedOrder.deleteMany({ where: { integrationId } });
+
+  // A store disabled before the lookup is not asked about.
+  await prisma.integration.update({ where: { id: integrationId }, data: { enabled: false } });
+  asked.length = 0;
+  await assert.rejects(backfillShopifyRefundLinks(integrationId));
+  assert.deepEqual(asked, []);
+  await prisma.integration.update({ where: { id: integrationId }, data: { enabled: true } });
+
+  // An error about the query itself, not one refund, is the store's, and the backfill stops.
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ errors: [{ message: 'Access denied for nodes field.', path: ['nodes'] }] }));
+  await assert.rejects(backfillShopifyRefundLinks(integrationId), /Access denied/);
+
+  // A reconnect while Shopify is being asked: the answer may belong to another installation and is not written.
+  await prisma.metric.update({ where: { metricIdentity: { integrationId, metricKey: 'refund_amount', granularity: 'event', sourceKey: 'refund:9912', attributionKey: 'none', currency: 'USD', isMock: false } }, data: { parentKey: null } });
+  t.mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+    await prisma.shopifyCredential.update({ where: { integrationId }, data: { encryptedAccessToken: encryptSecret('replaced-test-token') } });
+    const { variables } = JSON.parse(String(init?.body)) as { variables: { ids: string[] } };
+    return Response.json({ data: { nodes: variables.ids.map(id => ({ id, order: { id: 'gid://shopify/Order/9902' } })) } });
+  });
+  await assert.rejects(backfillShopifyRefundLinks(integrationId), /installation changed/);
+  assert.equal((await prisma.metric.findFirstOrThrow({ where: { integrationId, sourceKey: 'refund:9912' } })).parentKey, null);
+
+  // A token replaced before the request reads it: nothing is sent with the new installation's token.
+  const { shopifyGraphql } = await import('./shopify-orders.js');
+  const sent: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (...args: unknown[]) => { sent.push(args); return Response.json({ data: { nodes: [] } }); });
+  await assert.rejects(shopifyGraphql(integrationId, '{ shop { id } }', {}, undefined, { expectedToken: 'an-earlier-token' }), /installation changed/);
+  assert.deepEqual(sent, []);
+
+  // An erased store is left alone.
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { shopErasedAt: new Date() } });
+  assert.deepEqual(await backfillShopifyRefundLinks(integrationId), { linkedFromHistory: 0, linkedFromShopify: 0, unresolved: 0 });
+  await prisma.shopifyCredential.update({ where: { integrationId }, data: { shopErasedAt: null } });
+  await prisma.metric.deleteMany({ where: { integrationId } });
+  await prisma.shopifyOrder.deleteMany({ where: { integrationId } });
+});
