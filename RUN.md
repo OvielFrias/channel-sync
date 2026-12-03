@@ -155,6 +155,27 @@ GRAPHQL_FUZZ_SEED=93 GRAPHQL_FUZZ_CASE=resolver.updateClient.timezone npm run te
 
 Omit `GRAPHQL_FUZZ_CASE` to rerun the whole suite with that seed.
 
+### Playwright end-to-end tests
+
+The suite in `e2e/` drives the real app in headless Chromium: the backend on a
+fresh SQLite database plus the Vite frontend. Playwright starts both servers
+itself, so nothing needs to be running first.
+
+```bash
+cd e2e
+npm ci
+npx playwright install --with-deps chromium
+npx playwright test
+```
+
+The first run migrates and demo-seeds a database under `e2e/.tmp/`. Every run
+starts clean; set `E2E_REUSE_DB=1` to keep the database between local runs, and
+`E2E_REUSE_SERVER=1` to attach to servers you started yourself. The suite never
+calls Shopify, Meta, Klaviyo or Omnisend: the backend runs with a guard that
+rejects and logs any outbound request, and the run fails if one was attempted.
+
+The [UAT script](docs/testing/uat.md) covers the manual pass for agency staff.
+
 ---
 
 ## 6. Shopify Setup in the Browser
