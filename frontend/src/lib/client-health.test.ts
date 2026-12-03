@@ -152,4 +152,63 @@ describe('evaluateHealth', () => {
     expect(result.status).toBe('stable');
     expect(result.breaches.merDrop).toBe(false);
   });
+
+  describe('exactly at a threshold', () => {
+    it('treats MER equal to the floor as healthy, because the rule is "below"', () => {
+      const summary = { totals: makeTotals({ spend: 1000, revenue: 2000, mer: 2 }), previousTotals: makeTotals({ mer: 2 }) };
+      const result = evaluateHealth(summary, defaultRules);
+      expect(result.breaches.mer).toBe(false);
+      expect(result.status).toBe('stable');
+      expect(result.reasons).toEqual([]);
+    });
+
+    it('breaches MER one hundredth below the floor', () => {
+      const summary = { totals: makeTotals({ spend: 1000, revenue: 1999.99, mer: 1.9999 }), previousTotals: makeTotals({ mer: 2 }) };
+      const result = evaluateHealth(summary, defaultRules);
+      expect(result.breaches.mer).toBe(true);
+      expect(result.status).toBe('bad');
+    });
+
+    it('treats blended CPA equal to the ceiling as healthy, because the rule is "above"', () => {
+      const summary = { totals: makeTotals({ spend: 1000, revenue: 3000, mer: 3, blendedCpa: 35 }), previousTotals: makeTotals({ mer: 3 }) };
+      const result = evaluateHealth(summary, defaultRules);
+      expect(result.breaches.cpa).toBe(false);
+      expect(result.status).toBe('stable');
+    });
+
+    it('breaches CPA one hundredth above the ceiling', () => {
+      const summary = { totals: makeTotals({ spend: 1000, revenue: 3000, mer: 3, blendedCpa: 35.01 }), previousTotals: makeTotals({ mer: 3 }) };
+      const result = evaluateHealth(summary, defaultRules);
+      expect(result.breaches.cpa).toBe(true);
+      expect(result.reasons).toContain('Blended CPA $35.01 is above your $35 ceiling');
+    });
+
+    it('warns at a drop exactly equal to the percentage threshold', () => {
+      // 2.5 to 2.0 is exactly 20%, the configured roasDrop.
+      const summary = { totals: makeTotals({ spend: 1000, revenue: 2000, mer: 2, blendedCpa: 25 }), previousTotals: makeTotals({ mer: 2.5 }) };
+      const result = evaluateHealth(summary, defaultRules);
+      expect(result.breaches.merDrop).toBe(true);
+      expect(result.status).toBe('warn');
+      expect(result.reasons).toContain('MER down 20% vs previous period');
+    });
+
+    it('stays stable just under the drop threshold', () => {
+      const summary = { totals: makeTotals({ spend: 1000, revenue: 2010, mer: 2.01, blendedCpa: 25 }), previousTotals: makeTotals({ mer: 2.5 }) };
+      const result = evaluateHealth(summary, defaultRules);
+      expect(result.breaches.merDrop).toBe(false);
+      expect(result.status).toBe('stable');
+      expect(result.merChangePct).toBeCloseTo(-19.6, 6);
+    });
+
+    it('recovers in both directions: a breach on either side alone clears when its value returns to the threshold', () => {
+      const previousTotals = makeTotals({ mer: 3 });
+      const both = { totals: makeTotals({ spend: 1000, revenue: 1500, mer: 1.5, blendedCpa: 50 }), previousTotals };
+      expect(evaluateHealth(both, defaultRules).status).toBe('bad');
+      // MER back to its floor only: no longer bad, though the drop still warns.
+      const merAtFloor = { totals: makeTotals({ spend: 1000, revenue: 2000, mer: 2, blendedCpa: 20 }), previousTotals };
+      const result = evaluateHealth(merAtFloor, defaultRules);
+      expect(result.breaches).toEqual({ mer: false, cpa: false, merDrop: true });
+      expect(result.status).toBe('warn');
+    });
+  });
 });
