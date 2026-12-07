@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChannelSync Build Story</title>
+<meta name="description" content="Sprint-by-sprint history of ChannelSync, a five-person CS senior project: what we built, the decisions we made, the problems we hit, and the work that didn't ship.">
+<style>
+  :root {
+    --bg: #fbfaf7;
+    --paper: #ffffff;
+    --ink: #16181d;
+    --ink-2: #4a4f5a;
+    --ink-3: #7a808c;
+    --rule: #e6e3dc;
+    --accent: #2457d6;
+    --accent-soft: #e9effc;
+    --warn: #b45309;
+    --warn-soft: #fdf3e3;
+    --bad: #b42318;
+    --bad-soft: #fdecea;
+    --good: #12734a;
+    --good-soft: #e6f4ec;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+    --sans: Inter, "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    --s0: #8a8f99; --s1: #2457d6; --s2: #7c3aed; --s3: #0f766e; --s4: #c2410c; --s5: #be123c;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 64px; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  code { font: 0.88em var(--mono); background: #f1efe9; padding: 1px 5px; border-radius: 4px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+
+  /* nav */
+  nav.top { position: sticky; top: 0; z-index: 20; background: rgba(251,250,247,.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--rule); }
+  nav.top .wrap { display: flex; gap: 22px; align-items: center; height: 52px; overflow-x: auto; white-space: nowrap; }
+  nav.top b { font-weight: 700; margin-right: 8px; }
+  nav.top a { color: var(--ink-2); text-decoration: none; font-size: 14px; }
+  nav.top a:hover { color: var(--ink); }
+
+  /* hero */
+  header.hero { padding: 72px 0 40px; border-bottom: 1px solid var(--rule); }
+  .eyebrow { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
+  h1 { font-size: clamp(34px, 5vw, 54px); line-height: 1.08; letter-spacing: -0.025em; margin: 12px 0 18px; max-width: 900px; }
+  .lede { font-size: 19px; color: var(--ink-2); max-width: 760px; margin: 0; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--rule); border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; margin-top: 40px; }
+  .stat { background: var(--paper); padding: 18px 20px; }
+  .stat .n { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .stat .l { font-size: 13px; color: var(--ink-3); line-height: 1.35; }
+
+  section { padding: 64px 0; border-bottom: 1px solid var(--rule); }
+  h2 { font-size: 30px; letter-spacing: -0.02em; margin: 0 0 8px; line-height: 1.2; }
+  h3 { font-size: 20px; margin: 32px 0 8px; letter-spacing: -0.01em; }
+  h4 { font-size: 15px; margin: 22px 0 6px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+  .sub { color: var(--ink-2); max-width: 760px; margin: 0 0 28px; }
+  p { max-width: 780px; }
+
+  /* team */
+  .team { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+  .person { background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 18px; }
+  .person .name { font-weight: 700; }
+  .person .role { color: var(--accent); font-size: 14px; font-weight: 600; margin: 2px 0 8px; }
+  .person p { font-size: 14px; color: var(--ink-2); margin: 0; }
+  .person .gh { font: 12px var(--mono); color: var(--ink-3); margin-top: 10px; }
+
+  /* activity chart */
+  .chart-card { background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 22px 22px 14px; }
+  .chart-card svg { width: 100%; height: auto; display: block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--ink-2); margin-top: 10px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .bars { display: grid; grid-template-columns: 150px 1fr 48px; gap: 8px 12px; align-items: center; font-size: 14px; margin-top: 28px; }
+  .bars .track { height: 12px; background: #f1efe9; border-radius: 6px; overflow: hidden; }
+  .bars .fill { height: 100%; background: var(--accent); border-radius: 6px; }
+  .bars .v { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+
+  /* sprints */
+  .sprint { display: grid; grid-template-columns: 220px 1fr; gap: 36px; padding: 48px 0; border-top: 1px solid var(--rule); }
+  .sprint:first-of-type { border-top: 0; padding-top: 8px; }
+  .sprint aside { position: sticky; top: 76px; align-self: start; }
+  .sprint .tag { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #fff; padding: 3px 9px; border-radius: 20px; }
+  .sprint .dates { font-size: 14px; color: var(--ink-3); margin: 10px 0 4px; }
+  .sprint aside h3 { margin: 6px 0 10px; font-size: 22px; line-height: 1.25; }
+  .sprint .mini { font-size: 13px; color: var(--ink-2); border-top: 1px solid var(--rule); padding-top: 10px; margin-top: 10px; }
+  .sprint .mini div { display: flex; justify-content: space-between; gap: 12px; margin: 3px 0; }
+  .sprint .mini b { text-align: right; }
+  .sprint .body > p:first-child { margin-top: 0; }
+  ul.ship { padding-left: 0; list-style: none; margin: 8px 0; }
+  ul.ship li { padding: 7px 0 7px 26px; position: relative; border-bottom: 1px dashed var(--rule); }
+  ul.ship li:last-child { border-bottom: 0; }
+  ul.ship li::before { content: ""; position: absolute; left: 4px; top: 15px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+  ul.ship .pr { font: 12px var(--mono); color: var(--ink-3); white-space: nowrap; }
+  .callout { border-radius: 10px; padding: 14px 18px; margin: 16px 0; font-size: 15px; }
+  .callout b:first-child { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
+  .callout.decision { background: var(--accent-soft); }
+  .callout.decision b:first-child { color: var(--accent); }
+  .callout.problem { background: var(--bad-soft); }
+  .callout.problem b:first-child { color: var(--bad); }
+  .callout.lesson { background: var(--warn-soft); }
+  .callout.lesson b:first-child { color: var(--warn); }
+  .callout p { margin: 4px 0 0; }
+
+  figure { margin: 20px 0; }
+  figure img { width: 100%; display: block; border-radius: 10px; border: 1px solid var(--rule); background: #fff; cursor: zoom-in; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.05); }
+  figcaption { font-size: 13px; color: var(--ink-3); margin-top: 8px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .pair figure { margin: 0; }
+  .pair img { aspect-ratio: 16 / 10; object-fit: cover; object-position: top left; }
+  .ba { position: relative; }
+  .ba .lbl { position: absolute; top: 10px; left: 10px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; background: rgba(22,24,29,.82); color: #fff; padding: 3px 8px; border-radius: 4px; pointer-events: none; }
+
+  /* jameson */
+  .explore { background: #14161b; color: #e8e9ec; }
+  .explore h2, .explore h3 { color: #fff; }
+  .explore .sub, .explore p { color: #b9bcc4; }
+  .explore a { color: #8fb0ff; }
+  .explore code { background: #23262e; color: #e8e9ec; }
+  .track-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px; margin-top: 28px; }
+  .card { background: #1c1f26; border: 1px solid #2c3039; border-radius: 12px; padding: 20px; }
+  .card .when { font: 12px var(--mono); color: #8a8f99; }
+  .card h3 { margin: 6px 0 8px; font-size: 18px; }
+  .card p { font-size: 14px; margin: 0 0 10px; }
+  .status { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; padding: 3px 8px; border-radius: 4px; }
+  .st-ship { background: #12382a; color: #6ee7b7; }
+  .st-part { background: #3b2a10; color: #fbbf24; }
+  .st-cut { background: #3b1518; color: #fca5a5; }
+  pre { background: #0d0f13; border: 1px solid #2c3039; border-radius: 10px; padding: 16px 18px; overflow-x: auto; font: 13px/1.55 var(--mono); color: #d6d8de; margin: 16px 0; }
+  pre .c { color: #6b7280; } pre .k { color: #c4a7ff; } pre .s { color: #86efac; } pre .t { color: #7dd3fc; }
+  .arch { margin: 26px 0 8px; }
+  .arch svg { width: 100%; height: auto; }
+
+  /* tables */
+  table { width: 100%; border-collapse: collapse; font-size: 14.5px; background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; }
+  th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); background: #f6f4ef; padding: 10px 14px; border-bottom: 1px solid var(--rule); }
+  td { padding: 12px 14px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.date { white-space: nowrap; font: 13px var(--mono); color: var(--ink-3); }
+  td .why { color: var(--ink-2); font-size: 13.5px; display: block; margin-top: 3px; }
+  .table-wrap { overflow-x: auto; }
+
+  .labor { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 18px; }
+  .labor .box { background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 20px 22px; }
+  .labor .box h3 { margin-top: 0; font-size: 17px; }
+  .labor .box p, .labor .box li { font-size: 14.5px; color: var(--ink-2); }
+  .labor ul { padding-left: 18px; margin: 6px 0 0; }
+  .growth { display: flex; align-items: flex-end; gap: 10px; height: 150px; margin: 14px 0 6px; }
+  .growth div { flex: 1; background: var(--accent); border-radius: 4px 4px 0 0; position: relative; min-height: 4px; }
+  .growth div span { position: absolute; top: -20px; left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .growth-l { display: flex; gap: 10px; font-size: 11px; color: var(--ink-3); }
+  .growth-l span { flex: 1; text-align: center; }
+
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 18px; }
+  .gallery figure { margin: 0; }
+  .gallery img { aspect-ratio: 16 / 10; object-fit: cover; object-position: top left; }
+  .gallery img.phone { object-fit: contain; object-position: center; background: #eeece6; }
+
+  footer { padding: 40px 0 70px; color: var(--ink-3); font-size: 14px; }
+
+  /* lightbox */
+  #lb { position: fixed; inset: 0; background: rgba(10,11,14,.9); display: none; align-items: center; justify-content: center; z-index: 50; padding: 30px; cursor: zoom-out; }
+  #lb.on { display: flex; }
+  #lb img { max-width: 100%; max-height: 100%; border-radius: 8px; }
+
+  @media (max-width: 820px) {
+    .sprint { grid-template-columns: 1fr; gap: 12px; }
+    .sprint aside { position: static; }
+    .pair { grid-template-columns: 1fr; }
+    .bars { grid-template-columns: 110px 1fr 40px; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+
+<nav class="top"><div class="wrap">
+  <b>ChannelSync</b>
+  <a href="#team">Team</a>
+  <a href="#activity">Activity</a>
+  <a href="#sprints">Sprints</a>
+  <a href="#explored">Work we didn't ship</a>
+  <a href="#decisions">Decisions</a>
+  <a href="#problems">Problems</a>
+  <a href="#labor">Behind the scenes</a>
+  <a href="#gallery">Final product</a>
+</div></nav>
+
+<header class="hero"><div class="wrap">
+  <div class="eyebrow">CS Senior Project · Fall 2026 · Project history</div>
+  <h1>ChannelSync: how five students built a multi-client marketing analytics platform, sprint by sprint</h1>
+  <p class="lede">E-commerce agencies check Shopify, Meta Ads and email tools one dashboard at a time. ChannelSync puts every client's numbers in one place and points to the accounts that need attention today. This page covers the whole build: what we shipped each sprint, the decisions behind it, what broke, and the work that never reached the final product.</p>
+  <div class="stats">
+    <div class="stat"><div class="n">11 wks</div><div class="l">Sept 14 to Dec 3, 2026</div></div>
+    <div class="stat"><div class="n">116</div><div class="l">pull requests merged</div></div>
+    <div class="stat"><div class="n">60</div><div class="l">GitHub issues filed, 52 closed</div></div>
+    <div class="stat"><div class="n">391</div><div class="l">commits on <code>main</code></div></div>
+    <div class="stat"><div class="n">~119k</div><div class="l">lines added (+119k / −23k, excluding merges)</div></div>
+    <div class="stat"><div class="n">1,042</div><div class="l">test cases in 123 test files</div></div>
+    <div class="stat"><div class="n">40</div><div class="l">database migrations</div></div>
+    <div class="stat"><div class="n">7</div><div class="l">CI/CD workflows</div></div>
+  </div>
+</div></header>
+
+<section id="team"><div class="wrap">
+  <h2>The team</h2>
+  <p class="sub">Five people with set roles. User research, testing, documentation and integration were shared by everyone.</p>
+  <div class="team">
+    <div class="person"><div class="name">Antonio Luna</div><div class="role">Backend, UI redesign, Business Health</div><p>Repository owner. Led the October redesign, the Business Health math, and the end-to-end, performance and property-based test suites.</p><div class="gh">@tonesdev · 47 PRs</div></div>
+    <div class="person"><div class="name">Jacob (Jake) Estep</div><div class="role">External API integrations</div><p>Brought agency experience with Meta and Shopify. Built the Shopify, Meta, Klaviyo and Omnisend connectors, the deploy pipeline and the Claude MCP server.</p><div class="gh">@Jakestep · 45 PRs</div></div>
+    <div class="person"><div class="name">Oviel Frias</div><div class="role">Database design, security and auth</div><p>Designed the client-scoped data model and organizations, built production Docker and SQLite operations, the session lifecycle, and the Shopify privacy hardening.</p><div class="gh">@OvielFrias · 13 PRs</div></div>
+    <div class="person"><div class="name">Sebastian Rodriguez</div><div class="role">Frontend and dashboard design</div><p>Wrote the auth, notification and onboarding epics (19 issues), and built the notification center, client notes and the first-run tour.</p><div class="gh">@sebbas15 · 6 PRs</div></div>
+    <div class="person"><div class="name">Jameson Jolley</div><div class="role">Data analysis and AI features</div><p>Wrote the stack comparison we adopted and the first working prototype, the Math Lab, the sync scheduler and the Apollo MCP server, plus the ML track <a href="#explored">described below</a>.</p><div class="gh">@jameson-m-jolley · 5 PRs</div></div>
+  </div>
+</div></section>
+
+<section id="activity"><div class="wrap">
+  <h2>Eleven weeks of activity</h2>
+  <p class="sub">Commits per day on <code>main</code> (merges excluded), shaded by sprint. The spikes are integration days, when several branches landed together before a demo or a deadline.</p>
+  <div class="chart-card">
+    <svg id="commits" viewBox="0 0 1060 260" role="img" aria-label="Bar chart of commits per day from September 14 to December 3, 2026"></svg>
+    <div class="legend" id="commits-legend"></div>
+  </div>
+  <h3>Pull requests by author</h3>
+  <div class="bars" id="pr-bars"></div>
+</div></section>
+
+<section id="sprints"><div class="wrap">
+  <h2>Sprint by sprint</h2>
+  <p class="sub">The plan was four two-week sprints. In practice we did a planning phase, four build sprints, and a final hardening stretch before submission. Dates are reconstructed from the GitHub milestones, issues and commit history.</p>
+
+  <!-- Sprint 0 -->
+  <div class="sprint">
+    <aside>
+      <span class="tag" style="background:var(--s0)">Planning</span>
+      <div class="dates">Sept 14 – Sept 27</div>
+      <h3>Pick the problem, prove the idea</h3>
+      <div class="mini"><div><span>Deliverables</span><b>Proposal + requirements</b></div><div><span>Prototypes</span><b>2</b></div></div>
+    </aside>
+    <div class="body">
+      <p>We pitched two ideas: an <b>eCommerce Growth Platform</b> and an <b>AI Context Memory System</b> (a local CLI that indexes LLM context). We chose the first because it came from a real need. Our sponsor agency, Move Fwd, and two of us had felt the problem first-hand. The proposal cut the scope to three core components (a data integration layer, a multi-client dashboard, historical trends) plus an AI-insights stretch goal.</p>
+      <ul class="ship">
+        <li>Final proposal and Needs &amp; Requirements document, with each section owned by one person and internal deadlines ahead of the class deadline.</li>
+        <li>User research: a survey posted to Reddit and business forums, plus a sponsor interview. One respondent managed 16+ client accounts and logged into 6+ tools per reporting check.</li>
+        <li>Two clickable "Wizard of Oz" prototypes (below) and a Figma wireframe, used to get reactions before writing real code.</li>
+        <li>Jameson's architecture comparison (Go + HTMX vs. Python + FastAPI vs. GraphQL + Prisma) and a working prototype in <code>proto/</code> that became the codebase. <span class="pr">Sept 14</span></li>
+      </ul>
+      <div class="callout decision"><b>Decision</b>Stack: Apollo GraphQL + Prisma + SQLite (WAL) + React/shadcn. It is "set and forget", simple to back up, and works easily with Apollo MCP. The requirements doc argued for Postgres (vectors for the sentiment stretch goal). We stayed on SQLite, and it carried the project to production.</div>
+      <div class="pair">
+        <figure class="ba"><span class="lbl">Prototype A</span><img src="img/k19-prototype.jpg" alt="Dark-themed prototype: multi-client overview with client health cards and an alerts column" loading="lazy"><figcaption>Prototype A: a dark "command center" with client health cards and an alert feed. All data mocked.</figcaption></figure>
+        <figure class="ba"><span class="lbl">Prototype B</span><img src="img/k00-prototype-light.jpg" alt="Light-themed prototype: client list with health scores and a spend vs revenue chart with anomalies" loading="lazy"><figcaption>Prototype B: a health score for each client, and spend vs. revenue with anomaly markers.</figcaption></figure>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sprint 1 -->
+  <div class="sprint">
+    <aside>
+      <span class="tag" style="background:var(--s1)">Sprint 1</span>
+      <div class="dates">Sept 28 – Oct 11</div>
+      <h3>Foundations: data model, connectors, Docker</h3>
+      <div class="mini"><div><span>Milestone issues</span><b>17 / 17 closed</b></div><div><span>PRs merged</span><b>#8 – #40</b></div></div>
+    </aside>
+    <div class="body">
+      <p>Jake split the sprint into six "blocks" of GitHub issues with clear owners. Block 1 was a decision rather than code: which numbers we store and which we fetch live. Everything after it depended on that answer.</p>
+      <div class="callout decision"><b>Decision · Sept 28 · Issue #1</b>Store data that can't change once it's recorded (Shopify orders, refunds as their own dated events). For ad and email metrics, store them but re-sync each platform's attribution window on every sync. Fetch volatile data live (social engagement, inventory). <b>Never store ratios.</b> ROAS, CPA, CTR, MER and AOV are always computed when the query runs, so they can't drift from the numbers they come from.</div>
+      <ul class="ship">
+        <li>Client-scoped metrics, admin access and the connector import contract <span class="pr">#10 · Oviel · +1,163</span></li>
+        <li>Shopify connector: per-store OAuth, live orders, metric sync <span class="pr">#12 · Jake</span></li>
+        <li>Prototype UI on real GraphQL <span class="pr">#14 · Antonio · +4,914</span></li>
+        <li>Closed-day Shopify totals and refund events <span class="pr">#27 · Jake</span></li>
+        <li>Real Meta Graph API insights connector <span class="pr">#30 · Jake</span></li>
+        <li>Organizations, member roles and scoped client access <span class="pr">#31 · Oviel</span></li>
+        <li>Production Docker with safe SQLite backup, restore and rollback <span class="pr">#32 · Oviel · +987</span></li>
+        <li>Apollo MCP server "for the future chatbot" <span class="pr">#33 · Jameson · +1,440</span></li>
+        <li>Organization management API <span class="pr">#36 · Antonio</span>; live inventory and Connector Hub <span class="pr">#37 · Jake</span></li>
+      </ul>
+      <div class="callout problem"><b>Problem</b>A second review of the production Docker branch found that the demo seed reused the <i>real</i> Move Fwd organization, and that org managers could claim provider accounts that belonged to other orgs. Both were fixed before merge: the demo data got its own organization, and creating an integration now needs both platform ADMIN and target-org rights.</div>
+      <div class="callout lesson"><b>Lesson</b>On Oct 9 the <code>proto/</code> folder was flattened into the repo root. Every open branch then had to be rebased onto the new layout. We wrote that down as a team policy, along with "regenerate Prisma after switching branches", after a stale client broke <code>make run</code> (#38).</div>
+    </div>
+  </div>
+
+  <!-- Sprint 2 -->
+  <div class="sprint">
+    <aside>
+      <span class="tag" style="background:var(--s2)">Sprint 2</span>
+      <div class="dates">Oct 12 – Oct 25</div>
+      <h3>Go live, lock it down, redesign everything</h3>
+      <div class="mini"><div><span>Epics filed</span><b>3 (17 issues)</b></div><div><span>Largest PR</span><b>#68 · +8,002</b></div></div>
+    </aside>
+    <div class="body">
+      <p>Sebastian turned the vague "add login" into three prioritized epics: P0 real authentication, P1 notifications, P2 onboarding tour. Each had a decision issue first and implementation issues after. Meanwhile the app went to production on AWS Lightsail at <code>channelsync.movefwd.co</code>.</p>
+      <div class="callout problem"><b>Security issue found in production · Oct 15</b>Any self-registered org owner could link any Meta ad account through the shared agency token, and public signup was open. Fixed the same day: account linking became admin-only, production signup closed unless explicitly enabled, and regression tests were added that fail without the fix.</div>
+      <ul class="ship">
+        <li>Refresh-token session lifecycle with idempotent logout and replay detection <span class="pr">#61 · Oviel</span></li>
+        <li>Full-page login, protected app shell, hardened token refresh <span class="pr">#65, #66 · Antonio</span></li>
+        <li><b>UI redesign:</b> a triage-first layout, client detail pages and a Swiss-style theme <span class="pr">#62 · Antonio · +6,781 / −4,010</span></li>
+        <li>In-browser Shopify onboarding and a Connections settings page <span class="pr">#68 · +8,002</span></li>
+        <li>Auto-deploy of <code>main</code> to the server on every push <span class="pr">#82, #85 · Jake</span></li>
+        <li>Team invite links, organization picker, members screen <span class="pr">#87 · Jake</span></li>
+        <li>Per-organization Meta connection <span class="pr">#88</span>; Klaviyo and Omnisend connections <span class="pr">#91</span></li>
+      </ul>
+      <div class="callout decision"><b>Decision · Oct 16</b><b>Business Health replaces AI Insights</b> as the fourth core component. Agencies told us they needed a CFO view more than generated prose: stock runway, max affordable CAC, profit per order, break-even ROAS. AI Insights went back to being a stretch goal.</div>
+      <div class="callout problem"><b>Outage · Oct 21 · 8 minutes</b>The first auto-deploy crashed the API. The deploy script's <code>umask 077</code> made the code unreadable to the container user, and the automatic rollback failed for the same reason. We restored service by hand, fixed the script (#85), and made "unpack with umask 022" a written policy.</div>
+      <div class="pair">
+        <figure class="ba"><span class="lbl">Before · Sept</span><img src="img/k19-prototype.jpg" alt="Original dark prototype" loading="lazy"><figcaption>Before: the original card grid.</figcaption></figure>
+        <figure class="ba"><span class="lbl">After · Oct 16+</span><img src="img/k05-overview.jpg" alt="Redesigned overview: KPI strip, investigate-next queue, data health and portfolio mix" loading="lazy"><figcaption>After: a triage-first overview on real data, with the accounts to look at first.</figcaption></figure>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sprint 3 -->
+  <div class="sprint">
+    <aside>
+      <span class="tag" style="background:var(--s3)">Sprint 3</span>
+      <div class="dates">Oct 26 – Nov 8</div>
+      <h3>Email data, alerts, and an investigation queue</h3>
+      <div class="mini"><div><span>Business Health issues</span><b>#70 – #80</b></div><div><span>Tests trimmed</span><b>−223 lines</b></div></div>
+    </aside>
+    <div class="body">
+      <p>Business Health was planned as an epic of eleven issues: a decision, a spike to confirm that Shopify exposes cost of goods, then models, sync, GraphQL, screens and validation. Alongside it, email became a real data source.</p>
+      <ul class="ship">
+        <li>Klaviyo and Omnisend email revenue and orders sync <span class="pr">#94 · Jake · +1,287</span></li>
+        <li>Start the first sync as soon as an account connects <span class="pr">#98</span></li>
+        <li>Low-stock alerts that open and resolve from live Shopify inventory <span class="pr">#95 · Antonio · +2,426</span></li>
+        <li>Tag emails with products and style, plus Email Insights <span class="pr">#100 · Jake</span>; tags validated against the client's own stores <span class="pr">#102 · Oviel</span></li>
+        <li><b>Overview became a prioritized investigation queue</b> that tells you which client to look at and what to check next <span class="pr">#101</span></li>
+      </ul>
+      <div class="callout decision"><b>Decision · Nov 2</b>We deleted backend tests "that cannot catch a production break" (#99). More tests isn't automatically better: we kept the suite for tests that protect real behavior.</div>
+      <div class="callout problem"><b>Problem</b>Omnisend rejected long date ranges. Daily totals are now fetched in 60-day windows (#104). Omnisend images also needed checking against a real campaign ID before we trusted the image host.</div>
+      <figure><img src="img/k09-investigation.jpg" alt="Client investigation view showing why the client was flagged and the next check" loading="lazy"><figcaption>Clicking "Investigate" opens the client with the rule that fired, the numbers behind it, and the next check to run.</figcaption></figure>
+    </div>
+  </div>
+
+  <!-- Sprint 4 -->
+  <div class="sprint">
+    <aside>
+      <span class="tag" style="background:var(--s4)">Sprint 4</span>
+      <div class="dates">Nov 9 – Nov 22</div>
+      <h3>AI through Claude, and Business Health ships</h3>
+      <div class="mini"><div><span>PRs merged</span><b>48</b></div><div><span>Busiest day</span><b>Nov 18 · 24 commits</b></div></div>
+    </aside>
+    <div class="body">
+      <p>The AI stretch goal came back in a different form. We didn't train our own model. Instead we exposed ChannelSync's data to Claude through an MCP server with OAuth sign-in, scoped tokens and read-mostly tools. Jake planned it as ten user stories (US-001 to US-010) and shipped each as its own PR.</p>
+      <ul class="ship">
+        <li>Apollo MCP server running against the live backend <span class="pr">#107</span>; OAuth sign-in for Claude with a consent page and Connected apps <span class="pr">#108 · +2,625</span></li>
+        <li>Token scope limits, hardened MCP reads, email reads shaped for Claude <span class="pr">#111, #115, #116</span></li>
+        <li>Claude can suggest email tags, and a person approves them <span class="pr">#117, #122</span></li>
+        <li>Business Health: stock runway and break-even ROAS <span class="pr">#130 · +2,910</span>; profit per order and CAC from stored orders <span class="pr">#158 · +1,805</span></li>
+        <li>Shopify orders, line items and dated refunds with cost at time of sale <span class="pr">#156</span></li>
+        <li>GraphQL fuzzing on every pull request <span class="pr">#146</span> (proposed by Jameson in #93)</li>
+        <li>Client page, Email, Inventory and Overview tab overhaul <span class="pr">#149 – #153</span></li>
+      </ul>
+      <div class="callout problem"><b>Outage · Nov 19</b>Production rejected the MCP signing keys (PKCS#1 instead of PKCS#8) and the deploy went down. Hotfixed in #129, then #145 made the deploy recover on its own from a rejected key.</div>
+      <div class="pair">
+        <figure><img src="img/k14-trends.jpg" alt="Trends page: daily Shopify revenue line over Meta spend bars with MER on a second axis" loading="lazy"><figcaption>Trends: Shopify revenue over Meta spend, with MER on a second axis.</figcaption></figure>
+        <figure><img src="img/k10-chart.jpg" alt="Client overview with a configurable spend and revenue chart, daily metrics and notes" loading="lazy"><figcaption>The rebuilt client page: one date picker, a configurable chart, and promo notes on the timeline.</figcaption></figure>
+      </div>
+    </div>
+  </div>
+
+  <!-- Final -->
+  <div class="sprint">
+    <aside>
+      <span class="tag" style="background:var(--s5)">Final stretch</span>
+      <div class="dates">Nov 23 – Dec 3</div>
+      <h3>Hardening, testing at scale, submission</h3>
+      <div class="mini"><div><span>Busiest day</span><b>Dec 2 · 46 commits</b></div><div><span>New test code</span><b>+6,200 lines</b></div></div>
+    </aside>
+    <div class="body">
+      <p>The last stretch was about proving the app works and is safe to run: privacy compliance for Shopify, attack-surface limits, and three new kinds of automated testing.</p>
+      <ul class="ship">
+        <li>Security and privacy hardening: HMAC-verified compliance webhooks, idempotent erasure, customer data requests, API request limits <span class="pr">#161 · Oviel · +4,102</span></li>
+        <li>Property-based tests with fast-check, plus fixes for the boundary bugs they found <span class="pr">#169 · Antonio</span></li>
+        <li>Playwright end-to-end tests, a dashboard load budget and a UAT script <span class="pr">#173</span></li>
+        <li>API integration gap tests, a GraphQL performance check, and a test plan mapped to tests <span class="pr">#172</span></li>
+        <li>Portfolio overview summed in SQL, with paging past 500 clients <span class="pr">#177</span></li>
+        <li>Security policy, go-live checklist, polish for submission <span class="pr">#164, #167, #171</span></li>
+        <li>Jameson's SPML demand-forecasting models linked in as a submodule <span class="pr">#176</span></li>
+      </ul>
+      <div class="callout lesson"><b>Found late</b>Jameson filed #174: GraphQL errors leaked absolute server file paths in stack traces. Testing was still turning up real issues in the final week.</div>
+    </div>
+  </div>
+</div></section>
+
+<section id="explored" class="explore"><div class="wrap">
+  <h2>The work you won't see in the final product</h2>
+  <p class="sub">A lot of real engineering went into ideas we later dropped, replaced or parked. Jameson's data and AI track is the clearest example. He owned Component 4, AI-Generated Insights, and much of what he built either became the foundation for something else or was set aside when the project changed direction.</p>
+
+  <div class="arch">
+    <svg viewBox="0 0 1060 250" role="img" aria-label="Planned architecture: frontend calls the GraphQL backend, which queues embedding jobs to a Rust microservice">
+      <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8a8f99"/></marker></defs>
+      <g font-family="Segoe UI, system-ui, sans-serif">
+        <rect x="20" y="70" width="210" height="84" rx="10" fill="#1c1f26" stroke="#3a3f4a"/>
+        <text x="125" y="105" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">React frontend</text>
+        <text x="125" y="128" text-anchor="middle" fill="#9aa0ab" font-size="13">dashboard + chat widget</text>
+        <rect x="335" y="70" width="250" height="84" rx="10" fill="#1c1f26" stroke="#3a3f4a"/>
+        <text x="460" y="105" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">GraphQL backend :4000</text>
+        <text x="460" y="128" text-anchor="middle" fill="#9aa0ab" font-size="13">Node/TS · Prisma · SQLite</text>
+        <rect x="690" y="40" width="350" height="144" rx="10" fill="#2a1d1f" stroke="#7f2d35" stroke-dasharray="6 4"/>
+        <text x="865" y="76" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">embeddings_diamond :3000</text>
+        <text x="865" y="100" text-anchor="middle" fill="#fca5a5" font-size="13">Rust · axum · tokio · ONNX Runtime (ort)</text>
+        <text x="865" y="128" text-anchor="middle" fill="#b9bcc4" font-size="13">background job queue → vector embeddings</text>
+        <text x="865" y="150" text-anchor="middle" fill="#b9bcc4" font-size="13">recency-weighted sentiment centroids → PCA 3D</text>
+        <line x1="232" y1="112" x2="330" y2="112" stroke="#8a8f99" stroke-width="2" marker-end="url(#ah)"/>
+        <text x="281" y="102" text-anchor="middle" fill="#9aa0ab" font-size="12">GraphQL</text>
+        <line x1="587" y1="112" x2="685" y2="112" stroke="#8a8f99" stroke-width="2" marker-end="url(#ah)"/>
+        <text x="636" y="102" text-anchor="middle" fill="#9aa0ab" font-size="12">POST /queue/{id}</text>
+        <text x="865" y="218" text-anchor="middle" fill="#fca5a5" font-size="13" font-weight="700">Built Oct 2 · removed Oct 5</text>
+      </g>
+    </svg>
+  </div>
+
+  <div class="track-grid">
+    <div class="card">
+      <div class="when">Sept · architecture doc</div>
+      <h3>Stack comparison</h3>
+      <span class="status st-ship">Adopted</span>
+      <p style="margin-top:10px">Compared Go + HTMX, Python + FastAPI and GraphQL + Prisma, and recommended GraphQL + Prisma + SQLite (WAL) + React/shadcn. The proposal took this choice, and it ran in production through submission.</p>
+    </div>
+    <div class="card">
+      <div class="when">Sept 14 · commit 19dc090</div>
+      <h3>The first prototype</h3>
+      <span class="status st-ship">Became the codebase</span>
+      <p style="margin-top:10px">The first commit in the repo: a working GraphQL server, Prisma schema, auth and a React frontend in <code>proto/</code>. Everyone built on this scaffold until it was flattened into the repo root on Oct 9.</p>
+    </div>
+    <div class="card">
+      <div class="when">Sept 14 → Nov · <code>services/math.ts</code></div>
+      <h3>Math Lab: regression, statistics, Markov chains</h3>
+      <span class="status st-part">Shipped as a developer tool</span>
+      <p style="margin-top:10px">Linear regression (slope, intercept, R²), descriptive statistics and Markov transition matrices, with an experimental evaluator in the array language BQN. Issue #41 asked for a regression trend line on the dashboard. It was closed as "Math Lab computes regressions, but there is still no selected-metric history plot", so the overlay never reached users.</p>
+    </div>
+    <div class="card">
+      <div class="when">Oct 2 → Oct 5 · commit ee882ed</div>
+      <h3><code>embeddings_diamond</code>: Rust embeddings service</h3>
+      <span class="status st-cut">Removed</span>
+      <p style="margin-top:10px">The plan for the sentiment stretch goal: embed every post, product and review, keep one recency-weighted "semantic centroid" for each, and project them to 3D with PCA to compare sentiment across platforms. Written in Rust for a ~15–20 MB idle footprint and single-binary deploys. The job queue worked, and the ONNX model and consumer were next. It was removed three days later, when the team put core data plumbing first.</p>
+    </div>
+    <div class="card">
+      <div class="when">Oct 5 · commit 13f13a5</div>
+      <h3>In-app chat widget</h3>
+      <span class="status st-cut">Never wired in</span>
+      <p style="margin-top:10px">A full chat UI (message list, bubbles, attachments, scroller) for a future assistant. <code>ChatWidget.tsx</code> is still in the repo, but nothing renders it. Claude became the assistant instead, through MCP.</p>
+    </div>
+    <div class="card">
+      <div class="when">Oct 8 · PR #33</div>
+      <h3>Apollo MCP server</h3>
+      <span class="status st-ship">Grew into the Claude integration</span>
+      <p style="margin-top:10px">Read-only GraphQL operations (clients, integrations, jobs, Meta insights) exposed over MCP "for the future chatbot". In Sprint 4 this became the base for the production Claude connector, with OAuth, scoped tokens and ten user stories.</p>
+    </div>
+    <div class="card">
+      <div class="when">Oct 13 · PR #63</div>
+      <h3>Nightly sync scheduler</h3>
+      <span class="status st-ship">Merged</span>
+      <p style="margin-top:10px">node-cron jobs that sync every connected store and ad account overnight. It conflicted with the OAuth server rewrite of <code>index.ts</code> and had to be rebased before it landed.</p>
+    </div>
+    <div class="card">
+      <div class="when">Nov 6 → Nov 13 · linked Dec 2 (PR #176)</div>
+      <h3>SPML: demand forecasting</h3>
+      <span class="status st-cut">Set aside: not accurate enough</span>
+      <p style="margin-top:10px">Four models in Python that predict how many units of each product will be ordered per day: polynomial regression, Bayesian Ridge, a small LSTM in PyTorch, and a Markov chain over rising, falling and flat demand. Linked into the repo at <code>backend/spml</code> for reference; nothing in the app calls it. <a href="https://github.com/jameson-m-jolley/spml">Repo</a></p>
+    </div>
+  </div>
+
+  <h3 style="margin-top:44px">SPML: could we forecast demand?</h3>
+  <p>Business Health tells an agency when a product will run out. SPML asked the next question: how much will customers order? Jameson trained each model on a public <a href="https://www.kaggle.com/datasets/anirudhchauhan/retail-store-inventory-forecasting-dataset">Kaggle retail-inventory dataset</a> with a time-ordered train/test split for each product. He computed lag and rolling features within each product so no data leaked between them, and dropped the dataset's own "Demand Forecast" column so the models couldn't copy it. The LSTM is one small network shared by every product, looking back 7 days. It's saved to disk for a future API endpoint.</p>
+  <figure style="margin:18px 0 8px"><img src="img/spml-lstm-forecast.jpg" alt="SPML LSTM forecast: predicted daily units ordered against actual units across about 14,000 test samples" loading="lazy" style="background:#fff"><figcaption style="color:#9aa0ab">The LSTM's predictions (orange) against actual daily orders (blue) on the held-out test data. The model follows the typical range but misses the highest and lowest days. From <a href="https://github.com/jameson-m-jolley/spml">jameson-m-jolley/spml</a>.</figcaption></figure>
+  <p>The Markov model counts how often demand moved from one state (rising, falling, flat) to the next. It keeps a separate transition matrix for each product category and region, so it can answer "after a falling day, what's most likely next?" for any one category in any one region.</p>
+
+  <h3 style="margin-top:44px">A look at the code that was cut</h3>
+  <p>The job-queue endpoint from <code>embeddings_diamond/src/main.rs</code>. It waits for space in a bounded queue and reports back whether the job was accepted, the queue was full, or the service was shutting down:</p>
+<pre><span class="k">async fn</span> <span class="t">enqueue</span>(State(state): State&lt;AppState&gt;, Path(id): Path&lt;<span class="t">u64</span>&gt;) -&gt; (StatusCode, String) {
+    <span class="k">match</span> tokio::time::timeout(state.timeout, state.tx.send(id)).<span class="k">await</span> {
+        Ok(Ok(()))  =&gt; (StatusCode::ACCEPTED, format!(<span class="s">"queued {id}"</span>)),
+        Ok(Err(_))  =&gt; (StatusCode::SERVICE_UNAVAILABLE, <span class="s">"queue closed"</span>.into()),
+        Err(_)      =&gt; (StatusCode::REQUEST_TIMEOUT, <span class="s">"queue full"</span>.into()),  <span class="c">// back-pressure after --timeout-ms</span>
+    }
+}</pre>
+  <p><b style="color:#fff">Why it didn't ship.</b> On Oct 16 the team made Business Health, not AI Insights, the fourth core component. Agencies wanted hard numbers (runway, CAC, break-even ROAS) more than generated explanations. When we came back to AI in Sprint 4, connecting Claude to our existing GraphQL API through MCP gave us an assistant without having to host, train and validate our own model. Jameson's MCP server made that possible. SPML was Jameson's own call. After testing, he judged the forecasts weren't reliable enough to show to agencies, and a wrong reorder number is worse than none. So he kept it out of the product rather than ship a model he didn't trust. The work is still linked in the repo for anyone who wants to retrain it on real store data.</p>
+</div></section>
+
+<section id="decisions"><div class="wrap">
+  <h2>Decision log</h2>
+  <p class="sub">The calls that shaped the product, and why we made them.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>When</th><th>Decision</th><th>Alternatives we considered</th></tr></thead>
+    <tbody>
+      <tr><td class="date">Sept</td><td><b>Build ChannelSync</b><span class="why">A real, validated need from our sponsor agency and our own agency experience.</span></td><td>AI Context Memory System (a local CLI for LLM context)</td></tr>
+      <tr><td class="date">Sept</td><td><b>GraphQL + Prisma + SQLite (WAL) + React/shadcn</b><span class="why">One API in front of every data source, simple backups, easy MCP later.</span></td><td>Go + HTMX; Python + FastAPI; Postgres for vector storage</td></tr>
+      <tr><td class="date">Sept 28</td><td><b>Store immutable facts, fetch volatile data live, never store ratios</b><span class="why">Ratios computed at query time can't disagree with their inputs.</span></td><td>Store everything nightly; fetch everything live</td></tr>
+      <tr><td class="date">Oct 2</td><td><b>Organizations = agencies, with OWNER / ADMIN / ANALYST roles</b><span class="why">Analysts see only their assigned clients. Platform ADMIN gets no automatic access to tenant data.</span></td><td>A single-agency app for Move Fwd</td></tr>
+      <tr><td class="date">Oct 2</td><td><b>Docker Compose on one VPS, SQLite on a mounted volume</b><span class="why">Cheap ($12/mo), self-hostable, and one box to back up.</span></td><td>Managed Postgres plus a PaaS</td></tr>
+      <tr><td class="date">Oct</td><td><b>Charting: Recharts (shadcn charts)</b><span class="why">Fits the component library we were already using.</span></td><td>Chart.js, D3</td></tr>
+      <tr><td class="date">Oct 15</td><td><b>Bearer tokens, not cookies</b><span class="why">The split frontend/API hosts relied on CORS without credentials.</span></td><td>SameSite cookies with credentialed CORS</td></tr>
+      <tr><td class="date">Oct 16</td><td><b>Business Health replaces AI Insights as a core component</b><span class="why">A CFO view (runway, CAC, profit per order, break-even ROAS) was worth more to agencies.</span></td><td>Keep AI Insights as core</td></tr>
+      <tr><td class="date">Oct 16</td><td><b>Full UI redesign, triage-first</b><span class="why">The question users ask is "who needs attention today?", not "show me every card".</span></td><td>Polish the original card grid</td></tr>
+      <tr><td class="date">Oct 21</td><td><b>Serve the frontend from our own server, drop Vercel</b><span class="why">Vercel couldn't link a collaborator's personal repo, and one host made auto-deploy simpler.</span></td><td>Keep Vercel for the frontend</td></tr>
+      <tr><td class="date">Nov 2</td><td><b>Delete tests that can't catch a production break</b><span class="why">Keep the suite fast and meaningful.</span></td><td>Keep every test</td></tr>
+      <tr><td class="date">Nov</td><td><b>AI through Claude + MCP rather than our own model</b><span class="why">Reuses the GraphQL API, and access is controlled by OAuth and scoped tokens.</span></td><td>The in-house embeddings service; the in-app chat widget</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section id="problems"><div class="wrap">
+  <h2>Problems we hit and how we fixed them</h2>
+  <p class="sub">Not everything went to plan. These are the issues that cost us the most time, and what we changed afterward.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>When</th><th>What happened</th><th>Fix and follow-up</th></tr></thead>
+    <tbody>
+      <tr><td class="date">Oct 8</td><td>Review found the demo seed wrote into the real sponsor organization, and org managers could claim other orgs' provider accounts.</td><td>Separate demo org; integration creation requires platform ADMIN plus org rights; HTTP tests for both.</td></tr>
+      <tr><td class="date">Oct 9</td><td>Flattening <code>proto/</code> into the repo root left every open branch on the old layout.</td><td>Rebased each branch; wrote a policy for adding new files after a layout move.</td></tr>
+      <tr><td class="date">Oct</td><td>The SQLite native driver crashed when Windows ran the tests in parallel.</td><td>Ran the suite serially on Windows; recorded it as a known flake.</td></tr>
+      <tr><td class="date">Oct 15</td><td><b>In production:</b> any self-registered org owner could link any Meta ad account, and signup was open.</td><td>Same-day fix: admin-only linking, closed signup, regression tests, invite flow (#87).</td></tr>
+      <tr><td class="date">Oct 16</td><td>Shopify custom-distribution installs arrived with a domain that didn't match the one waiting in setup.</td><td>Match the install to the waiting setup whose secret validates Shopify's HMAC.</td></tr>
+      <tr><td class="date">Oct 21</td><td><b>8-minute API outage</b> on the first auto-deploy, caused by a <code>umask 077</code> permissions bug. The rollback failed the same way.</td><td>Hand fix, a corrected deploy script (#85), and a written "umask 022" policy.</td></tr>
+      <tr><td class="date">Nov 6</td><td>Omnisend refused long reporting ranges.</td><td>Daily totals are fetched in 60-day windows (#104).</td></tr>
+      <tr><td class="date">Nov 19</td><td><b>Production outage:</b> MCP signing keys in PKCS#1 were rejected.</td><td>Accept PKCS#1, generate PKCS#8 (#129); the deploy recovers from rejected keys on its own (#145).</td></tr>
+      <tr><td class="date">Nov 19</td><td>OAuth state for the Meta and MCP sign-ins could be replayed for 10 minutes.</td><td>Consent bound to the starting browser (#126); bounded OAuth lifecycle and tracked redirects (#147).</td></tr>
+      <tr><td class="date">Dec 2</td><td>The overview loaded every metric row into memory and stopped at 500 clients.</td><td>Summed in SQL and paged (#177), with a test that the SQL and per-day totals agree.</td></tr>
+      <tr><td class="date">Dec 2</td><td>Property tests found edge-case bugs at input boundaries.</td><td>Fixed, and fast-check now gates CI (#169).</td></tr>
+      <tr><td class="date">Dec 3</td><td>GraphQL errors leaked absolute server file paths (#174).</td><td>Still open at submission, tracked in #174.</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section id="labor"><div class="wrap">
+  <h2>Behind the scenes</h2>
+  <p class="sub">Work that doesn't show up as a feature on a screen but took a big share of our time.</p>
+  <div class="labor">
+    <div class="box">
+      <h3>The test suite grew with the product</h3>
+      <p>Backend test count at points in the project, then the full suite at submission:</p>
+      <div class="growth" id="growth"></div>
+      <div class="growth-l" id="growth-l"></div>
+      <p style="font-size:12.5px;margin-top:10px">Bars use a log scale. Final count: 1,042 test cases in 123 files, covering unit, HTTP integration, property-based (fast-check), GraphQL fuzzing, Playwright end-to-end and performance budgets.</p>
+    </div>
+    <div class="box">
+      <h3>Planning in the open</h3>
+      <ul>
+        <li>60 GitHub issues: decision issues before implementation, a spike before risky work, and acceptance criteria on every story.</li>
+        <li>Three epics for auth, notifications and onboarding with P0/P1/P2 priorities.</li>
+        <li>An 11-issue Business Health epic, and 10 MCP user stories (US-001 to US-010).</li>
+        <li>A team meeting agenda with an owner for each section and internal deadlines ahead of every class deadline.</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Operations and DevOps</h3>
+      <ul>
+        <li>Seven GitHub Actions workflows: deploy, e2e, frontend, fuzz, container images, MCP, performance.</li>
+        <li>Every deploy takes a database backup first; snapshots are validated before a volume switch, with rollback to the previous volume.</li>
+        <li>40 Prisma migrations, tested against populated pre-upgrade databases.</li>
+        <li>Self-hosting docs, an install script, and a go-live checklist for operators.</li>
+      </ul>
+    </div>
+    <div class="box">
+      <h3>Reviews and lessons written down</h3>
+      <ul>
+        <li>Risky PRs (auth, sessions, production Docker) needed an independent second review before merging. We used both teammates and AI code reviewers (Claude, Codex) as reviewers.</li>
+        <li>Each review round added regression tests that fail on the old code before the fix is accepted.</li>
+        <li>Eight team policies came out of real incidents, such as "regenerate Prisma after a branch switch", "unpack deploys with umask 022" and "match Shopify installs by HMAC".</li>
+      </ul>
+    </div>
+  </div>
+</div></section>
+
+<section id="gallery"><div class="wrap">
+  <h2>The final product</h2>
+  <p class="sub">Screens from the submitted app in presentation mode, which swaps in sample data from three made-up brands so no real client data is shown. Click any image to enlarge it.</p>
+  <div class="gallery">
+    <figure><img src="img/k05-overview.jpg" alt="Overview" loading="lazy"><figcaption><b>Overview:</b> portfolio KPIs and the investigate-next queue.</figcaption></figure>
+    <figure><img src="img/k15-rules.jpg" alt="Rules page" loading="lazy"><figcaption><b>Rules:</b> each team sets its own MER floor, MER drop, CPA ceiling and low-stock thresholds.</figcaption></figure>
+    <figure><img src="img/k11a-orders.jpg" alt="Orders tab" loading="lazy"><figcaption><b>Orders:</b> synced Shopify orders.</figcaption></figure>
+    <figure><img src="img/k11b-inventory.jpg" alt="Inventory tab" loading="lazy"><figcaption><b>Inventory:</b> live stock, sortable and filterable.</figcaption></figure>
+    <figure><img src="img/k11c-ads.jpg" alt="Ads tab" loading="lazy"><figcaption><b>Ads:</b> Meta spend vs. conversion value, CTR, CPC, CPM.</figcaption></figure>
+    <figure><img src="img/k11d-notes-full.jpg" alt="Notes tab" loading="lazy"><figcaption><b>Notes:</b> promos and site tests, recorded with date ranges.</figcaption></figure>
+    <figure><img src="img/k16-bell.jpg" alt="Notification center" loading="lazy"><figcaption><b>Notifications:</b> unread counts and links to the right page.</figcaption></figure>
+    <figure><img src="img/k22a-members.jpg" alt="Members screen" loading="lazy"><figcaption><b>Members:</b> invite links and roles for each organization.</figcaption></figure>
+    <figure><img src="img/k22b-presentation.jpg" alt="Presentation mode setting" loading="lazy"><figcaption><b>Presentation mode:</b> demo safely without exposing client data.</figcaption></figure>
+    <figure><img src="img/k17-mobile.jpg" alt="Mobile overview" loading="lazy" class="phone"><figcaption><b>Mobile:</b> the same triage flow on a phone.</figcaption></figure>
+  </div>
+</div></section>
+
+<footer><div class="wrap">
+  Built by Antonio Luna, Jacob Estep, Oviel Frias, Sebastian Rodriguez and Jameson Jolley, Fall 2026.<br>
+  Sources: this repository's commit history, 116 merged pull requests and 60 issues, the team's proposal and requirements documents, and our sprint notes. Numbers as of Dec 3, 2026.
+</div></footer>
+
+<div id="lb" role="dialog" aria-label="Enlarged screenshot"><img alt=""></div>
+
+<script>
+// Non-merge commits per day on main (git log --no-merges), Sept 14 – Dec 3, 2026.
+const commits = {"2026-09-14":1,"2026-09-28":1,"2026-09-30":1,"2026-10-01":10,"2026-10-02":9,"2026-10-05":5,"2026-10-07":6,"2026-10-08":9,"2026-10-09":15,"2026-10-13":2,"2026-10-15":12,"2026-10-16":10,"2026-10-17":1,"2026-10-19":6,"2026-10-20":3,"2026-10-21":17,"2026-10-22":2,"2026-10-23":2,"2026-10-28":2,"2026-10-30":3,"2026-11-02":1,"2026-11-04":1,"2026-11-05":2,"2026-11-06":3,"2026-11-11":1,"2026-11-12":1,"2026-11-13":20,"2026-11-14":2,"2026-11-18":24,"2026-11-19":11,"2026-11-20":21,"2026-11-21":1,"2026-11-28":16,"2026-11-30":4,"2026-12-02":46};
+const sprints = [
+  {name:"Planning", from:"2026-09-14", to:"2026-09-27", c:"--s0"},
+  {name:"Sprint 1", from:"2026-09-28", to:"2026-10-11", c:"--s1"},
+  {name:"Sprint 2", from:"2026-10-12", to:"2026-10-25", c:"--s2"},
+  {name:"Sprint 3", from:"2026-10-26", to:"2026-11-08", c:"--s3"},
+  {name:"Sprint 4", from:"2026-11-09", to:"2026-11-22", c:"--s4"},
+  {name:"Final stretch", from:"2026-11-23", to:"2026-12-03", c:"--s5"},
+];
+(function drawCommits(){
+  const svg = document.getElementById('commits'), NS = 'http://www.w3.org/2000/svg';
+  const css = getComputedStyle(document.documentElement);
+  const start = new Date('2026-09-14T00:00:00Z'), end = new Date('2026-12-03T00:00:00Z');
+  const days = Math.round((end - start) / 864e5) + 1;
+  const L = 34, R = 1050, T = 16, B = 220, w = (R - L) / days, max = 50;
+  const el = (n, a) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); svg.appendChild(e); return e; };
+  const dayIdx = s => Math.round((new Date(s + 'T00:00:00Z') - start) / 864e5);
+  const colorOf = i => { for (const s of sprints) if (i >= dayIdx(s.from) && i <= dayIdx(s.to)) return css.getPropertyValue(s.c).trim(); return '#999'; };
+  sprints.forEach(s => {
+    const x0 = L + dayIdx(s.from) * w, x1 = L + (dayIdx(s.to) + 1) * w;
+    el('rect', {x:x0, y:T, width:x1 - x0, height:B - T, fill:css.getPropertyValue(s.c).trim(), opacity:.06});
+    const t = el('text', {x:x0 + 6, y:T + 14, 'font-size':12, fill:css.getPropertyValue(s.c).trim(), 'font-weight':700, 'font-family':'Segoe UI, system-ui, sans-serif'}); t.textContent = s.name;
+  });
+  [0, 10, 20, 30, 40, 50].forEach(v => {
+    const y = B - v / max * (B - T - 20);
+    el('line', {x1:L, x2:R, y1:y, y2:y, stroke:'#e6e3dc', 'stroke-width':1});
+    const t = el('text', {x:L - 6, y:y + 4, 'text-anchor':'end', 'font-size':11, fill:'#7a808c', 'font-family':'Segoe UI, system-ui, sans-serif'}); t.textContent = v;
+  });
+  for (let i = 0; i < days; i++) {
+    const d = new Date(start.getTime() + i * 864e5).toISOString().slice(0, 10), n = commits[d] || 0;
+    if (n) {
+      const h = n / max * (B - T - 20);
+      const r = el('rect', {x:L + i * w + 1, y:B - h, width:Math.max(w - 2, 2), height:h, rx:2, fill:colorOf(i)});
+      const tt = document.createElementNS(NS, 'title'); tt.textContent = d + ': ' + n + ' commits'; r.appendChild(tt);
+    }
+    if (d.endsWith('-01') || d.endsWith('-15')) {
+      const t = el('text', {x:L + i * w + w / 2, y:B + 18, 'text-anchor':'middle', 'font-size':11, fill:'#7a808c', 'font-family':'Segoe UI, system-ui, sans-serif'});
+      t.textContent = new Date(d + 'T00:00:00Z').toLocaleDateString('en-US', {month:'short', day:'numeric', timeZone:'UTC'});
+    }
+  }
+  el('line', {x1:L, x2:R, y1:B, y2:B, stroke:'#c9c5bb'});
+  const notes = [["2026-10-21","first auto-deploy"],["2026-11-18","MCP integration"],["2026-12-02","testing push"]];
+  notes.forEach(([d, label]) => {
+    const n = commits[d], x = L + dayIdx(d) * w + w / 2, y = B - n / max * (B - T - 20) - 6;
+    const t = el('text', {x: d === '2026-12-02' ? x - 6 : x, y: d === '2026-12-02' ? y + 18 : y, 'text-anchor': d === '2026-12-02' ? 'end' : 'middle', 'font-size':11, fill:'#4a4f5a', 'font-family':'Segoe UI, system-ui, sans-serif'}); t.textContent = label;
+  });
+  const total = Object.values(commits).reduce((a, b) => a + b, 0);
+  document.getElementById('commits-legend').innerHTML = sprints.map(s => {
+    let sum = 0; for (const d in commits) if (d >= s.from && d <= s.to) sum += commits[d];
+    return `<span><i style="background:var(${s.c})"></i>${s.name}: <b>${sum}</b></span>`;
+  }).join('') + `<span style="margin-left:auto">${total} commits total</span>`;
+})();
+
+(function prBars(){
+  const data = [["Antonio Luna", 47], ["Jake Estep", 45], ["Oviel Frias", 13], ["Sebastian Rodriguez", 6], ["Jameson Jolley", 5]];
+  document.getElementById('pr-bars').innerHTML = data.map(([n, v]) =>
+    `<div>${n}</div><div class="track"><div class="fill" style="width:${v / 47 * 100}%"></div></div><div class="v">${v}</div>`).join('');
+})();
+
+(function growth(){
+  const pts = [["Oct 5", 29], ["Oct 8", 47], ["Oct 9", 88], ["Oct 16", 104], ["Oct 20", 143], ["Dec 3", 1042]];
+  const lmax = Math.log10(1042), lmin = Math.log10(10);
+  document.getElementById('growth').innerHTML = pts.map(([, v]) => `<div style="height:${(Math.log10(v) - lmin) / (lmax - lmin) * 100}%"><span>${v.toLocaleString()}</span></div>`).join('');
+  document.getElementById('growth-l').innerHTML = pts.map(([d]) => `<span>${d}</span>`).join('');
+})();
+
+(function lightbox(){
+  const lb = document.getElementById('lb'), img = lb.querySelector('img');
+  document.querySelectorAll('figure img').forEach(i => i.addEventListener('click', () => { img.src = i.src; img.alt = i.alt; lb.classList.add('on'); }));
+  lb.addEventListener('click', () => lb.classList.remove('on'));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') lb.classList.remove('on'); });
+})();
+</script>
+</body>
+</html>
